@@ -541,10 +541,11 @@ func (s *Session) normalShellDirectory(client *ssh.Client, meta store.TerminalSe
 func normalShellDirectoryCommand(id string) string {
 	marker := "VELIN_SESSION_ID=" + shellQuote(id)
 	command := "directory=''; self=$$; for e in /proc/[0-9]*/environ; do " +
-		// BusyBox grep on Alpine does not reliably expose NUL-separated
-		// records through /proc. The random session UUID makes a fixed-string
-		// byte search safe and works on both BusyBox and GNU userlands.
-		"grep -a -F -q -x -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
+		// /proc/environ is a NUL-delimited byte string. BusyBox grep treats
+		// NUL as a line terminator while GNU grep treats the file as one
+		// record, so -x cannot match portably. The random session UUID makes
+		// a fixed-string occurrence test safe on both userlands.
+		"grep -a -F -q -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
 		"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; " +
 		"directory=$(readlink \"/proc/$p/cwd\" 2>/dev/null) || continue; " +
 		"[ -n \"$directory\" ] && break; " +

@@ -4,7 +4,7 @@ import { CircleAlert, RefreshCw } from '@lucide/vue';
 import { api, json } from '../api';
 import GitSurface from './GitSurface.vue';
 const props = defineProps<{ modelValue: boolean; path: string; content: string; dirty: boolean }>();
-const emit = defineEmits<{ 'update:modelValue': [boolean]; locate: [line: number, content: string] }>();
+const emit = defineEmits<{ 'update:modelValue': [boolean]; locate: [line: number, content: string]; diagnostics: [path: string, content: string, diagnostics: Diagnostic[], summary: string] }>();
 type Diagnostic = { line: number; severity: 'error' | 'warning' | 'info'; message: string; suggestion: string };
 const busy = ref(false), error = ref(''), summary = ref(''), model = ref(''), snapshot = ref(''), snapshotPath = ref('');
 const diagnostics = ref<Diagnostic[]>([]);
@@ -21,6 +21,7 @@ async function analyze() {
     const result = await api<{ summary: string; diagnostics: Diagnostic[]; model: string }>('/api/agent/file-analysis', { method: 'POST', body: json({ path: snapshotPath.value, content: snapshot.value }), signal: controller.signal });
     if (request !== generation) return;
     summary.value = result.summary; diagnostics.value = result.diagnostics; model.value = result.model;
+    emit('diagnostics', snapshotPath.value, snapshot.value, result.diagnostics, result.summary);
   } catch (cause) { if (request === generation) error.value = cause instanceof Error ? cause.message : '文件分析失败'; }
   finally { if (request === generation) busy.value = false; }
 }

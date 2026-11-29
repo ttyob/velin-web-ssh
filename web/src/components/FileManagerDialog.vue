@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { useDialogReturnFocus } from "../composables/useDialogReturnFocus";
 import { availableFileName } from "../fileOperations";
-import { contextMenuPosition, contextMenuKey } from "../contextMenu";
+import { bindLongPress, contextMenuPosition, contextMenuKey } from "../contextMenu";
 import InlineFileRename from "./InlineFileRename.vue";
 import OperationFeedback from "./OperationFeedback.vue";
+import FileTypeIcon from "./FileTypeIcon.vue";
+import { fileTypeDefinition } from "../fileTypeIcons";
 import { downloadToolFile } from "../utils/toolDownloads";
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, File as FileIcon, FilePlus2, FilePenLine, Folder, FolderOpen, FolderPlus, Info, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, FilePlus2, FilePenLine, Folder, FolderOpen, FolderPlus, Info, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
 import { ElMessage, ElMessageBox, type ElTree } from "element-plus";
 import { api, csrfHeaders } from "../api";
 import { createRemoteFiles, joinRemotePath, parentRemotePath, withinRemotePath, type RemoteFileEntry as FileEntry } from "../remoteFiles";
@@ -40,12 +42,14 @@ const imagePreviewOpen = ref(false), previewingImage = ref<FileEntry>();
 const tree = ref<InstanceType<typeof ElTree>>(), treeKey = ref(0), sidebar = ref<HTMLElement>(), sidebarWidth = ref(210), showSidebar = ref(false);
 const directoryCache = new Map<string, FileEntry[]>();
 let listController: AbortController | undefined;
+let unbindTouchLongPress: (() => void) | undefined;
 const sessionQuery = computed(() => props.sessionId ? `&session=${encodeURIComponent(props.sessionId)}` : "");
 const clipboard = ref<{ entries: FileEntry[]; cut: boolean }>();
 const pickerOpen = ref(false), pickerEntries = ref<FileEntry[]>([]), pickerCopy = ref(false);
 const properties = ref<FileEntry>();
 const dragged = ref<FileEntry[]>([]), dropPath = ref("");
 const list = ref<HTMLElement>(), menuElement = ref<HTMLElement>();
+const explorerRoot = ref<HTMLElement>();
 const menu = ref<{ x: number; y: number; targets: FileEntry[]; directory: string }>();
 const shownEntries = computed(() => entries.value.filter(item => (showHidden.value || !item.name.startsWith(".")) && item.name.toLocaleLowerCase().includes(filter.value.toLocaleLowerCase())).sort((a, b) => {
   const folders = Number(b.directory) - Number(a.directory);
@@ -74,7 +78,25 @@ watch(() => !!menu.value, open => {
   removeMenuListeners();
   if (open) { document.addEventListener("pointerdown", dismissMenu, true); document.addEventListener("wheel", dismissMenu, { capture: true, passive: true }); window.addEventListener("resize", closeMenu); window.addEventListener("blur", closeMenu); }
 });
-onBeforeUnmount(() => { uploadAbort?.abort(); listController?.abort(); stopResize?.(); removeMenuListeners(); });
+onMounted(() => {
+  if (explorerRoot.value) unbindTouchLongPress = bindLongPress(explorerRoot.value, (x, y) => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const row = element?.closest<HTMLElement>('.explorer-file-row');
+    if (row) {
+      const label = row.getAttribute('aria-label') || '';
+      void openTouchMenu(x, y, entries.value.find(entry => entry.name === label));
+      return;
+    }
+    if (element?.closest('.explorer-directories')) {
+      const key = element.closest<HTMLElement>('.el-tree-node')?.getAttribute('data-key') || '';
+      const entry = entries.value.find(item => item.path === key) || (key ? { path: key, name: key.split('/').at(-1) || key, directory: true, symlink: false, size: 0, mode: '', modifiedAt: '' } : undefined);
+      if (entry) void openTouchMenu(x, y, entry, true);
+      return;
+    }
+    void openTouchMenu(x, y);
+  });
+});
+onBeforeUnmount(() => { uploadAbort?.abort(); listController?.abort(); unbindTouchLongPress?.(); stopResize?.(); removeMenuListeners(); });
 
 async function listFiles(next = currentPath.value, index?: number) {
   if (!props.host || !props.modelValue) return;
@@ -199,7 +221,7 @@ function previewImage(entry: FileEntry) { previewingImage.value = entry; imagePr
 function activateEntry(entry: FileEntry) { if (entry.directory) void listFiles(entry.path); else if (isEditable(entry)) editEntry(entry); else if (isImage(entry)) previewImage(entry); else downloadEntry(entry); }
 function formatBytes(size: number) { if (size < 1024) return `${size} B`; const units = ["KB", "MB", "GB", "TB"]; let value = size / 1024, index = 0; while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; } return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`; }
 function dateLabel(date: string) { return date ? new Date(date).toLocaleString("zh-CN", { hour12: false }) : "—"; }
-function typeLabel(entry: FileEntry) { return entry.symlink ? "符号链接" : entry.directory ? "文件夹" : entry.name.includes(".") ? `${entry.name.split(".").at(-1)?.toUpperCase()} 文件` : "文件"; }
+function typeLabel(entry: FileEntry) { return entry.symlink ? "符号链接" : entry.directory ? "文件夹" : fileTypeDefinition(entry.path).label; }
 async function copyPath(targets: FileEntry[], directory = currentPath.value) { try { await navigator.clipboard.writeText(targets.length ? targets.map(entry => entry.path).join("\n") : directory); ElMessage.success("路径已复制"); } catch { ElMessage.error("剪贴板不可用，请从地址栏复制路径"); } }
 
 interface MenuAction { label: string; icon: unknown; shortcut?: string; disabled?: boolean; danger?: boolean; divider?: boolean; run: () => unknown }
@@ -232,6 +254,7 @@ const menuActions = computed<MenuAction[]>(() => {
 async function openMenu(event: MouseEvent, entry?: FileEntry, fromTree = false) {
   event.preventDefault(); event.stopPropagation();
   if (busy.value || uploading.value) return;
+  if (fromTree && entry?.directory && entry.path !== currentPath.value) await listFiles(entry.path);
   if (entry && (fromTree || !selected.value.includes(entry.path))) selected.value = [entry.path];
   if (!entry) selected.value = [];
   const root = entry?.path === "/";
@@ -240,6 +263,7 @@ async function openMenu(event: MouseEvent, entry?: FileEntry, fromTree = false) 
   await nextTick();
   if (menu.value && menuElement.value) { Object.assign(menu.value, contextMenuPosition(menu.value, menuElement.value)); menuElement.value.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true }); }
 }
+function openTouchMenu(x: number, y: number, entry?: FileEntry, fromTree = false) { return openMenu(new MouseEvent('contextmenu', { clientX: x, clientY: y }), entry, fromTree); }
 function runMenu(action: MenuAction) { menu.value = undefined; list.value?.focus(); if (!action.disabled) void action.run(); }
 function menuKey(event: KeyboardEvent) { contextMenuKey(event, menuElement.value, () => { menu.value = undefined; list.value?.focus({ preventScroll: true }); }); }
 function listKey(event: KeyboardEvent) {
@@ -371,7 +395,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
 
 <template>
   <el-dialog :model-value="modelValue" class="file-manager-dialog explorer-dialog" @close-auto-focus="restoreFocus" :before-close="beforeClose" :title="`文件管理 · ${host?.name || '当前终端'}`" append-to-body :close-on-click-modal="false" @update:model-value="emit('update:modelValue', $event)">
-    <div class="explorer" @pointerdown="menu = undefined">
+    <div ref="explorerRoot" class="explorer" @pointerdown="menu = undefined">
       <div class="explorer-addressbar">
         <div class="explorer-navigation">
           <button title="后退" aria-label="后退" :disabled="historyIndex <= 0 || loading" @click="listFiles(history[historyIndex - 1], historyIndex - 1)"><ArrowLeft :size="16" /></button>
@@ -420,7 +444,7 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
           <div ref="list" role="listbox" aria-label="文件列表" aria-multiselectable="true" tabindex="0" class="explorer-file-list" :class="{ 'is-drop-target': dropPath === currentPath, 'is-loading': loading }" @contextmenu="openMenu($event)" @keydown="listKey" @click.self="selected = []" @dragover="allowDrop($event, currentPath)" @dragleave.self="dropPath = ''" @drop="drop($event, currentPath)">
             <div v-if="!shownEntries.length && !error" class="explorer-empty" @contextmenu="openMenu($event)"><component :is="filter ? Search : FolderOpen" :size="30" /><strong>{{ loading ? '正在读取目录…' : filter ? '没有匹配的文件' : '此文件夹为空' }}</strong><span v-if="!loading">{{ filter ? '试试其他名称，或清除筛选' : '右键新建文件，或将文件拖到这里上传' }}</span><button v-if="filter" @click="filter = ''">清除筛选</button></div>
             <div v-for="entry in shownEntries" :key="entry.path" class="explorer-file-row" role="option" :aria-label="entry.name" :aria-selected="selected.includes(entry.path)" :class="{ 'is-directory': entry.directory, 'is-file': !entry.directory, 'is-selected': selected.includes(entry.path), 'is-cut': clipboard?.cut && clipboard.entries.some(item => item.path === entry.path), 'is-drop-target': dropPath === entry.path, 'is-hidden': entry.name.startsWith('.') }" :draggable="!busy && !uploading && !renaming" @click="selectEntry(entry, $event); list?.focus()" @dblclick="activateEntry(entry)" @contextmenu="openMenu($event, entry)" @dragstart="startDrag($event, entry)" @dragend="dragged = []; dropPath = ''" @dragover="entry.directory && allowDrop($event, entry.path)" @dragleave="dropPath = ''" @drop="entry.directory ? drop($event, entry.path) : undefined">
-              <span class="explorer-name" :title="entry.name"><component :is="entry.directory ? Folder : FileIcon" :size="17" :class="entry.directory ? 'explorer-folder-icon' : 'explorer-file-icon'" /><InlineFileRename v-if="renaming?.path === entry.path" :name="entry.name" :directory="entry.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(entry, $event)" @cancel="renaming = undefined; list?.focus({ preventScroll: true })" /><span v-else>{{ entry.name }}</span><small v-if="entry.symlink">↗</small></span>
+              <span class="explorer-name" :title="entry.name"><Folder v-if="entry.directory" :size="17" class="explorer-folder-icon" /><FileTypeIcon v-else :path="entry.path" :size="17" /><InlineFileRename v-if="renaming?.path === entry.path" :name="entry.name" :directory="entry.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(entry, $event)" @cancel="renaming = undefined; list?.focus({ preventScroll: true })" /><span v-else>{{ entry.name }}</span><small v-if="entry.symlink">↗</small></span>
               <span class="explorer-type">{{ typeLabel(entry) }}</span><span class="explorer-size">{{ entry.directory ? '—' : formatBytes(entry.size) }}</span><span class="explorer-date" :title="dateLabel(entry.modifiedAt)">{{ dateLabel(entry.modifiedAt) }}</span>
               <button class="explorer-row-menu" :aria-label="`${entry.name} 的操作`" title="更多操作" @pointerdown.stop @click.stop="openMenu($event, entry)" @dblclick.stop><MoreHorizontal :size="16" /></button>
             </div>
@@ -494,7 +518,6 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
 .explorer-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .explorer-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .explorer-file-row.is-directory .explorer-name > span { font-weight: 600; color: var(--text); }
-.explorer-file-icon { --icon-color: var(--icon-cool) !important; color: var(--icon-cool); opacity: .88; }
 .explorer-file-row.is-directory .explorer-type { color: var(--icon-warm); font-weight: 500; }
 .explorer-name > small { color: var(--muted); }
 .explorer-file-row .explorer-type, .explorer-file-row .explorer-size, .explorer-file-row .explorer-date { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

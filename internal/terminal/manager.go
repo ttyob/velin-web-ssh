@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -508,13 +509,47 @@ func (s *Session) CurrentDirectory() (string, error) {
 		return "", errors.New("terminal connection is not available")
 	}
 	if meta.SessionMode == "normal" {
-		return "", errors.New("current directory is unavailable in normal SSH mode")
+		return s.normalShellDirectory(client, meta)
 	}
 	out, err := s.runCommand(client, fmt.Sprintf("tmux -L %s display-message -p -t %s '#{pane_current_path}'", meta.TmuxSocket, meta.TmuxName))
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// normalShellDirectory finds the foreground shell process by the unique user
+// marker placed in its environment at startup. Reading /proc avoids injecting
+// escape sequences or commands into the interactive shell and works even when
+// the login shell does not emit OSC 7. Unsupported hosts fail predictably so
+// callers can show a directory prompt instead of opening a relative path.
+func (s *Session) normalShellDirectory(client *ssh.Client, meta store.TerminalSession) (string, error) {
+	// Use a fresh SSH command channel here. The persistent control runner is
+	// optimized for tmux polling, while directory inspection is a one-off
+	// operation and must not disturb its framing or wait behind a monitor query.
+	out, err := run(client, normalShellDirectoryCommand(meta.ID))
+	if err != nil {
+		return "", fmt.Errorf("shell did not report a readable current directory: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	directory := strings.TrimSpace(string(out))
+	if !path.IsAbs(directory) {
+		return "", errors.New("shell did not report an absolute current directory")
+	}
+	return directory, nil
+}
+
+func normalShellDirectoryCommand(id string) string {
+	marker := "VELIN_SESSION_ID=" + shellQuote(id)
+	command := "directory=''; self=$$; for e in /proc/[0-9]*/environ; do " +
+		// BusyBox grep on Alpine does not reliably expose NUL-separated
+		// records through /proc. The random session UUID makes a fixed-string
+		// byte search safe and works on both BusyBox and GNU userlands.
+		"grep -a -F -q -x -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
+		"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; " +
+		"directory=$(readlink \"/proc/$p/cwd\" 2>/dev/null) || continue; " +
+		"[ -n \"$directory\" ] && break; " +
+		"done; [ -n \"$directory\" ] && printf '%s\\n' \"$directory\""
+	return command
 }
 
 func (m *Manager) DockerInstalled(ctx context.Context, userID, sessionID string) (bool, error) {
@@ -714,7 +749,10 @@ func (s *Session) connect(ctx context.Context, host store.Host, cred store.Crede
 		attach := fmt.Sprintf("exec tmux -L %s attach-session -t %s", s.meta.TmuxSocket, s.meta.TmuxName)
 		err = sshSess.Start(attach)
 	} else if strings.TrimSpace(host.InitialDir) != "" && platform != "windows" {
-		start := fmt.Sprintf("cd %s && exec ${SHELL:-/bin/sh} -l", shellQuote(strings.TrimSpace(host.InitialDir)))
+		start := fmt.Sprintf("cd %s && exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(strings.TrimSpace(host.InitialDir)), shellQuote(s.meta.ID))
+		err = sshSess.Start(start)
+	} else if platform != "windows" {
+		start := fmt.Sprintf("exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(s.meta.ID))
 		err = sshSess.Start(start)
 	} else {
 		err = sshSess.Shell()

@@ -10,15 +10,16 @@ import (
 )
 
 type watchState struct {
-	Connected  bool                 `json:"connected"`
-	Status     string               `json:"status"`
-	Cursor     sessionbridge.Cursor `json:"cursor"`
-	LastOutput time.Time            `json:"lastOutput"`
-	Active     bool                 `json:"active"`
-	Idle       bool                 `json:"idle"`
-	LastPush   time.Time            `json:"lastPush"`
-	CardID     int64                `json:"cardID"`
-	LastCard   time.Time            `json:"lastCard"`
+	Connected   bool                 `json:"connected"`
+	Status      string               `json:"status"`
+	Cursor      sessionbridge.Cursor `json:"cursor"`
+	LastOutput  time.Time            `json:"lastOutput"`
+	Active      bool                 `json:"active"`
+	Idle        bool                 `json:"idle"`
+	LastPush    time.Time            `json:"lastPush"`
+	ActiveSince time.Time            `json:"activeSince,omitempty"`
+	CardID      int64                `json:"cardID"`
+	LastCard    time.Time            `json:"lastCard"`
 }
 type Subscription struct {
 	SessionID string `json:"sessionID"`
@@ -78,6 +79,8 @@ func (m *Module) toggleWatch(ctx context.Context, b Binding, token sessionbridge
 		}
 		state.Cursor = snapshot.Cursor
 		state.LastOutput = snapshot.LastOutputAt
+		// Subscribing observes the current point without announcing old output.
+		state.LastPush = time.Now()
 	}
 	encoded, _ := json.Marshal(state)
 	_, err := m.store.DB.Exec("INSERT INTO telegram_subscriptions(user_id,session_id,state) VALUES(?,?,?)", b.UserID, s.ID, string(encoded))
@@ -97,8 +100,11 @@ func transition(previous watchState, session sessionbridge.Session, snapshot ses
 	}
 	if next.Connected {
 		if snapshot.Cursor != previous.Cursor {
-			if previous.Idle && notice == "" && now.Sub(previous.LastPush) >= 30*time.Second {
+			if (previous.Active || previous.Idle) && notice == "" && now.Sub(previous.LastPush) >= 30*time.Second {
 				notice = "会话收到新输出"
+			}
+			if !previous.Active {
+				next.ActiveSince = now
 			}
 			next.Active = true
 			next.Idle = false
@@ -112,12 +118,21 @@ func transition(previous watchState, session sessionbridge.Session, snapshot ses
 			next.Idle = true
 			next.Active = false
 			if notice == "" {
-				notice = "持续一段时间无新输出，可查看当前进度。静默不代表任务完成。"
+				since := next.ActiveSince
+				if since.IsZero() {
+					since = next.LastOutput
+				}
+				if now.Sub(since) >= 30*time.Second {
+					notice = "持续一段时间无新输出，可查看当前进度。静默不代表任务完成。"
+				}
 			}
 		}
 	}
 	if notice != "" {
 		next.LastPush = now
+	}
+	if !next.Active {
+		next.ActiveSince = time.Time{}
 	}
 	return next, notice
 }
@@ -191,11 +206,11 @@ func (m *Module) watchSession(ctx context.Context, c *Client, cfg config, userID
 	}
 	now := time.Now()
 	next, notice := transition(previous, s, snapshot, now, time.Duration(cfg.IdleSeconds)*time.Second)
-	if notice != "" {
+	if notice != "" && !(cfg.AutoRefreshCard && notice == "会话收到新输出") {
 		if _, err = m.authorized(b); err != nil {
 			return
 		}
-		buttons := [][]Button{{{Text: "查看进度", Data: "v:" + id}, {Text: "关闭通知", Data: "w:" + id}}}
+		buttons := [][]Button{{{Text: "打开卡片", Data: "v:" + id}, {Text: "关闭通知", Data: "w:" + id}}}
 		if link := workspaceURL(cfg, id); link != "" {
 			buttons = append(buttons, []Button{{Text: "打开终端", URL: link}})
 		}
@@ -205,7 +220,7 @@ func (m *Module) watchSession(ctx context.Context, c *Client, cfg config, userID
 		}
 		_ = m.route(b, message.ID, id, "input")
 	}
-	if next.CardID != 0 && s.Attached && snapshot.Cursor != previous.Cursor && now.Sub(previous.LastCard) >= 30*time.Second {
+	if cfg.AutoRefreshCard && next.CardID != 0 && s.Attached && snapshot.Cursor != previous.Cursor && now.Sub(previous.LastCard) >= 30*time.Second {
 		if err = m.card(ctx, c, cfg, b, token, id, next.CardID, false); err != nil {
 			next.CardID = 0
 		}

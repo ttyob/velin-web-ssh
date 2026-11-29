@@ -23,6 +23,8 @@ import (
 const maxEditableTextSize = 2 << 20
 const maxPreviewImageSize = 32 << 20
 
+var errRemoteFileNotFound = errors.New("remote file not found")
+
 type sftpConnection struct {
 	*sftp.Client
 	ssh      *ssh.Client
@@ -198,33 +200,52 @@ func editableTextVersion(content []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(content))
 }
 
-func readEditableRemoteFile(client *sftp.Client, remotePath string) ([]byte, os.FileInfo, error) {
+func remoteFileStatVersion(info os.FileInfo) string {
+	return fmt.Sprintf("stat:%d:%d:%d", info.Size(), info.ModTime().UnixNano(), info.Mode().Perm())
+}
+
+func readRemoteTextFile(client *sftp.Client, remotePath string, allowOversize bool) ([]byte, os.FileInfo, bool, error) {
 	info, err := client.Lstat(remotePath)
 	if err != nil {
-		return nil, nil, err
+		if os.IsNotExist(err) {
+			return nil, nil, false, fmt.Errorf("%w: %s", errRemoteFileNotFound, remotePath)
+		}
+		return nil, nil, false, err
 	}
 	if info.IsDir() || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, errors.New("只能编辑普通文本文件")
+		return nil, nil, false, errors.New("只能编辑普通文本文件")
 	}
-	if info.Size() > maxEditableTextSize {
-		return nil, nil, errors.New("文件超过 2 MiB 在线编辑上限")
+	if info.Size() > maxEditableTextSize && !allowOversize {
+		return nil, nil, false, errors.New("文件超过 2 MiB 在线编辑上限")
 	}
 	file, err := client.Open(remotePath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	defer file.Close()
 	content, err := io.ReadAll(io.LimitReader(file, maxEditableTextSize+1))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
+	if len(content) > maxEditableTextSize && !allowOversize {
+		return nil, nil, false, errors.New("文件超过 2 MiB 在线编辑上限")
+	}
+	truncated := len(content) > maxEditableTextSize || info.Size() > maxEditableTextSize
 	if len(content) > maxEditableTextSize {
-		return nil, nil, errors.New("文件超过 2 MiB 在线编辑上限")
+		content = content[:maxEditableTextSize]
+		for len(content) > 0 && !utf8.Valid(content) && maxEditableTextSize-len(content) < utf8.UTFMax {
+			content = content[:len(content)-1]
+		}
 	}
 	if !utf8.Valid(content) || strings.IndexByte(string(content), 0) >= 0 {
-		return nil, nil, errors.New("文件不是有效的 UTF-8 文本")
+		return nil, nil, false, errors.New("文件不是有效的 UTF-8 文本")
 	}
-	return content, info, nil
+	return content, info, truncated, nil
+}
+
+func readEditableRemoteFile(client *sftp.Client, remotePath string) ([]byte, os.FileInfo, error) {
+	content, info, _, err := readRemoteTextFile(client, remotePath, false)
+	return content, info, err
 }
 
 func (a *API) sftpReadText(w http.ResponseWriter, r *http.Request) {
@@ -260,17 +281,27 @@ func (a *API) sftpReadText(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "file_info_unavailable", err.Error())
 			return
 		}
-		writeJSON(w, 200, filepreview.Inspect(remotePath, info.Size(), header))
+		metadata := filepreview.Inspect(remotePath, info.Size(), header)
+		metadata.Mode = "100644"
+		if info.Mode().Perm()&0o111 != 0 {
+			metadata.Mode = "100755"
+		}
+		writeJSON(w, 200, metadata)
 		return
 	}
-	content, info, err := readEditableRemoteFile(client.Client, remotePath)
+	previewOnly := r.URL.Query().Get("preview") == "1"
+	content, info, truncated, err := readRemoteTextFile(client.Client, remotePath, previewOnly)
 	if err != nil {
+		if errors.Is(err, errRemoteFileNotFound) {
+			writeError(w, http.StatusNotFound, "file_not_found", "远程文件已被删除")
+			return
+		}
 		writeError(w, 400, "text_file_unavailable", err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{
 		"path": remotePath, "content": string(content), "version": editableTextVersion(content),
-		"size": len(content), "modifiedAt": info.ModTime(),
+		"statVersion": remoteFileStatVersion(info), "size": info.Size(), "modifiedAt": info.ModTime(), "truncated": truncated, "readOnly": truncated,
 	})
 }
 
@@ -307,6 +338,10 @@ func (a *API) sftpWriteText(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	current, info, err := readEditableRemoteFile(client.Client, remotePath)
 	if err != nil {
+		if errors.Is(err, errRemoteFileNotFound) {
+			writeError(w, http.StatusNotFound, "file_not_found", "远程文件已被删除，无法覆盖保存")
+			return
+		}
 		writeError(w, 400, "text_file_unavailable", err.Error())
 		return
 	}
@@ -345,7 +380,27 @@ func (a *API) sftpWriteText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, "text_save_failed", err.Error())
 		return
 	}
+	// PosixRename replaces the inode. Preserve owner/group and timestamps when
+	// the SFTP server exposes them. A metadata failure is reported separately
+	// because the file content has not yet been replaced.
+	metadataWarning := ""
+	if raw, ok := info.Sys().(*sftp.FileStat); ok {
+		if chownErr := client.Chown(tempPath, int(raw.UID), int(raw.GID)); chownErr != nil {
+			metadataWarning = "无法保留文件所有者或用户组"
+		}
+		if timeErr := client.Chtimes(tempPath, raw.AccessTime(), raw.ModTime()); timeErr != nil {
+			if metadataWarning == "" {
+				metadataWarning = "无法保留文件访问和修改时间"
+			}
+		} else if len(raw.Extended) > 0 && metadataWarning == "" {
+			metadataWarning = "远程服务器未通过 SFTP 提供扩展属性复制能力，ACL、xattr 或 SELinux 标签可能需要手动检查"
+		}
+	}
 	latest, _, err := readEditableRemoteFile(client.Client, remotePath)
+	if errors.Is(err, errRemoteFileNotFound) {
+		writeError(w, http.StatusNotFound, "file_not_found", "远程文件在保存期间被删除，原文件未被覆盖")
+		return
+	}
 	if err != nil || editableTextVersion(latest) != expectedVersion {
 		writeError(w, http.StatusConflict, "file_changed", "远程文件在保存期间发生变化，原文件未被覆盖")
 		return
@@ -356,7 +411,69 @@ func (a *API) sftpWriteText(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanup = false
 	version := editableTextVersion(content)
-	writeJSON(w, 200, map[string]any{"path": remotePath, "version": version, "bytes": len(content)})
+	statVersion := ""
+	if savedInfo, statErr := client.Lstat(remotePath); statErr == nil {
+		statVersion = remoteFileStatVersion(savedInfo)
+	} else if metadataWarning == "" {
+		metadataWarning = "文件已保存，但无法重新读取修改时间；自动同步将使用内容版本确认"
+	}
+	writeJSON(w, 200, map[string]any{"path": remotePath, "version": version, "statVersion": statVersion, "bytes": len(content), "metadataWarning": metadataWarning})
+}
+
+type sftpVersionRequest struct {
+	Paths []string `json:"paths"`
+}
+
+func (a *API) sftpVersions(w http.ResponseWriter, r *http.Request) {
+	var input sftpVersionRequest
+	if !decode(w, r, &input) {
+		return
+	}
+	if len(input.Paths) == 0 || len(input.Paths) > 200 {
+		writeError(w, http.StatusBadRequest, "invalid_version_paths", "一次需要检查 1 到 200 个文件")
+		return
+	}
+	client, err := a.openSFTP(r)
+	if err != nil {
+		writeError(w, 502, "sftp_connection_failed", err.Error())
+		return
+	}
+	defer client.Close()
+	type version struct {
+		Path       string `json:"path"`
+		Exists     bool   `json:"exists"`
+		Version    string `json:"version,omitempty"`
+		Size       int64  `json:"size,omitempty"`
+		ModifiedAt any    `json:"modifiedAt,omitempty"`
+		Error      string `json:"error,omitempty"`
+	}
+	result := make([]version, 0, len(input.Paths))
+	for _, raw := range input.Paths {
+		remotePath := cleanRemotePath(raw)
+		if !path.IsAbs(remotePath) {
+			result = append(result, version{Path: remotePath, Error: "路径必须是绝对路径"})
+			continue
+		}
+		info, statErr := client.Lstat(remotePath)
+		if os.IsNotExist(statErr) {
+			result = append(result, version{Path: remotePath, Exists: false})
+			continue
+		}
+		if statErr != nil {
+			result = append(result, version{Path: remotePath, Error: statErr.Error()})
+			continue
+		}
+		if info.IsDir() || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			result = append(result, version{Path: remotePath, Exists: true, Size: info.Size(), Error: "不是可编辑的普通文件"})
+			continue
+		}
+		// The version is deliberately a stable composite of stat data. It is
+		// used only to decide whether a full text download is needed; saves keep
+		// the stronger content hash precondition.
+		token := remoteFileStatVersion(info)
+		result = append(result, version{Path: remotePath, Exists: true, Version: token, Size: info.Size(), ModifiedAt: info.ModTime()})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": result})
 }
 
 func (a *API) sftpUpload(w http.ResponseWriter, r *http.Request) {

@@ -2,7 +2,7 @@ import { createApp } from "vue";
 import { createPinia } from "pinia";
 import ElementPlus from "element-plus";
 import "element-plus/dist/index.css";
-import "@xterm/xterm/css/xterm.css";
+// Xterm styles ship with the lazy desktop/terminal module instead of the app shell.
 import App from "./App.vue";
 import router from "./router";
 import { applyAccent, applyInterfaceTheme } from "./themePresets";

@@ -9,6 +9,7 @@ import {
   watch,
 } from "vue";
 import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -175,6 +176,11 @@ let inlineImagePreviewGeneration = 0;
 let inlineImagePreviewFailedPath = "";
 let inlineImageDirectoryPending = false;
 let clipboardWarningShown = false;
+let completedSelectionText = "";
+let completedSelectionAt = 0;
+let dragSelectionText = "";
+let lastAutomaticCopyText = "";
+let lastAutomaticCopyAt = 0;
 let resizeAfterWrite = false;
 let scrollFrame: number | undefined;
 let smoothScrolling = false;
@@ -1769,8 +1775,13 @@ async function sendInput(data: string, options: { confirmPaste?: boolean } = {})
 function sendInputNow(data: string) {
   if (!data || socket?.readyState !== WebSocket.OPEN || !controller.value)
     return;
-  scrollingSelection?.clear();
-  resumeOutputFollow();
+  // A TUI receives the complete mouse press/move/release sequence while the
+  // user drags. Those reports are input, not output-follow intent, and must not
+  // scroll a locally selected viewport to the bottom mid-gesture.
+  if (!scrollingSelection?.dragging) {
+    scrollingSelection?.clear();
+    resumeOutputFollow();
+  }
   clearTimeout(outputSettleTimer);
   emit("attention", props.session.id, "clear");
   socket.send(JSON.stringify({ type: "input", data: bytesToBase64(data) }));
@@ -1898,50 +1909,70 @@ async function pasteTerminalFiles(files: File[]) {
   }
 }
 async function copySelection() {
-  const native = terminal?.getSelection() || "";
-  const selected = scrollingSelection?.text() ??
-    (terminal && native ? normalizeTerminalSelection(
-      terminal,
-      native,
-      conversationSelectionMode(),
-    ) : native || remoteSelectionText);
+  const selected = captureTerminalSelection() ||
+    (Date.now() - completedSelectionAt < 1500 ? completedSelectionText : "");
   if (!selected) return ElMessage.info("请先选中终端内容");
   await copyTerminalText(selected);
 }
 async function copyTerminalText(selected: string, automatic = false) {
+  const now = Date.now();
+  if (automatic && selected === lastAutomaticCopyText &&
+      now - lastAutomaticCopyAt < 150)
+    return;
+  if (automatic) {
+    lastAutomaticCopyText = selected;
+    lastAutomaticCopyAt = now;
+  }
+  // Keep the textarea fallback inside the click/selection gesture. A Clipboard
+  // API promise may reject after the browser has already consumed the user
+  // activation, so waiting for that rejection makes execCommand ineffective.
+  let pending: Promise<void> | undefined;
+  try { pending = navigator.clipboard?.writeText(selected); }
+  catch {}
+  const fallbackCopied = copyWithBrowserCommand(selected);
+  let clipboardCopied = false;
   try {
-    await navigator.clipboard.writeText(selected);
-  } catch {
-    const focused = document.activeElement as HTMLElement | null;
-    const input = document.createElement("textarea");
-    input.value = selected;
-    input.style.position = "fixed";
-    input.style.opacity = "0";
-    document.body.appendChild(input);
-    input.select();
-    let copied = false;
-    try {
-      copied = document.execCommand("copy");
-    } catch {} finally {
-      input.remove();
-      focused?.focus({ preventScroll: true });
+    await pending;
+    clipboardCopied = pending !== undefined;
+  } catch {}
+  if (!clipboardCopied && !fallbackCopied) {
+    if (!automatic) ElMessage.error("浏览器禁止访问剪贴板");
+    else if (!clipboardWarningShown) {
+      clipboardWarningShown = true;
+      ElMessage.warning("自动复制受限，请使用终端右键菜单中的复制");
     }
-    if (!copied) {
-      if (!automatic) ElMessage.error("浏览器禁止访问剪贴板");
-      else if (!clipboardWarningShown) {
-        clipboardWarningShown = true;
-        ElMessage.warning("自动复制受限，请使用终端右键菜单中的复制");
-      }
-      return;
-    }
+    return;
   }
   clipboardWarningShown = false;
   if (!automatic) ElMessage.success("已复制");
+}
+function copyWithBrowserCommand(selected: string) {
+  const focused = document.activeElement as HTMLElement | null;
+  const input = document.createElement("textarea");
+  input.value = selected;
+  input.setAttribute("aria-hidden", "true");
+  input.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none";
+  document.body.appendChild(input);
+  input.focus({ preventScroll: true });
+  input.select();
+  input.setSelectionRange(0, selected.length);
+  let copied = false;
+  try { copied = document.execCommand("copy"); }
+  catch {}
+  finally {
+    input.remove();
+    focused?.focus({ preventScroll: true });
+  }
+  return copied;
 }
 function startSelectionCopy(event: MouseEvent) {
   applicationClickStart = undefined;
   if (event.button !== 0) return;
   selectingTerminalText = true;
+  dragSelectionText = "";
+  completedSelectionText = "";
+  completedSelectionAt = 0;
+  remoteSelectionText = "";
   if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
       event.detail > 1 || !canBridgeApplicationMouse()) return;
   const cell = applicationMouseCell(event);
@@ -1951,6 +1982,20 @@ function trackApplicationClick(event: MouseEvent) {
   if (applicationClickStart && Math.hypot(
     event.clientX - applicationClickStart.x, event.clientY - applicationClickStart.y,
   ) > 3) applicationClickStart = undefined;
+  if (selectingTerminalText && event.buttons === 1) {
+    const selected = captureTerminalSelection(event);
+    if (selected) dragSelectionText = selected;
+  }
+}
+function captureTerminalSelection(event?: MouseEvent) {
+  const scrolling = event ? scrollingSelection?.textAnchoredAt(event.clientX, event.clientY) : scrollingSelection?.text();
+  const native = terminal?.getSelection() || "";
+  const selected = native ? normalizeTerminalSelection(
+    terminal!,
+    native,
+    conversationSelectionMode(),
+  ) : scrolling || remoteSelectionText;
+  return selected || "";
 }
 function finishSelectionCopy(event: MouseEvent) {
   if (!selectingTerminalText || event.button !== 0) return;
@@ -1958,31 +2003,38 @@ function finishSelectionCopy(event: MouseEvent) {
   trackApplicationClick(event);
   const click = applicationClickStart;
   applicationClickStart = undefined;
-  // Read the final selection after xterm's document mouseup handler has run.
-  queueMicrotask(() => {
-    if (disposed || !props.visible) return;
-    if (scrollingSelection?.text() !== undefined) return;
-    const native = terminal?.getSelection() || "";
-    const selected = terminal && native ? normalizeTerminalSelection(
-      terminal,
-      native,
-      conversationSelectionMode(),
-    ) : native;
-    if (selected) void copyTerminalText(selected, true);
-    else if (click && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      sendApplicationMouse("click_application", { row: click.row, column: click.column });
-    }
-  });
+  // attachScrollingSelection has already copied a model at the exact release
+  // coordinate. Do not copy the same gesture a second time from native state.
+  if (scrollingSelection?.text() !== undefined) return;
+  // Capture the completed selection at mouseup. opencode and other TUI apps
+  // may repaint before the queued Clipboard API call reads xterm again.
+  const captured = captureTerminalSelection(event);
+  // xterm may not have committed its final native range when this document
+  // listener runs, so retain the last drag frame instead of an older copy.
+  const selected = captured || dragSelectionText;
+  if (selected) {
+    completedSelectionText = selected;
+    completedSelectionAt = Date.now();
+    void copyTerminalText(selected, true);
+    return;
+  }
+  if (click && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    queueMicrotask(() => {
+      if (!disposed && props.visible) sendApplicationMouse("click_application", { row: click.row, column: click.column });
+    });
+  }
 }
 function handleTerminalCopy(event: ClipboardEvent) {
   if (!event.clipboardData || !terminal) return;
   const scrolling = scrollingSelection?.text();
   const native = terminal.getSelection();
-  const selected = scrolling ?? (native ? normalizeTerminalSelection(
+  let selected = scrolling || (native ? normalizeTerminalSelection(
     terminal,
     native,
     conversationSelectionMode(),
   ) : "");
+  if (!selected && Date.now() - completedSelectionAt < 1500)
+    selected = completedSelectionText;
   if (!selected) return;
   event.clipboardData.setData("text/plain", selected);
   event.preventDefault();
@@ -2139,7 +2191,11 @@ onMounted(() => {
     visible: () => props.visible && !disposed,
     tmuxHistory: () => props.session.sessionMode === "tmux" && remoteHistoryMode.value,
     applicationScreen: conversationSelectionMode,
-    copy: (text) => { void copyTerminalText(text, true); },
+    copy: (text) => {
+      completedSelectionText = text;
+      completedSelectionAt = Date.now();
+      void copyTerminalText(text, true);
+    },
     newline: nativeTerminalText ? "\r\n" : "\n",
     scroll: (lines) => {
       if (applicationAlternateScreen.value) {
@@ -2354,6 +2410,7 @@ onBeforeUnmount(() => {
 defineExpose({
   resize,
   focus,
+  currentDirectory: () => currentDirectory,
   sendKey,
   sendModifiedKey,
   sendInput,

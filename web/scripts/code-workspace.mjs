@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
 
@@ -28,6 +28,10 @@ try {
   const hunkWork = hunkBase.replace('line 2\n', 'changed first\n').replace('line 32\n', 'changed last\n')
   await writeFile(hunkFile, hunkBase)
   await writeFile(application, base)
+  await writeFile(join(repository, 'src/config.yaml'), 'name: project\nitems:\n    - one\n    - two')
+  const rustFixture = join(repository, 'src/experience.rs')
+  const validRust = `// Keep this independent of the UI/network code so the async contract\n// can be regression-tested without bypassing authorization in a test build.\npub(super) fn experience_features(config: bool, playback: bool) -> Vec<&'static str> {\n    let mut features = Vec::new();\n    if config {\n        features.push("config_sync");\n    }\n    if playback {\n        features.push("playback_progress");\n    }\n    features\n}\n`
+  await writeFile(rustFixture, validRust)
   await writeFile(readme, '# Project\n\nRemote code workspace.\n')
   await writeFile(join(repository, 'src/nested/deep/sample.txt'), 'nested fixture\n')
   await writeFile(join(repository, 'src/windows.txt'), 'first\r\nsecond\r\n')
@@ -58,7 +62,7 @@ try {
   browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] })
   const page = await browser.newPage({ viewport: { width: 1500, height: 960 } })
   page.setDefaultTimeout(15000)
-  const errors = [], writes = [], directories = [], commands = [], blobs = [], fileOperations = [], assists = [], indexEdits = [], searchRequests = [], analyses = []
+  const errors = [], writes = [], directories = [], commands = [], blobs = [], fileOperations = [], assists = [], indexEdits = [], searchRequests = [], previewReads = [], analyses = []
   page.on('pageerror', error => errors.push(error.message))
   const host = { id: 'code-host', name: '开发服务器', address: '192.0.2.10', port: 22, username: 'developer', protocol: 'ssh', sessionMode: 'tmux', credentialID: 'saved', groupName: '开发环境', tags: '' }
   const session = { id: 'code-session', hostID: host.id, name: '项目终端', sessionMode: 'tmux', status: 'attached' }
@@ -66,6 +70,24 @@ try {
   let directoryUnavailable = false
   let aiConfigured = false
   let delayedStatus = false, statusStarted, releaseStatus
+  let delayedCommit = false, commitStarted, releaseCommit
+  let delayedWrite = false, writeStarted, releaseWrite
+  const gitTasks = new Map()
+  const executeGitTask = input => {
+    const command = (args) => execFileSync('git', ['-C', input.repository, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    if (input.action === 'fetch') command(['fetch', '--prune', ...(input.remote ? [input.remote] : [])])
+    else if (input.action === 'pull') command(['pull', '--ff-only'])
+    else if (input.action === 'push') command(input.delete && input.remote && input.branch ? ['push', input.remote, '--delete', input.branch] : input.remote && input.branch ? ['push', '--set-upstream', input.remote, input.branch] : ['push'])
+    else if (input.action === 'switch' || input.action === 'checkout') command([input.action, ...(input.track ? ['--track'] : []), input.branch])
+    else if (input.action === 'merge') command(['merge', ...(input.mergeMode === 'no-ff' ? ['--no-ff'] : input.mergeMode === 'ff-only' ? ['--ff-only'] : []), '--no-edit', '--', input.branch])
+    else if (input.action === 'create-branch') command(['switch', '-c', input.branch, '--', input.from || 'HEAD'])
+    else if (input.action === 'rename-branch') command(['branch', '-m', input.branch, input.newBranch])
+    else if (input.action === 'delete-branch') command(['branch', input.force ? '-D' : '-d', '--', input.branch])
+    else if (input.action === 'commit') {
+      if (!input.stagedOnly) command(['add', '-A'])
+      command(['commit', ...(input.amend ? ['--amend'] : []), '-m', input.message])
+    } else throw new Error('unsupported fixture Git task')
+  }
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
     let body = {}, status = 200
@@ -80,11 +102,74 @@ try {
       else if (path.endsWith('/foreground')) body = { command: 'bash' }
       else if (path.endsWith('/resources')) body = { cpu: { total: 1000, idle: 600 }, memory: { usedPercent: 25 }, disk: { usedPercent: 40 }, collectedAt: new Date().toISOString() }
       else if (path.endsWith('/agent') || path.endsWith('/agent/connect')) body = { state: 'connected', aiConfigured }
+	  else if (path.endsWith('/agent/git-status')) {
+	    const repositoryRoot = url.searchParams.get('repository')
+	    try { body = { status: execFileSync('git', ['-C', repositoryRoot, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } }
+	    catch (error) { status = 500; body = { message: error.stderr?.toString() || error.message } }
+	    if (delayedStatus) { delayedStatus = false; statusStarted?.(); await new Promise(resolve => { releaseStatus = resolve }) }
+	  }
+	  else if (path.endsWith('/agent/git-capabilities')) body = { version: 'git version 2.39.5', major: 2, minor: 39, capabilities: { switch: true, restore: true, pathFormat: true } }
+	  else if (path.endsWith('/agent/git-branch-overview')) {
+	    const root = url.searchParams.get('repository')
+	    const refs = execFileSync('git', ['-C', root, 'for-each-ref', '--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(subject)', 'refs/heads', 'refs/remotes'], { encoding: 'utf8' }).split('\n').filter(Boolean)
+	    const local = [], remote = []
+	    for (const line of refs) {
+	      const [head, ref, name, upstream, tracking, subject] = line.split('\0')
+	      const counts = { ahead: Number(tracking.match(/ahead (\d+)/)?.[1] || 0), behind: Number(tracking.match(/behind (\d+)/)?.[1] || 0) }
+	      if (ref.startsWith('refs/heads/')) local.push({ name, current: head === '*', upstream, ...counts, commits: counts.ahead ? execFileSync('git', ['-C', root, 'log', '--max-count=20', '--format=%h\t%s', `HEAD..refs/heads/${name}`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(row => ({ hash: row.split('\t')[0], subject: row.split('\t').slice(1).join('\t') })) : [] })
+	      else if (!name.endsWith('/HEAD')) remote.push({ name, remote: name.split('/')[0], remoteName: name.split('/').slice(1).join('/'), ...counts })
+	    }
+	    const source = url.searchParams.get('source')
+	    const currentName = local.find(item => item.current)?.name || ''
+	    let preview
+	    if (source && currentName) {
+	      const raw = execFileSync('git', ['-C', root, 'rev-list', '--left-right', '--count', `refs/heads/${currentName}...${source}`], { encoding: 'utf8' }).trim().split(/\s+/).map(Number)
+	      const log = execFileSync('git', ['-C', root, 'log', '--max-count=20', '--format=%h\t%s', `refs/heads/${currentName}..${source}`], { encoding: 'utf8' }).trim()
+	      const commits = log ? log.split('\n').map(row => ({ hash: row.split('\t')[0], subject: row.split('\t').slice(1).join('\t') })) : []
+	      preview = { source, target: currentName, ahead: raw[1] || 0, behind: raw[0] || 0, commits }
+	    }
+	    body = { defaultBranch: 'main', current: local.find(item => item.current) || {}, local, remote, ...(preview ? { preview } : {}) }
+	  }
+	  else if (path.endsWith('/agent/commit-detail')) {
+	    const hash = url.searchParams.get('hash'), root = url.searchParams.get('repository')
+	    const fields = execFileSync('git', ['-C', root, 'show', '-s', '--format=%H%x00%h%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%B', hash], { encoding: 'utf8' }).replace(/\n$/, '').split('\0')
+	    const records = execFileSync('git', ['-C', root, 'diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-z', '--first-parent', hash], { encoding: 'utf8' }).split('\0').filter(Boolean)
+	    const files = []
+	    for (let index = 0; index < records.length;) { const status = records[index++]; const first = records[index++]; if (status.startsWith('R') || status.startsWith('C')) files.push({ status, originalPath: first, path: records[index++] }); else files.push({ status, path: first }) }
+	    body = { hash: fields[0], shortHash: fields[1], parents: fields[2] ? fields[2].split(' ') : [], author: fields[3], authorEmail: fields[4], authoredAt: fields[5], committer: fields[6], committerEmail: fields[7], committedAt: fields[8], message: fields[9]?.trim(), files }
+	  }
+	  else if (path.endsWith('/agent/git-history-text')) {
+	    const revision = url.searchParams.get('revision'), file = url.searchParams.get('path'), root = url.searchParams.get('repository')
+	    try { body = { content: execFileSync('git', ['-C', root, 'show', `${revision}:${file}`], { encoding: 'utf8' }), exists: true } }
+	    catch { body = { content: '', exists: false } }
+	  }
+	  else if (path.endsWith('/agent/git-task')) {
+	    const input = request.postDataJSON(), id = randomUUID(), task = { id, hostID: host.id, repository: input.repository, action: input.action, status: 'running', progress: 'fixture task', createdAt: new Date().toISOString() }
+	    gitTasks.set(id, task)
+	    try { executeGitTask(input); Object.assign(task, { status: 'succeeded', progress: '已完成', finishedAt: new Date().toISOString() }) }
+	    catch (error) { Object.assign(task, { status: 'failed', error: error.stderr?.toString() || error.message, finishedAt: new Date().toISOString() }) }
+	    body = task; status = 202
+	  }
+	  else if (/\/agent\/git-task\/[^/]+\/cancel$/.test(path)) {
+	    const id = path.split('/').at(-2), task = gitTasks.get(id)
+	    if (!task) { status = 404; body = { message: 'Git 任务不存在' } }
+	    else { if (task.status === 'queued') Object.assign(task, { status: 'canceled', remoteState: 'not_started' }); body = { cancelRequested: true, status: task.status, remoteState: task.remoteState } }
+	  }
+	  else if (/\/agent\/git-task\/[^/]+$/.test(path)) {
+	    const id = path.split('/').at(-1); body = gitTasks.get(id); if (!body) { status = 404; body = { message: 'Git 任务不存在' } }
+	  }
+	  else if (path.endsWith('/agent/git-tasks')) body = { tasks: [...gitTasks.values()].filter(task => task.repository === url.searchParams.get('repository')).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }
+      else if (path.endsWith('/agent/git-commit-message')) {
+        const input = request.postDataJSON(); assists.push(input)
+        assert.deepEqual(input, { repository }, 'commit AI request only transmits the repository path')
+        if (delayedCommit) { delayedCommit = false; commitStarted?.(); await new Promise(resolve => { releaseCommit = resolve }) }
+        body = { message: 'chore: update project files', model: 'fixture', metrics: { collectionMs: 125, modelMs: 340, contextBytes: 6144, limited: true } }
+      }
       else if (path === '/api/agent/git-assist') { assists.push(request.postDataJSON()); body = { message: request.postDataJSON().kind === 'commit_message' ? 'chore: update project files' : '保留当前分支修改即可解决冲突。', model: 'fixture' } }
       else if (path === '/api/agent/file-analysis') { analyses.push(request.postDataJSON()); body = { summary: '检查了当前文件，发现一个潜在问题。', diagnostics: [{ line: 2, severity: 'warning', message: '示例诊断：请检查版本字段。', suggestion: '确认版本值与调用方保持一致。' }], model: 'fixture' } }
       else if (path.endsWith('/agent/command')) {
         const command = request.postDataJSON().command; commands.push(command)
-        try { body = { success: true, output: execFileSync('sh', ['-c', command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } }
+        try { body = { success: true, output: execFileSync('sh', ['-c', command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 }) } }
         catch (error) { body = { success: false, output: error.stderr?.toString() || error.message } }
         if (delayedStatus && command.includes('status --porcelain')) { delayedStatus = false; statusStarted?.(); await new Promise(resolve => { releaseStatus = resolve }) }
       } else if (path.endsWith('/agent/git-index')) {
@@ -97,15 +182,28 @@ try {
           const oid = execFileSync('git', ['-C', repository, 'hash-object', '-w', '--stdin'], { input: input.content, encoding: 'utf8' }).trim()
           git('update-index', '--add', '--cacheinfo', `100644,${oid},${input.path}`)
         }
+      } else if (path.endsWith('/agent/workspace-files')) {
+        const repositoryRoot = url.searchParams.get('root')
+        try {
+          const prefix = execFileSync('git', ['-C', repositoryRoot, 'rev-parse', '--show-prefix'], { encoding: 'utf8' }).trim()
+          const files = execFileSync('git', ['-C', repositoryRoot, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).split('\0').filter(Boolean).filter(file => !prefix || file.startsWith(prefix)).map(file => prefix ? file.slice(prefix.length) : file)
+          body = { root: repositoryRoot, files, limited: false }
+        } catch { status = 409; body = { code: 'not_git_repository', message: '该目录不是 Git 仓库' } }
       } else if (path.endsWith('/agent/git-text')) {
         const revision = url.searchParams.get('revision'), file = url.searchParams.get('path'); blobs.push({ revision, file })
         try { body = { content: git('show', revision === 'HEAD' ? `HEAD:${file}` : `:${revision}:${file}`), exists: true } }
         catch { body = { content: '', exists: false } }
-        if (url.searchParams.get('mode') === 'info') body = { exists: body.exists, size: Buffer.byteLength(body.content), kind: 'text' }
+	        if (url.searchParams.get('mode') === 'info') body = { exists: body.exists, size: Buffer.byteLength(body.content), kind: 'text', mode: '100644' }
       } else if (path.includes('/sftp/')) {
         assert.equal(url.searchParams.get('session'), session.id, 'SFTP must use the clicked terminal connection')
         const remotePath = url.searchParams.get('path')
-        if (path.endsWith('/search')) {
+	        if (path.endsWith('/versions')) {
+	          body = { files: await Promise.all(request.postDataJSON().paths.map(async file => { try { const stat = await lstat(file); return { path: file, exists: true, version: `stat:${stat.size}:${stat.mtimeMs}:${stat.mode}` , size: stat.size } } catch { return { path: file, exists: false } } })) }
+	        } else if (path.endsWith('/symbols')) {
+	          const query = (url.searchParams.get('query') || '').toLowerCase(), files = execFileSync('git', ['-C', repository, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean), symbols = []
+	          for (const file of files.slice(0, 50)) { let content = ''; try { content = await readFile(join(repository, file), 'utf8') } catch { continue } for (const [index, line] of content.split('\n').entries()) { const match = line.match(/^\s*(?:export\s+)?(?:const|let|var|function|class|interface|type)\s+([A-Za-z_$][\w$]*)/); if (match && (!query || match[1].toLowerCase().includes(query))) symbols.push({ name: match[1], kind: 'variable', line: index + 1, column: 1, path: join(repository, file) }) } }
+	          body = { root: repository, version: 'fixture', symbols, limited: false, total: symbols.length }
+	        } else if (path.endsWith('/search')) {
           const input = request.postDataJSON(); searchRequests.push(input)
           const found = [], queue = [input.root]
           const re = new RegExp(input.regex ? input.query : input.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), input.caseSensitive ? 'g' : 'gi')
@@ -144,10 +242,17 @@ try {
           if (request.method() === 'PUT') {
             writes.push({ path: remotePath, headers: request.headers(), content: request.postData() })
             if (request.headers()['if-match'] !== `"${digest(content)}"`) { status = 409; body = { message: '远程文件已变化', code: 'file_version_conflict' } }
-            else { const next = request.postData(); await writeFile(remotePath, next); body = { version: digest(next), bytes: Buffer.byteLength(next) } }
+            else {
+              if (delayedWrite) { delayedWrite = false; writeStarted?.(); await new Promise(resolve => { releaseWrite = resolve }) }
+              const next = request.postData(); await writeFile(remotePath, next); body = { version: digest(next), bytes: Buffer.byteLength(next) }
+            }
           } else if (url.searchParams.get('mode') === 'info') body = { exists: true, size: Buffer.byteLength(content), kind: content.includes('\0') ? 'binary' : 'text' }
           else if (content.includes('\0')) { status = 400; body = { message: '文件不是有效的 UTF-8 文本' } }
-          else body = { content, version: digest(content), size: Buffer.byteLength(content) }
+          else if (url.searchParams.get('preview') === '1') {
+            previewReads.push(remotePath)
+            const preview = Buffer.from(content).subarray(0, 2 * 1024 * 1024).toString('utf8')
+            body = { content: preview, version: digest(preview), size: Buffer.byteLength(content), truncated: true, readOnly: true }
+          } else body = { content, version: digest(content), size: Buffer.byteLength(content) }
         }
       }
     } catch (error) { status = 500; body = { message: error.message }; console.error(error) }
@@ -181,8 +286,18 @@ try {
   await workspace.locator('.code-tree-entry > span').filter({ hasText: /^app.ts$/ }).click()
   await page.waitForFunction(path => window.codeTest.view(path), application)
   assert.equal(await page.evaluate(path => window.codeTest.text(path), application), working)
+  // Keep normal wheel scrolling independent from Ctrl+wheel font sizing.
+  // The editor surface must give CodeMirror a bounded viewport; otherwise a
+  // long document expands the outer pane and there is no scroll range left.
+  const wheelScroller = workspace.locator('.code-document-surface:visible .cm-scroller')
+  const wheelMetrics = await wheelScroller.evaluate(el => ({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, overflowY: getComputedStyle(el).overflowY, surfaceHeight: el.closest('.code-document-surface')?.clientHeight, mountHeight: el.closest('.code-editor-mount')?.clientHeight, editorHeight: el.closest('.cm-editor')?.clientHeight }))
+  assert(wheelMetrics.scrollHeight > wheelMetrics.clientHeight * 2, `long editor must have a real scroll range: ${JSON.stringify(wheelMetrics)}`)
+  await wheelScroller.hover()
+  await page.mouse.wheel(0, 800)
+  await page.waitForFunction(() => [...document.querySelectorAll('.code-document-surface')].some(el => el.getClientRects().length && el.querySelector('.cm-scroller')?.scrollTop > 0))
+  assert((await wheelScroller.evaluate(el => el.scrollTop)) > 0, `mouse wheel must scroll the active editor: ${JSON.stringify(wheelMetrics)}`)
   assert.equal(await terminal.count(), 0, 'the terminal is hidden while the editor is active')
-  console.log('current directory and lazy file tree loaded')
+  console.log('current directory and lazy file tree loaded; normal mouse wheel scrolls the active editor')
 
   const shots = fileURLToPath(new URL('../../artifacts/code-workspace/', import.meta.url))
   await mkdir(shots, { recursive: true })
@@ -201,6 +316,75 @@ try {
   assert.equal(await page.evaluate(path => { const view = window.codeTest.view(path); return view.state.doc.lineAt(view.state.selection.main.head).number }, application), 12)
   assert.equal(await readFile(application, 'utf8'), working)
   console.log('clickable language and indentation controls and exact go-to-line verified')
+  // Editor appearance is personal, persisted locally, and scoped to the code
+  // workspace instead of mutating terminal or whole-application colors.
+  await workspace.getByRole('button', { name: '编辑器偏好设置', exact: true }).click()
+  const preferences = page.locator('.editor-preference-panel:visible')
+  await preferences.getByRole('button', { name: '增大代码字号', exact: true }).click()
+  await preferences.getByRole('button', { name: '增大目录字号', exact: true }).click()
+  await preferences.getByRole('button', { name: '深海蓝', exact: false }).click()
+  await preferences.getByLabel('目录文字颜色', { exact: true }).fill('#78c8b0')
+  await preferences.getByLabel('目录当前项背景颜色', { exact: true }).fill('#263c38')
+  assert.equal(await workspace.getByRole('button', { name: '编辑器偏好设置', exact: true }).isVisible(), true)
+  assert.equal(await workspace.getAttribute('data-editor-theme'), 'midnight')
+  assert.equal(await workspace.locator('.code-file-tree').evaluate(el => getComputedStyle(el).fontSize), '14px')
+  assert.equal(await workspace.locator('.code-file-tree').evaluate(el => getComputedStyle(el).getPropertyValue('--el-tree-text-color').trim()), '#78c8b0')
+  assert.equal(await workspace.locator('.code-tree-entry.is-file').filter({ hasText: 'app.ts' }).evaluate(el => getComputedStyle(el).color), 'rgb(120, 200, 176)')
+  assert.equal(await workspace.locator('.code-file-tree .el-tree-node.is-current > .el-tree-node__content').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(38, 60, 56)')
+  await workspace.screenshot({ path: join(shots, 'editor-appearance.png') })
+  const savedAppearance = await page.evaluate(() => JSON.parse(localStorage.getItem('velin-editor-preferences:v1')))
+  assert.deepEqual({ fontSize: savedAppearance.fontSize, treeFontSize: savedAppearance.treeFontSize, colorTheme: savedAppearance.colorTheme, treeTextColor: savedAppearance.treeTextColor, treeActiveColor: savedAppearance.treeActiveColor }, { fontSize: 15, treeFontSize: 14, colorTheme: 'midnight', treeTextColor: '#78c8b0', treeActiveColor: '#263c38' })
+  await page.reload(); await terminal.waitFor()
+  await page.waitForTimeout(150)
+  await openCode()
+  const restoredWorkspace = page.locator('.code-workspace:visible')
+  assert.equal(await restoredWorkspace.getAttribute('data-editor-theme'), 'midnight')
+  assert.equal(await restoredWorkspace.locator('.code-file-tree').evaluate(el => getComputedStyle(el).fontSize), '14px')
+  await restoredWorkspace.getByRole('button', { name: '编辑器偏好设置', exact: true }).click()
+  const restoredPreferences = page.locator('.editor-preference-panel:visible')
+  await restoredPreferences.getByRole('button', { name: '目录栏外观恢复默认', exact: true }).click()
+  await restoredPreferences.getByRole('button', { name: '编辑器配色恢复默认', exact: true }).click()
+  await restoredPreferences.getByRole('button', { name: '代码字体恢复默认', exact: true }).click()
+  assert.equal(await restoredWorkspace.getAttribute('data-editor-theme'), 'phpstorm')
+  const resetAppearance = await page.evaluate(() => JSON.parse(localStorage.getItem('velin-editor-preferences:v1')))
+  assert.deepEqual({ fontSize: resetAppearance.fontSize, treeFontSize: resetAppearance.treeFontSize, colorTheme: resetAppearance.colorTheme, treeTextColor: resetAppearance.treeTextColor, treeActiveColor: resetAppearance.treeActiveColor }, { fontSize: 14, treeFontSize: 13, colorTheme: 'phpstorm', treeTextColor: '', treeActiveColor: '' })
+  await page.keyboard.press('Escape')
+  const zoomEditor = restoredWorkspace.locator('.code-document-surface:visible .cm-content')
+  const zoomTree = restoredWorkspace.locator('.code-file-panel-host')
+  assert.equal(await zoomEditor.evaluate(el => { const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -1 }); el.dispatchEvent(event); return event.defaultPrevented }), true, 'workspace must cancel the browser Ctrl+wheel zoom default')
+  await page.waitForTimeout(100)
+  await zoomEditor.hover(); await page.keyboard.down('Control'); await page.mouse.wheel(0, 80); await page.keyboard.up('Control')
+  await page.waitForTimeout(100)
+  await zoomEditor.hover(); await page.keyboard.down('Control'); await page.mouse.wheel(0, -80); await page.keyboard.up('Control')
+  await page.waitForTimeout(100)
+  await zoomTree.hover({ position: { x: 80, y: 80 } }); await page.keyboard.down('Control'); await page.mouse.wheel(0, -80); await page.keyboard.up('Control')
+  assert.match(await restoredWorkspace.locator('.editor-size-toast').innerText(), /目录字号 14px/)
+  await page.waitForTimeout(250)
+  const wheelAppearance = await page.evaluate(() => JSON.parse(localStorage.getItem('velin-editor-preferences:v1')))
+  assert.equal(wheelAppearance.fontSize, 15)
+  assert.equal(wheelAppearance.treeFontSize, 14)
+  await restoredWorkspace.screenshot({ path: join(shots, 'editor-phpstorm.png') })
+  await zoomEditor.click()
+  await page.keyboard.press('Control+e')
+  const recentDialog = page.getByRole('dialog', { name: '最近打开的文件', exact: true })
+  await recentDialog.waitFor()
+  await page.keyboard.press('Escape')
+  await recentDialog.waitFor({ state: 'hidden' })
+  await zoomEditor.focus(); await page.keyboard.press('Alt+6')
+  assert.equal(await restoredWorkspace.locator('.code-panel-title strong').innerText(), '问题')
+  await page.keyboard.press('Alt+1')
+  assert.equal(await restoredWorkspace.locator('.code-panel-title strong').innerText(), '资源管理器')
+  await page.keyboard.press('Control+Shift+a')
+  const shortcutPalette = page.getByRole('dialog', { name: /命令面板/ })
+  await shortcutPalette.waitFor()
+  await page.keyboard.press('Escape')
+  await shortcutPalette.waitFor({ state: 'hidden' })
+  await zoomEditor.focus(); await page.keyboard.press('Control+Home'); await page.keyboard.press('Control+d')
+  const duplicated = await page.evaluate(path => window.codeTest.text(path), application)
+  assert.equal(duplicated.split('\n')[0], '// Remote project')
+  assert.equal(duplicated.split('\n')[1], '// Remote project')
+  await page.keyboard.press('Control+z')
+  console.log('editor and directory appearance settings persist, reset to PhpStorm defaults, and Ctrl+wheel scales only the hovered workbench area')
   // Analysis uses the unsaved buffer, and its line links focus the original file.
   await workspace.locator('.code-document-surface:visible .cm-content').click()
   await page.keyboard.press('Control+End'); await page.keyboard.type('// analysis-only draft\n')
@@ -246,6 +430,25 @@ try {
   await fileSearch.getByRole('button', { name: '关闭文件查找', exact: true }).click()
   await page.keyboard.press('Control+z')
   assert.equal(await page.evaluate(path => window.codeTest.text(path), application), working, 'search replacement remains undoable')
+  const visibleContent = workspace.locator('.code-document-surface:visible .cm-content').first()
+  const selectionBox = await visibleContent.boundingBox()
+  assert(selectionBox)
+  await page.mouse.move(selectionBox.x + 30, selectionBox.y + 44)
+  await page.mouse.down()
+  await page.mouse.move(selectionBox.x + 190, selectionBox.y + 44, { steps: 8 })
+  await page.mouse.up()
+  const dragSelection = await page.evaluate(path => window.codeTest.view(path).state.selection.main, application)
+  assert(dragSelection.from !== dragSelection.to, 'real mouse dragging creates a code selection')
+  const dragPaint = await workspace.locator('.code-document-surface:visible .cm-selectionBackground').first().evaluate(element => getComputedStyle(element).backgroundColor)
+  assert(dragPaint && dragPaint !== 'rgba(0, 0, 0, 0)', 'selection background is visibly painted')
+  await workspace.screenshot({ path: join(shots, 'editor-selection-drag.png') })
+  await visibleContent.dblclick({ position: { x: 75, y: 44 } })
+  const doubleClickSelection = await page.evaluate(path => window.codeTest.view(path).state.selection.main, application)
+  assert(doubleClickSelection.from !== doubleClickSelection.to, 'real double click selects a word or line')
+  const doublePaint = await workspace.locator('.code-document-surface:visible .cm-selectionBackground').first().evaluate(element => getComputedStyle(element).backgroundColor)
+  assert(doublePaint && doublePaint !== 'rgba(0, 0, 0, 0)', 'double-click selection background is visibly painted')
+  await workspace.screenshot({ path: join(shots, 'editor-selection-double-click.png') })
+  await page.keyboard.press('Escape')
   await page.keyboard.press('Control+f'); await fileSearch.waitFor()
   await page.keyboard.press('Escape'); await fileSearch.waitFor({ state: 'hidden' })
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -279,6 +482,8 @@ try {
   await setDirectoryState('deep', join(repository, 'src/nested/deep'), 'true'); await treeEntry('sample.txt').waitFor()
   assert.match(await treeEntry('src').getAttribute('class'), /is-directory/)
   assert.match(await treeEntry('sample.txt').getAttribute('class'), /is-file/)
+  assert.equal(await treeEntry('src').evaluate(element => Boolean(element.querySelector('svg[class*="folder"]'))), true)
+  assert.equal(await treeEntry('sample.txt').locator('.file-type-icon').getAttribute('data-file-kind'), 'text')
   await setDirectoryState('src', join(repository, 'src'), 'false')
   await setDirectoryState('src', join(repository, 'src'), 'true'); await treeEntry('nested').waitFor()
   await waitDirectoryState(join(repository, 'src/nested'), 'false')
@@ -287,6 +492,9 @@ try {
   await waitDirectoryState(join(repository, 'src'), 'false')
   await treeEntry('nested').waitFor({ state: 'hidden' })
   await setDirectoryState('src', join(repository, 'src'), 'true'); await treeEntry('app.ts').waitFor()
+  assert.equal(await treeEntry('app.ts').locator('.file-type-icon').getAttribute('data-file-kind'), 'typescript')
+  assert.equal(await treeEntry('app.ts').locator('.file-type-icon').evaluate(element => getComputedStyle(element).width), '16px')
+  assert.equal(await treeEntry('src').locator('.code-folder-icon').evaluate(element => getComputedStyle(element).width), '16px')
   await rootMenu(); await fileMenu.getByRole('menuitem', { name: '新建文件夹', exact: true }).click()
   await namedPrompt('新建文件夹', 'workspace-files', '创建')
   await treeEntry('workspace-files').waitFor()
@@ -321,6 +529,29 @@ try {
   assert.equal(await page.evaluate(path => window.codeTest.text(path), draftPath), '')
   assert.equal(await page.evaluate(path => window.codeTest.text(path), renamedPath), 'const draft = 42;\n', 'reusing the old path creates an independent document')
   await workspace.getByRole('button', { name: '关闭 draft.ts', exact: true }).click()
+  const renamedTab = workspace.locator('.code-document-tab').filter({ hasText: 'renamed.py' })
+  await renamedTab.click()
+  const tabMenu = page.getByRole('menu', { name: '文件标签页操作', exact: true })
+  const openTabMenu = async () => { await renamedTab.click({ button: 'right' }); await tabMenu.waitFor(); await tabMenu.getByRole('menuitem').first().focus() }
+  await openTabMenu()
+  assert.deepEqual(await tabMenu.getByRole('menuitem').allTextContents(), [
+    '关闭Ctrl W', '关闭其他未固定标签页', '关闭左侧标签页', '关闭右侧标签页', '关闭全部未固定标签页',
+    '固定标签页', '复制路径', '复制相对路径', '重新打开刚关闭的文件Ctrl Shift T', '重新加载当前文件', '在资源管理器中定位',
+  ])
+  const tabMenuBounds = await tabMenu.boundingBox(), tabMenuViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  assert(tabMenuBounds.x >= 0 && tabMenuBounds.y >= 0 && tabMenuBounds.x + tabMenuBounds.width <= tabMenuViewport.width && tabMenuBounds.y + tabMenuBounds.height <= tabMenuViewport.height, 'tab menu remains inside the viewport')
+  assert.equal(await tabMenu.getByRole('menuitem', { name: /^关闭其他/ }).evaluate(element => getComputedStyle(element).display), 'grid')
+  await tabMenu.getByRole('menuitem', { name: '关闭 Ctrl W', exact: true }).focus(); await page.keyboard.press('ArrowDown')
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '关闭其他未固定标签页')
+  await page.screenshot({ path: join(shots, 'tab-context-menu.png') })
+  await tabMenu.getByRole('menuitem', { name: /^固定标签页/ }).click()
+  assert.equal(await renamedTab.locator('.code-tab-pin').count(), 1)
+  await openTabMenu(); await tabMenu.getByRole('menuitem', { name: /^取消固定/ }).click()
+  assert.equal(await renamedTab.locator('.code-tab-pin').count(), 0)
+  await openTabMenu(); await tabMenu.getByRole('menuitem', { name: /^关闭其他/ }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.code-document-tab').length === 1)
+  await renamedTab.click({ button: 'right' }); await tabMenu.getByRole('menuitem', { name: /^重新打开刚关闭/ }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.code-document-tab').length >= 2)
   await workspace.locator('.code-document-tab').filter({ hasText: 'renamed.py' }).click()
   const moveCount = () => fileOperations.filter(operation => operation.operation === 'rename').length
   const dragTreeEntry = async (source, destination) => {
@@ -398,6 +629,32 @@ try {
   await rm(join(repository, 'docs/upload-a.txt')); await rm(join(repository, 'docs/upload-b.txt'))
   console.log('batch upload, multiple selection, directory picker, server copy and bulk deletion verified')
 
+  const yamlFile = join(repository, 'src/config.yaml')
+  await workspace.getByRole('button', { name: '快速打开文件', exact: true }).click()
+  await workspace.getByRole('combobox', { name: '快速搜索文件' }).fill('config.yaml')
+  await workspace.getByRole('option', { name: /config\.yaml/ }).click()
+  await page.waitForFunction(path => window.codeTest.view(path), yamlFile)
+  await workspace.getByRole('button', { name: '格式化当前文件或选区', exact: true }).click()
+  const yamlFormatDialog = page.getByRole('dialog', { name: /格式化预览/ }).first()
+  await yamlFormatDialog.waitFor()
+  await yamlFormatDialog.getByRole('button', { name: '应用到未保存内容', exact: true }).click()
+  assert.match(await page.evaluate(path => window.codeTest.text(path), yamlFile), /items:\n {4}- one\n/)
+  await page.keyboard.press('Control+z')
+  await page.waitForFunction(path => window.codeTest.text(path) === 'name: project\nitems:\n    - one\n    - two', yamlFile)
+  await workspace.locator('.code-document-tab').filter({ has: page.locator('span', { hasText: /^app\.ts$/ }) }).click()
+  await workspace.getByRole('button', { name: '文件大纲', exact: true }).last().click()
+  await workspace.getByRole('textbox', { name: '筛选文件符号', exact: true }).fill('version')
+  await workspace.locator('.code-outline-list button').filter({ hasText: 'version' }).click()
+  assert.equal(await page.evaluate(path => { const view = window.codeTest.view(path); return view.state.doc.lineAt(view.state.selection.main.head).number }, application), 2)
+  await workspace.locator('.code-document-surface:visible .cm-content').click(); await page.keyboard.press('Control+Shift+p')
+  const editorPalette = page.getByRole('dialog', { name: /命令面板/ })
+  await editorPalette.waitFor()
+  await page.keyboard.press('Escape')
+  await editorPalette.waitFor({ state: 'hidden' })
+  await workspace.getByRole('button', { name: '关闭 config.yaml', exact: true }).click()
+  await workspace.getByRole('button', { name: '关闭 config.yaml', exact: true }).waitFor({ state: 'hidden' })
+  console.log('YAML format preview, outline navigation and editor command palette verified')
+
   // Full project content search sends filters and navigates to the exact line.
   await workspace.getByRole('button', { name: '项目全文搜索', exact: true }).click()
   await workspace.getByRole('textbox', { name: '搜索项目内容', exact: true }).fill('setting260 = 1260')
@@ -408,6 +665,110 @@ try {
   await page.waitForFunction(path => window.codeTest.view(path)?.state.doc.lineAt(window.codeTest.view(path).state.selection.main.head).text.includes('setting260'), application)
   assert.equal(searchRequests.at(-1).root, join(repository, 'src'))
   assert.equal(searchRequests.at(-1).include, '*.ts')
+
+  // Symbol navigation uses a literal query so the Go RE2 backend can run it,
+  // then filters the returned spans to exact identifier matches.
+  await workspace.locator('.code-document-surface:visible .cm-content').click()
+  await page.evaluate(path => { const view = window.codeTest.view(path), position = view.state.doc.toString().indexOf('setting260'); view.dispatch({ selection: { anchor: position + 3 } }); view.focus() }, application)
+  await page.keyboard.press('Shift+F12')
+  await workspace.getByRole('list', { name: '符号引用', exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('.code-reference-list'))
+  assert.equal(searchRequests.at(-1).query, 'setting260')
+  assert.equal(searchRequests.at(-1).regex, false)
+  assert.equal(searchRequests.at(-1).caseSensitive, true)
+  await workspace.locator('.code-reference-list mark').first().waitFor()
+  assert.equal(await workspace.locator('.code-reference-list mark').evaluateAll(marks => marks.every(mark => mark.textContent === 'setting260')), true)
+  await workspace.getByRole('button', { name: '关闭引用面板', exact: true }).click()
+  await workspace.getByRole('button', { name: '项目全文搜索', exact: true }).click()
+
+  // Project replacement previews selected matches, writes with an ETag, and
+  // can restore the last replacement without touching other editor buffers.
+  const replacementFile = join(repository, 'src/replacements.txt')
+  await writeFile(replacementFile, 'alpha=alice\nalpha=bob\n')
+  await workspace.getByRole('textbox', { name: '搜索项目内容', exact: true }).fill('alpha=(alice|bob)')
+  await workspace.getByRole('textbox', { name: '搜索目录', exact: true }).fill('src')
+  await workspace.getByRole('textbox', { name: '包含文件类型', exact: true }).fill('*.txt')
+  await workspace.getByRole('button', { name: '使用正则表达式', exact: true }).click()
+  await workspace.locator('.code-search-controls').getByRole('button', { name: '搜索', exact: true }).click()
+  await page.waitForFunction(() => document.querySelector('.code-search-summary')?.textContent?.includes('2 处匹配'))
+  await workspace.getByRole('button', { name: /替换选项/ }).click()
+  await workspace.getByRole('textbox', { name: '项目替换为', exact: true }).fill('user:$1')
+  await workspace.getByRole('button', { name: '预览替换 2 处', exact: true }).click()
+  const replacementPreview = page.getByRole('dialog', { name: '预览项目替换', exact: true })
+  await replacementPreview.waitFor()
+  await page.evaluate(() => window.codeTest.clearMessages())
+  await replacementPreview.getByRole('button', { name: '执行 2 处替换', exact: true }).click()
+  await page.locator('.el-message').filter({ hasText: '已替换 1 个文件中的 2 处内容' }).waitFor()
+  assert.equal(await readFile(replacementFile, 'utf8'), 'user:alice\nuser:bob\n')
+  await workspace.getByRole('button', { name: '撤销替换', exact: true }).click()
+  await page.getByRole('dialog', { name: '撤销项目替换', exact: true }).getByRole('button', { name: '撤销替换', exact: true }).click()
+  await page.locator('.el-message').filter({ hasText: '已撤销上次项目替换' }).waitFor()
+  assert.equal(await readFile(replacementFile, 'utf8'), 'alpha=alice\nalpha=bob\n')
+  await rm(replacementFile)
+  console.log('project replacement preview, regex captures, remote writes and one-step undo verified')
+
+  // Editor diagnostics feed the unified problem panel, and selecting a row
+  // returns to the exact offset in the active buffer.
+  const diagnosticFile = join(repository, 'src/invalid.json')
+  await writeFile(diagnosticFile, '{"ok": true}\n')
+  await workspace.getByRole('button', { name: '文件', exact: true }).click()
+  await workspace.getByRole('button', { name: '刷新目录', exact: true }).click()
+  await setDirectoryState('src', join(repository, 'src'), 'true')
+  await treeEntry('invalid.json').waitFor()
+  await treeEntry('invalid.json').click()
+  await page.waitForFunction(path => window.codeTest.view(path), diagnosticFile)
+  await workspace.locator('.code-document-surface:visible .cm-content').click(); await page.keyboard.press('Control+A'); await page.keyboard.type('{"ok": }')
+  await workspace.getByRole('button', { name: '问题', exact: true }).last().click()
+  const problemRow = workspace.locator('.code-problem-row[data-problem-source="JSON"]').first()
+  await problemRow.waitFor()
+  await problemRow.click()
+  await page.waitForFunction(path => { const view = window.codeTest.view(path); return view && !view.state.selection.main.empty }, diagnosticFile)
+  assert.equal(await page.evaluate(path => window.codeTest.view(path).state.selection.main.empty, diagnosticFile), false, '问题定位会选中诊断范围')
+  assert.match(await problemRow.getAttribute('aria-label'), /第 1 行第 \d+ 列/)
+  await workspace.getByRole('button', { name: '关闭 invalid.json', exact: true }).click()
+  await page.getByRole('dialog', { name: '关闭文件', exact: true }).getByRole('button', { name: '放弃修改', exact: true }).click()
+  await rm(diagnosticFile)
+  console.log('unified problem diagnostics and exact editor navigation verified')
+
+  // A valid Rust lifetime is not a dangling quote, and generic bracket scans
+  // must never turn a legal closing brace into a false syntax error.
+  await workspace.getByRole('button', { name: '文件', exact: true }).click()
+  await workspace.getByRole('button', { name: '刷新目录', exact: true }).click()
+  await setDirectoryState('src', join(repository, 'src'), 'true')
+  await treeEntry('experience.rs').waitFor()
+  await treeEntry('experience.rs').click()
+  await page.waitForFunction(path => window.codeTest.view(path), rustFixture)
+  await page.waitForTimeout(800)
+  await workspace.getByRole('button', { name: '问题', exact: true }).last().click()
+  await workspace.locator('.code-diagnostic-scope').waitFor()
+  assert.match(await workspace.locator('.code-diagnostic-scope').textContent(), /语法检查已启用/)
+  assert.equal(await workspace.locator('.code-problem-group[data-problem-path]').filter({ hasText: 'experience.rs' }).locator('.code-problem-row').count(), 0, 'valid Rust file has no syntax errors')
+  await workspace.locator('.code-document-surface:visible .cm-content').click(); await page.keyboard.press('Control+A'); await page.keyboard.type('fn broken( { let value = [1, 2};')
+  await workspace.locator('.code-problem-row[data-problem-source="语法"]').first().waitFor()
+  assert((await workspace.locator('.code-problem-row[data-problem-source="语法"]').count()) > 0)
+  await workspace.getByRole('button', { name: '关闭 experience.rs', exact: true }).click()
+  await page.getByRole('dialog', { name: '关闭文件', exact: true }).getByRole('button', { name: '放弃修改', exact: true }).click()
+  await rm(rustFixture)
+  console.log('Rust lifetime syntax is parsed without false errors; real structural errors remain visible')
+
+  // Oversized text is fetched through the preview endpoint and cannot be
+  // edited, formatted, or saved through the ordinary editor controls.
+  const largeFile = join(repository, 'src/large-preview.txt')
+  await writeFile(largeFile, Array.from({ length: 30000 }, (_, index) => `line ${index} ${'x'.repeat(64)}`).join('\n') + '\n')
+  await workspace.getByRole('button', { name: '文件', exact: true }).click()
+  await workspace.getByRole('button', { name: '刷新目录', exact: true }).click()
+  await setDirectoryState('src', join(repository, 'src'), 'true')
+  await treeEntry('large-preview.txt').waitFor()
+  await treeEntry('large-preview.txt').click()
+  await page.waitForFunction(path => window.codeTest.view(path), largeFile)
+  assert(previewReads.includes(largeFile))
+  assert.equal(await workspace.locator('.code-document-surface:visible .cm-content').getAttribute('contenteditable'), 'false')
+  await workspace.getByText('这是超大文件的只读预览，最多显示前 2 MiB。可在终端或 SFTP 中处理完整文件。', { exact: true }).waitFor()
+  assert.equal(await workspace.locator('.code-breadcrumb').getByRole('button', { name: '保存文件', exact: true }).isDisabled(), true)
+  assert.equal(await workspace.locator('.code-breadcrumb').getByRole('button', { name: '格式化当前文件或选区', exact: true }).isDisabled(), true)
+  await workspace.getByRole('button', { name: '关闭 large-preview.txt', exact: true }).click()
+  await rm(largeFile)
+  console.log('oversized files use the preview endpoint and open in enforced read-only mode')
 
   // The dock moves the existing terminal DOM instead of creating another socket.
   const socketsBeforeDock = await page.evaluate(() => window.testSockets.length)
@@ -469,14 +830,34 @@ try {
   await sidebarAI.click()
   await page.waitForFunction(() => document.querySelector('.code-git-panel textarea')?.value === 'chore: update project files')
   assert.equal(await workspace.locator('.code-git-panel').evaluate(element => getComputedStyle(element).overflowY), 'hidden')
-  assert.equal(await workspace.locator('.code-change-list').count(), 1)
-  assert.deepEqual(await workspace.locator('.code-change-list').evaluateAll(elements => elements.map(element => getComputedStyle(element).overflowY)), ['auto'])
-  assert.equal(assists.at(-1).kind, 'commit_message')
-  assert(assists.at(-1).content.includes('setting8 = 108'), 'sidebar AI uses the complete working tree diff')
+  assert.equal(await workspace.locator('.code-change-list').count(), 2)
+  assert.equal(await workspace.locator('.code-change-groups').evaluate(element => getComputedStyle(element).overflowY), 'auto', 'the shared change list owns scrolling so both groups remain in one continuous panel')
+  const sidebarGitLayout = await workspace.locator('.code-scm-repository-body').evaluate(body => ({
+    commitTop: body.querySelector('.code-scm-fixed')?.getBoundingClientRect().top,
+    changesTop: body.querySelector('.code-change-groups')?.getBoundingClientRect().top,
+    commitButtonFont: parseFloat(getComputedStyle(body.querySelector('.code-commit-button')).fontSize),
+    fileFont: parseFloat(getComputedStyle(body.querySelector('.code-change-file > span')).fontSize),
+  }))
+  assert(sidebarGitLayout.commitTop < sidebarGitLayout.changesTop, 'sidebar commit editor stays above the change list')
+  assert(sidebarGitLayout.commitButtonFont >= 14 && sidebarGitLayout.fileFont >= 13, 'sidebar Git actions and file names use readable sizes')
+  assert.deepEqual(assists.at(-1), { repository })
+  assert.equal(commands.some(command => command.includes('temporary_index')), false, 'AI no longer builds or downloads a temporary-index diff')
+  await workspace.locator('.git-ai-status').filter({ hasText: '6.0 KiB' }).waitFor()
+  await workspace.locator('.code-git-panel textarea').fill('manual draft survives cancellation')
+  const generationStarted = new Promise(resolve => { commitStarted = resolve })
+  delayedCommit = true
+  await sidebarAI.click()
+  await generationStarted
+  await workspace.locator('.git-ai-status').getByRole('button', { name: '取消', exact: true }).click()
+  await page.waitForFunction(() => !document.querySelector('[aria-label="AI 生成提交说明"]')?.disabled)
+  releaseCommit()
+  assert.equal(await workspace.locator('.code-git-panel textarea').inputValue(), 'manual draft survives cancellation')
+  await workspace.locator('.code-git-panel textarea').fill('chore: update project files')
+
   assert.equal(git('show', ':src/app.ts'), indexed, 'AI analysis never mutates the real Git index')
-  assert.equal(await workspace.getByRole('region', { name: '已暂存更改' }).count(), 0)
-  assert.equal(await workspace.getByRole('button', { name: /暂存/ }).count(), 0)
-  await workspace.getByRole('region', { name: '更改', exact: true }).getByRole('button', { name: '查看更改 src/app.ts', exact: true }).click()
+  assert.equal(await workspace.getByRole('region', { name: '已暂存更改' }).count(), 1)
+  assert(await workspace.getByRole('button', { name: /暂存/ }).count() > 0)
+  await workspace.getByRole('region', { name: '已暂存更改' }).getByRole('button', { name: '查看已暂存 src/app.ts', exact: true }).click()
   await diffDialog.locator('.cm-mergeView').waitFor()
   const diffText = async side => {
     await diffDialog.locator(`.cm-merge-${side}`).waitFor()
@@ -484,9 +865,18 @@ try {
   }
   assert((await diffText('a')).includes('"base"'))
   assert((await diffText('b')).includes('"staged"'))
-  assert((await diffText('b')).includes('setting8 = 108'))
+  assert.equal((await diffText('b')).includes('setting8 = 108'), false, 'staged comparison shows the index rather than worktree edits')
+  assert((await diffText('b')).includes('setting260 = 260'))
   assert.equal(await workspace.locator('.code-document-tab').count(), 1, 'comparison opens in a dialog without adding document tabs')
-  const visibleDiff = diffDialog.locator('.code-diff-view')
+  let visibleDiff = diffDialog.locator('.code-diff-view')
+  await page.waitForFunction(() => document.querySelectorAll('.code-diff-dialog .code-diff-overview button').length === 1)
+  assert.equal(await visibleDiff.locator('.code-diff-overview button').count(), 1, 'staged comparison contains only the staged version edit')
+  await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).selectOption('0')
+  await closeDiff()
+
+  await workspace.getByRole('region', { name: '未暂存更改' }).getByRole('button', { name: '查看未暂存 src/app.ts', exact: true }).click()
+  await diffDialog.locator('.cm-mergeView').waitFor()
+  visibleDiff = diffDialog.locator('.code-diff-view')
   assert(await visibleDiff.locator('.cm-collapsedLines').count() > 0)
   await visibleDiff.getByRole('button', { name: '折叠未修改代码', exact: true }).click()
   const scrollable = visibleDiff.locator('.cm-mergeView')
@@ -496,16 +886,17 @@ try {
     await scrollable.hover({ position: { x: 100, y: 100 } }); await page.mouse.wheel(0, 850)
   }
   await page.waitForFunction(previous => { const element = document.querySelector('.code-diff-dialog .cm-mergeView'); return element && element.scrollTop > previous + 100 }, beforeWheel)
-  assert.equal(await visibleDiff.locator('.code-diff-overview button').count(), 4)
-  await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).selectOption('3')
+  await page.waitForFunction(() => document.querySelectorAll('.code-diff-dialog .code-diff-overview button').length === 3)
+  assert.equal(await visibleDiff.locator('.code-diff-overview button').count(), 3)
+  await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).selectOption('2')
   await page.waitForFunction(() => { const element = document.querySelector('.code-diff-dialog .cm-mergeView'); return element && element.scrollTop > 3500 })
   assert((await diffText('b')).includes('setting260 = 1260'))
   await visibleDiff.getByRole('button', { name: '上一处修改', exact: true }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.code-diff-dialog select')].some(select => select.getAttribute('aria-label') === '跳转到修改' && select.value === '1'))
+  assert.equal(await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).inputValue(), '1')
+  await page.keyboard.press('F7')
   await page.waitForFunction(() => [...document.querySelectorAll('.code-diff-dialog select')].some(select => select.getAttribute('aria-label') === '跳转到修改' && select.value === '2'))
   assert.equal(await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).inputValue(), '2')
-  await page.keyboard.press('F7')
-  await page.waitForFunction(() => [...document.querySelectorAll('.code-diff-dialog select')].some(select => select.getAttribute('aria-label') === '跳转到修改' && select.value === '3'))
-  assert.equal(await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).inputValue(), '3')
   await visibleDiff.locator('.code-diff-overview button').first().click()
   assert.equal(await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).inputValue(), '0')
   console.log('sidebar pointer/keyboard resizing; long diff wheel scrolling; overview, selector and F7 navigation verified')
@@ -515,19 +906,19 @@ try {
   assert.equal(await diffDialog.locator('.cm-mergeView').count(), 0)
   const unifiedScroll = visibleDiff.locator('.cm-scroller')
   await page.waitForFunction(() => { const el = document.querySelector('.code-diff-dialog .cm-scroller'); return el && el.scrollHeight > el.clientHeight * 3 })
-  await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).selectOption('3')
+  await visibleDiff.getByRole('combobox', { name: '跳转到修改' }).selectOption('2')
   await page.waitForFunction(() => document.querySelector('.code-diff-dialog .cm-scroller').scrollTop > 3500)
   await page.screenshot({ path: join(shots, 'git-inline.png') })
   await diffDialog.getByRole('button', { name: '切换为并排对比', exact: true }).click()
   await closeDiff()
-  await workspace.getByRole('button', { name: '查看更改 deleted.txt', exact: true }).click()
+  await workspace.getByRole('region', { name: '已暂存更改' }).getByRole('button', { name: '查看已暂存 deleted.txt', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.code-diff-dialog .cm-merge-a .cm-content')?.textContent.includes('old file'))
-  assert.equal(await diffText('b'), '')
+  assert.equal(await page.locator('.code-diff-dialog .cm-merge-b .cm-content').textContent(), '', 'deleted staged files have an empty right-hand version')
   await closeDiff()
   console.log('single-list HEAD/working-tree comparison and staged deletion verified')
 
   // Resize the comparison once and preserve the size on reopening.
-  await workspace.getByRole('button', { name: '查看更改 src/hunks.txt', exact: true }).click()
+  await workspace.getByRole('region', { name: '未暂存更改' }).getByRole('button', { name: '查看未暂存 src/hunks.txt', exact: true }).click()
   await diffDialog.locator('.cm-mergeView').waitFor()
   const originalDialogSize = await diffDialog.locator('.el-dialog').boundingBox()
   const dialogHandle = await diffDialog.getByRole('button', { name: '调整弹窗大小', exact: true }).boundingBox()
@@ -537,7 +928,7 @@ try {
   assert(resizedDialog.width < originalDialogSize.width - 80, 'comparison is resizable')
   await closeDiff()
   // Discard one selected block while preserving the other working-tree block.
-  await workspace.getByRole('button', { name: '查看更改 src/hunks.txt', exact: true }).click()
+  await workspace.getByRole('region', { name: '未暂存更改' }).getByRole('button', { name: '查看未暂存 src/hunks.txt', exact: true }).click()
   await diffDialog.locator('.code-diff-overview button').nth(1).waitFor()
   await page.waitForFunction(width => Math.abs(document.querySelector('.code-diff-dialog').getBoundingClientRect().width - width) < 3, resizedDialog.width)
   await diffDialog.getByRole('button', { name: '丢弃此块', exact: true }).click()
@@ -559,33 +950,72 @@ try {
   await workspace.getByRole('button', { name: '快速打开文件', exact: true }).click()
   await workspace.getByRole('combobox', { name: '快速搜索文件' }).fill('docs/readme')
   await workspace.getByRole('option', { name: /readme.md/ }).waitFor()
+  assert.equal(await workspace.getByRole('option', { name: /readme.md/ }).locator('.file-type-icon').getAttribute('data-file-kind'), 'document')
   await page.screenshot({ path: join(shots, 'quick-open-files.png') })
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter')
   await page.waitForFunction(path => window.codeTest.view(path), readme)
+  const markdownSurface = workspace.locator('.code-document-surface:visible')
+  const markdownPreviewButton = workspace.getByRole('button', { name: '打开 Markdown 预览', exact: true })
+  await markdownPreviewButton.waitFor()
+  await markdownPreviewButton.click()
+  assert.equal(await workspace.getByRole('button', { name: '关闭 Markdown 预览', exact: true }).getAttribute('aria-pressed'), 'true')
+  assert.equal(await markdownSurface.evaluate(element => getComputedStyle(element).display), 'flex')
+  const markdownPreview = workspace.getByRole('region', { name: 'Markdown 预览', exact: true })
+  await markdownPreview.getByRole('heading', { name: 'Project', exact: true }).waitFor()
+  const markdownEditorContent = markdownSurface.locator('.cm-content[contenteditable=true]')
+  await markdownEditorContent.click(); await page.keyboard.press('Control+End'); await page.keyboard.type('\n## Unsaved section\n')
+  await markdownPreview.getByRole('heading', { name: 'Unsaved section', exact: true }).waitFor()
+  const addedMarker = markdownSurface.locator('.cm-user-change.added').first()
+  await addedMarker.waitFor()
+  assert((await markdownSurface.locator('.cm-user-change').count()) >= 1)
+  assert.equal(await addedMarker.getAttribute('title'), '新增行')
+  await page.screenshot({ path: join(shots, 'markdown-split-preview.png') })
+  await markdownEditorContent.click(); await page.keyboard.press('Control+z'); await page.keyboard.press('Control+z')
+  await markdownSurface.locator('.cm-user-change').waitFor({ state: 'detached' })
+  await workspace.getByRole('button', { name: '关闭 Markdown 预览', exact: true }).click()
+  assert.equal(await workspace.getByRole('button', { name: '打开 Markdown 预览', exact: true }).getAttribute('aria-pressed'), 'false')
+  assert.equal(await workspace.getByRole('region', { name: 'Markdown 预览', exact: true }).count(), 0)
   await fileTab().click()
   assert((await page.evaluate(path => window.codeTest.text(path), application)).includes('unsaved draft'))
   for (let attempt = 0; attempt < 4 && await page.evaluate(path => window.codeTest.text(path), application) !== working; attempt++) await page.keyboard.press('Control+z')
   assert.equal(await page.evaluate(path => window.codeTest.text(path), application), working, 'undo history survives switching files')
   await content.click(); await page.keyboard.press('Control+End'); await page.keyboard.type('// saved from workbench\n')
-  const saved = await page.evaluate(path => window.codeTest.text(path), application)
+  const visibleAddedMarker = workspace.locator('.code-document-surface:visible .cm-user-change.added:visible')
+  await visibleAddedMarker.waitFor()
+  const saveRequested = new Promise(resolve => { writeStarted = resolve })
+  delayedWrite = true
   await page.keyboard.press('Control+s')
+  await saveRequested
+  await page.evaluate(path => { const view = window.codeTest.view(path); view.dispatch({ changes: { from: view.state.doc.length, insert: '// edited while save response was pending\n' } }) }, application)
+  const saved = await page.evaluate(path => window.codeTest.text(path), application)
+  releaseWrite()
   await page.waitForFunction(() => document.querySelector('.code-workspace-tab .code-tab-dirty') === null)
+  await visibleAddedMarker.waitFor({ state: 'detached' })
   assert.equal(await readFile(application, 'utf8'), saved)
+  assert(writes.length >= 2, 'a save requested during an in-flight save is written after it finishes')
   assert.match(writes.at(-1).headers['content-type'], /^text\/plain/)
-  assert.equal(writes.at(-1).headers['if-match'], `"${digest(working)}"`)
-  console.log('multi-file state, undo history, Ctrl+P and guarded Ctrl+S verified')
+  assert.equal(writes.at(-1).headers['if-match'], `"${digest(writes.at(-2).content)}"`)
+  console.log('multi-file state, undo history, Ctrl+P, guarded Ctrl+S and queued edits during save verified')
 
   await workspace.getByRole('textbox', { name: '提交说明' }).fill('Save from code workspace')
+  if (!await workspace.getByRole('button', { name: '刷新 Git', exact: true }).isVisible()) await workspace.getByRole('button', { name: '源代码管理', exact: true }).click()
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).waitFor()
+  if (await workspace.getByRole('button', { name: '展开仓库', exact: true }).count())
+    await workspace.getByRole('button', { name: '展开仓库', exact: true }).click()
   await workspace.getByRole('button', { name: '更多提交操作', exact: true }).click()
-  await page.locator('.code-commit-menu').getByRole('menuitem', { name: '提交', exact: true }).waitFor()
-  assert.deepEqual(await page.locator('.code-commit-menu').getByRole('menuitem').allTextContents(), ['提交', '提交(修改)', '提交和推送', '提交和同步'])
+  await page.locator('.code-commit-menu').getByRole('menuitem').first().waitFor()
+  assert.deepEqual(await page.locator('.code-commit-menu').getByRole('menuitem').allTextContents(), ['提交暂存内容', '提交(修改)', '提交和推送', '提交和同步'])
   await page.screenshot({ path: join(shots, 'source-control-commit-menu.png') })
   await workspace.getByRole('button', { name: '更多提交操作', exact: true }).click()
   await page.locator('.code-commit-menu').waitFor({ state: 'hidden' })
-  const mergedCommitButton = workspace.getByRole('button', { name: '提交更改', exact: true })
-  assert.equal(await mergedCommitButton.getAttribute('title'), '暂存全部更改并提交')
+  const allChangesButton = workspace.locator('.code-commit-scope').getByRole('button', { name: /^全部 \d+$/ })
+  const totalChanges = Number((await allChangesButton.innerText()).match(/\d+/)?.[0])
+  assert(totalChanges > 1)
+  await allChangesButton.click()
+  const mergedCommitButton = workspace.locator('.code-commit-button')
+  assert.equal(await mergedCommitButton.getAttribute('title'), `暂存全部 ${totalChanges} 个更改并提交`)
   await mergedCommitButton.click()
-  await page.waitForFunction(() => document.querySelector('.code-change-group[aria-label="更改"]')?.textContent.includes('工作区干净'))
+  await page.waitForFunction(() => document.querySelector('.code-scm-repository > span')?.textContent?.trim() === '0')
   assert.equal(git('log', '-1', '--format=%s').trim(), 'Save from code workspace')
   assert.equal(git('show', 'HEAD:src/app.ts'), saved)
   const assistsBeforeEmptyIndex = assists.length
@@ -600,12 +1030,15 @@ try {
   git('update-ref', 'refs/remotes/origin/remote-fixture', 'HEAD')
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
   const branchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
-  const localBranchGroup = branchPicker.getByRole('group', { name: '本地分支', exact: true })
+	  const localBranchGroup = branchPicker.locator('.code-branch-groups')
   const remoteBranchGroup = branchPicker.getByRole('group', { name: '远程分支', exact: true })
   await localBranchGroup.getByRole('button', { name: 'sidebar-switch', exact: true }).waitFor()
   await remoteBranchGroup.getByRole('button', { name: 'origin/remote-fixture', exact: true }).waitFor()
   await page.screenshot({ path: join(shots, 'source-control-branch-picker.png') })
-  await localBranchGroup.getByRole('button', { name: 'sidebar-switch', exact: true }).click()
+  await localBranchGroup.getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
+  const branchActionMenu = page.getByRole('menu', { name: /sidebar-switch/ })
+  assert.deepEqual(await branchActionMenu.getByRole('menuitem').allTextContents(), ['切换到此分支', '从此分支新建…', '合并到当前分支…', '删除本地分支…'])
+  await branchActionMenu.getByRole('menuitem', { name: '切换到此分支', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[aria-label="切换 Git 分支"]')?.textContent.includes('sidebar-switch'))
   assert.equal(git('branch', '--show-current').trim(), 'sidebar-switch')
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
@@ -613,33 +1046,76 @@ try {
   await page.waitForFunction(branch => document.querySelector('[aria-label="切换 Git 分支"]')?.textContent.includes(branch), originalBranch)
   assert.equal(git('branch', '--show-current').trim(), originalBranch)
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
+  const existingBranchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
+  await existingBranchPicker.locator('.code-branch-groups').getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
+  const existingBranchMenu = page.getByRole('menu', { name: /sidebar-switch/ })
+  await existingBranchMenu.getByRole('menuitem', { name: '合并到当前分支…', exact: true }).click()
+	  await page.getByRole('dialog', { name: '合并分支预览', exact: true }).getByRole('button', { name: '取消', exact: true }).click()
+  await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
+  const deletionBranchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
+  await deletionBranchPicker.locator('.code-branch-groups').getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
+  const deletionBranchMenu = page.getByRole('menu', { name: /sidebar-switch/ })
+  await deletionBranchMenu.getByRole('menuitem', { name: '删除本地分支…', exact: true }).click()
+  const deleteBranchPrompt = page.getByRole('dialog', { name: '删除本地分支', exact: true })
+  await deleteBranchPrompt.getByRole('button', { name: '取消', exact: true }).click()
+  assert.doesNotThrow(() => git('show-ref', '--verify', '--quiet', 'refs/heads/sidebar-switch'), 'canceling branch deletion must preserve the branch')
+  if (!(await page.getByRole('dialog', { name: '切换分支', exact: true }).isVisible())) await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
+  const confirmedDeletionPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
+  await confirmedDeletionPicker.locator('.code-branch-groups').getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
+  const confirmedDeletionMenu = page.getByRole('menu', { name: /sidebar-switch/ })
+  await confirmedDeletionMenu.getByRole('menuitem', { name: '删除本地分支…', exact: true }).click()
+  await page.getByRole('dialog', { name: '删除本地分支', exact: true }).getByRole('button', { name: '删除分支', exact: true }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.code-branch-group[aria-label="本地分支"] button')].some(button => button.textContent?.includes('sidebar-switch')))
+  assert.throws(() => git('show-ref', '--verify', '--quiet', 'refs/heads/sidebar-switch'))
+  console.log('sidebar branch context menu switch, merge confirmation and safe deletion verified')
+  // Removing a branch refreshes the picker in place; use the visible picker for
+  // the remote tracking check rather than toggling a stale popover reference.
+  const remotePicker = page.getByRole('dialog', { name: '切换分支', exact: true })
+  if (!(await remotePicker.isVisible())) await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
   await page.getByRole('dialog', { name: '切换分支', exact: true }).getByRole('group', { name: '远程分支', exact: true }).getByRole('button', { name: 'origin/remote-fixture', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[aria-label="切换 Git 分支"]')?.textContent.includes('remote-fixture'))
   assert.equal(git('branch', '--show-current').trim(), 'remote-fixture')
   assert.equal(git('config', 'branch.remote-fixture.remote').trim(), 'origin')
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
-  await page.getByRole('dialog', { name: '切换分支', exact: true }).getByRole('group', { name: '本地分支', exact: true }).getByRole('button', { name: originalBranch, exact: true }).click()
+  await page.getByRole('dialog', { name: '切换分支', exact: true }).locator('.code-branch-groups').getByRole('button', { name: originalBranch, exact: true }).click()
   await page.waitForFunction(branch => document.querySelector('[aria-label="切换 Git 分支"]')?.textContent.includes(branch), originalBranch)
   git('branch', '-D', 'remote-fixture')
   git('update-ref', '-d', 'refs/remotes/origin/remote-fixture')
   git('remote', 'remove', 'origin')
-  git('branch', '-D', 'sidebar-switch')
   await writeFile(readme, '# Project\n\nRemote code workspace.\n\nGit dialog fixture.\n')
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
   await workspace.getByRole('button', { name: '打开 Git 管理', exact: true }).click()
   const fullGit = page.getByRole('dialog', { name: /^Git 管理 ·/ })
   await fullGit.waitFor()
+  await fullGit.locator('.el-radio-button__inner').filter({ hasText: '提交全部' }).click()
   await fullGit.getByRole('tab', { name: '提交历史', exact: true }).click()
   assert.equal(await workspace.locator('.code-document-tab').count(), 2, 'Git management does not add editor tabs')
   await fullGit.locator('.git-commit-row').first().click()
-  const commitDetail = page.getByRole('dialog', { name: '提交详情', exact: true })
-  await commitDetail.locator('pre').filter({ hasText: 'Save from code workspace' }).waitFor()
-  await commitDetail.getByRole('button', { name: '关闭', exact: true }).click()
-  await commitDetail.waitFor({ state: 'hidden' })
+  const commitDetail = fullGit.locator('.git-history-detail')
+  await commitDetail.locator('.git-history-message').filter({ hasText: 'Save from code workspace' }).waitFor()
+  await commitDetail.getByRole('button', { name: /src\/app\.ts/ }).click()
+  await diffDialog.waitFor()
+  await closeDiff()
+  await commitDetail.getByRole('button', { name: '放大查看提交详情', exact: true }).click()
+  const fullCommitDetail = page.getByRole('dialog', { name: '提交详情', exact: true })
+  await fullCommitDetail.locator('pre').filter({ hasText: 'Save from code workspace' }).waitFor()
+  await fullCommitDetail.getByRole('button', { name: '关闭', exact: true }).click()
+  await fullCommitDetail.waitFor({ state: 'hidden' })
+  assert.equal(await page.getByRole('dialog', { name: '提交详情', exact: true }).count(), 0, 'history selection stays in the two-column workspace until explicitly expanded')
   await fullGit.getByRole('tab', { name: '状态与提交', exact: true }).click()
   await fullGit.locator('.git-status-layout').waitFor()
   assert.equal(await fullGit.locator('.git-status-layout > section').count(), 2, 'Git status uses separate change and commit columns')
-  assert.equal(await fullGit.getByRole('button', { name: '暂存全部', exact: true }).count(), 0, 'Git dialog no longer exposes a separate staging step')
+  const dialogGitLayout = await fullGit.locator('.git-status-layout').evaluate(layout => ({
+    firstPanel: layout.children[0]?.classList.contains('git-status-changes'),
+    summary: layout.querySelector('.git-commit-scope-summary')?.textContent,
+    actionFont: parseFloat(getComputedStyle(layout.querySelector('.git-commit-actions .el-button')).fontSize),
+    fileFont: parseFloat(getComputedStyle(layout.querySelector('.git-change-path')).fontSize),
+  }))
+  assert.equal(dialogGitLayout.firstPanel, true, 'Git dialog keeps changes on the left and commit editor on the right')
+  assert(!dialogGitLayout.summary.includes('.kt') && !dialogGitLayout.summary.includes('.java'), 'commit scope stays a concise count without file paths')
+  assert(dialogGitLayout.actionFont >= 14 && dialogGitLayout.fileFont >= 13, 'Git dialog actions and changed-file names use readable sizes')
+  assert(await fullGit.getByRole('button', { name: '暂存全部', exact: true }).count() > 0, 'Git dialog exposes scoped staging')
+  assert.equal(await fullGit.locator('.git-batch-toolbar').count(), 1, 'scoped batch staging stays visible above the change groups')
   await page.waitForFunction(() => ![...document.querySelectorAll('.git-dialog button')].find(button => button.textContent.trim() === 'AI 生成说明')?.disabled)
   await page.screenshot({ path: join(shots, 'git-workspace-status.png') })
   aiConfigured = false
@@ -651,14 +1127,20 @@ try {
   aiConfigured = true
   await fullGit.getByRole('button', { name: 'AI 生成说明', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog textarea')?.value === 'chore: update project files')
+  await fullGit.locator('.el-radio-button__inner').filter({ hasText: '提交全部' }).click()
   assert.equal(await fullGit.getByRole('button', { name: '提交全部变更', exact: true }).isEnabled(), true)
-  assert(assists.at(-1).content.includes('Git dialog fixture'), 'Git dialog AI reads all working-tree changes without staging')
+  assert.deepEqual(assists.at(-1), { repository }, 'Git dialog uses the same server-side collection')
+  await fullGit.locator('.git-ai-status').filter({ hasText: '6.0 KiB' }).waitFor()
   await fullGit.getByRole('button', { name: '提交全部变更', exact: true }).click()
+  await page.getByRole('dialog', { name: '确认提交范围', exact: true }).getByRole('button', { name: '提交全部变更', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-status-summary')?.textContent.includes('0 个变更'))
   assert.equal(git('log', '-1', '--format=%s').trim(), 'chore: update project files')
   assert((git('show', 'HEAD:docs/readme.md')).includes('Git dialog fixture'), 'Git dialog commit automatically stages the full working tree')
   console.log('two-column Git status, AI commit messages and automatic stage-on-commit behavior verified')
   await fullGit.getByRole('tab', { name: '分支与远程', exact: true }).click()
+  await fullGit.getByRole('textbox', { name: '筛选分支', exact: true }).fill('workspace')
+  assert(await fullGit.locator('[data-branch-group="current"]').count() >= 1, 'current branch group is visible before other branches')
+  await fullGit.getByRole('textbox', { name: '筛选分支', exact: true }).fill('')
   await fullGit.getByRole('textbox', { name: '新分支名称', exact: true }).fill('workspace-feature')
   await fullGit.getByRole('button', { name: '创建并切换', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-branch-pill')?.textContent.includes('workspace-feature'))
@@ -669,7 +1151,8 @@ try {
   await fullGit.getByRole('textbox', { name: /地址，例如/ }).fill(remote)
   await fullGit.getByRole('button', { name: '添加远程', exact: true }).click()
   await fullGit.locator('.git-remote-row strong').filter({ hasText: /^origin$/ }).waitFor()
-  await fullGit.getByRole('button', { name: '推送', exact: true }).click()
+  await fullGit.getByRole('button', { name: '更多同步操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '推送', exact: true }).click()
   await page.getByRole('dialog', { name: 'Git Push', exact: true }).getByRole('button', { name: '推送', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-repo-meta')?.textContent.includes('跟踪 origin/workspace-feature'))
   assert.equal(git('rev-parse', 'origin/workspace-feature'), git('rev-parse', 'HEAD'))
@@ -681,15 +1164,15 @@ try {
   execFileSync('git', ['-C', remoteClone, 'add', 'remote-update.txt'])
   execFileSync('git', ['-C', remoteClone, 'commit', '-m', 'Remote update fixture'], { stdio: 'ignore' })
   execFileSync('git', ['-C', remoteClone, 'push', 'origin', 'workspace-feature'], { stdio: 'ignore' })
-  await fullGit.getByRole('button', { name: '抓取', exact: true }).click()
-  await fullGit.getByRole('button', { name: '抓取', exact: true }).waitFor({ state: 'visible' })
+  await fullGit.getByRole('button', { name: '更多同步操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '抓取远程', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-repo-meta')?.textContent.includes('落后 1'))
   await fullGit.getByRole('tab', { name: '状态与提交', exact: true }).click()
-  const dialogPullButton = fullGit.getByRole('button', { name: '拉取最新代码', exact: true })
+  const dialogPullButton = fullGit.getByRole('button', { name: '拉取 1', exact: true })
   await dialogPullButton.waitFor()
   const localFeatureHead = git('rev-parse', 'HEAD')
   await dialogPullButton.click()
-  await page.getByRole('dialog', { name: '远程代码有更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Git Pull', exact: true }).getByRole('button', { name: '拉取', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-repo-meta')?.textContent.includes('已同步'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   assert.notEqual(git('rev-parse', 'HEAD'), localFeatureHead, 'pulling remote changes must not create a local commit')
@@ -697,20 +1180,22 @@ try {
   assert.equal(await readFile(join(repository, 'remote-update.txt'), 'utf8'), 'remote update\n')
   await fullGit.getByRole('tab', { name: '分支与远程', exact: true }).click()
   const mainBranch = fullGit.locator('.git-branch-row').filter({ has: page.locator('strong', { hasText: /^main$/ }) })
-  await mainBranch.getByRole('button', { name: '切换', exact: true }).click()
+  await mainBranch.getByRole('button', { name: '分支操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '切换到此分支', exact: true }).click()
   await page.getByRole('dialog', { name: '切换分支', exact: true }).getByRole('button', { name: '切换', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.git-dialog .git-branch-pill')?.textContent.includes('main'))
-  await fullGit.getByRole('button', { name: '刷新', exact: true }).click()
+  await fullGit.getByRole('button', { name: '更多同步操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '刷新状态', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.git-dialog .el-loading-mask'))
   git('branch', '--set-upstream-to=origin/workspace-feature', 'main')
   await fullGit.getByRole('button', { name: 'Close this dialog', exact: true }).click()
   await fullGit.waitFor({ state: 'hidden' })
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
-  const editorPullButton = workspace.getByRole('button', { name: '拉取最新代码', exact: true })
+  const editorPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await editorPullButton.waitFor()
   await editorPullButton.click()
   await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交'))
+  await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   await writeFile(join(repository, 'src/editor-local-change.txt'), 'local change\n')
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
@@ -725,11 +1210,11 @@ try {
   await remoteUpdatePrompt.waitFor()
   await remoteUpdatePrompt.getByRole('button', { name: '暂不拉取', exact: true }).click()
   assert.equal(git('rev-parse', 'HEAD'), headBeforeRemotePreflight, 'a stale submit must pause before creating a local commit')
-  const refreshedPullButton = workspace.getByRole('button', { name: '拉取最新代码', exact: true })
+  const refreshedPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await refreshedPullButton.waitFor()
   await refreshedPullButton.click()
   await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交'))
+  await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   assert.equal(await readFile(join(repository, 'preflight-update.txt'), 'utf8'), 'preflight remote update\n')
   assert.equal(await workspace.getByRole('textbox', { name: '提交说明', exact: true }).inputValue(), 'pending editor commit', 'pulling keeps the pending commit message')
@@ -746,11 +1231,15 @@ try {
   git('switch', 'main')
   await writeFile(join(repository, 'conflict.txt'), 'current\n')
   git('add', 'conflict.txt'); git('commit', '-m', 'Current version')
-  await fullGit.getByRole('button', { name: '刷新', exact: true }).click()
+  await fullGit.getByRole('button', { name: '更多同步操作', exact: true }).click()
+  await page.getByRole('menuitem', { name: '刷新状态', exact: true }).click()
   await fullGit.getByRole('tab', { name: '分支与远程', exact: true }).click()
   const featureBranch = fullGit.locator('.git-branch-row').filter({ has: page.locator('strong', { hasText: /^conflict-feature$/ }) })
-  await featureBranch.getByRole('button', { name: '合并', exact: true }).click()
-  await page.getByRole('dialog', { name: '合并分支', exact: true }).getByRole('button', { name: '合并', exact: true }).click()
+	  await featureBranch.getByRole('button', { name: '分支操作', exact: true }).click()
+	  await page.getByRole('menuitem', { name: '合并到此分支…', exact: true }).click()
+	  const mergePreview = page.getByRole('dialog', { name: '合并分支', exact: true })
+	  await mergePreview.getByText('Incoming version', { exact: true }).waitFor()
+	  await mergePreview.getByRole('button', { name: '合并到此分支', exact: true }).click()
   const mergeDialog = page.getByRole('dialog', { name: '手动合并 · 完整文件', exact: true })
   await mergeDialog.locator('.git-compare-editor.is-merge').waitFor()
   await mergeDialog.getByRole('button', { name: '关闭', exact: true }).click()
@@ -848,11 +1337,14 @@ try {
   await page.setViewportSize({ width: 1500, height: 960 })
   await workspace.getByRole('button', { name: '返回终端', exact: true }).click()
   directoryUnavailable = true
+	  const staleDirectory = cwd
+	  cwd = join(repository, 'missing-current-directory')
   await terminal.click({ button: 'right', position: { x: 180, y: 90 } })
   await page.getByRole('menu', { name: '终端操作', exact: true }).getByRole('button', { name: '代码编辑器', exact: true }).click()
-  await page.getByText('无法读取终端当前目录，请检查连接后重试', { exact: true }).waitFor()
+	  await page.locator('.el-message').filter({ hasText: '无法读取终端当前目录。请先连接终端并在 Shell 中进入项目目录' }).waitFor()
   assert.equal(await page.locator('.code-workspace:visible').count(), 0, 'a failed cwd query must not silently use the previous directory')
   assert.equal(await page.locator('.code-workspace-tab').count(), 2)
+	  cwd = staleDirectory
   directoryUnavailable = false
   await openCode()
   assert.equal(await page.locator('.code-workspace-tab').count(), 2, 'opening the same directory reuses its workspace')
@@ -914,14 +1406,15 @@ try {
   // Changes made outside the editor appear automatically without expanding
   // a directory that the user has deliberately collapsed.
   await writeFile(join(repository, 'src/auto-one.txt'), 'changed outside editor\n')
-  await workspace.getByRole('button', { name: '查看更改 src/auto-one.txt', exact: true }).waitFor()
-  const worktreeGroup = workspace.getByRole('region', { name: '更改', exact: true })
-  const sourceDirectory = worktreeGroup.locator('.el-tree-node__content').filter({ has: page.locator('.code-tree-entry > span').filter({ hasText: /^src$/ }) })
-  await sourceDirectory.locator('.el-tree-node__expand-icon').click()
+  await workspace.getByRole('region', { name: '未暂存更改' }).getByRole('button', { name: '查看未暂存 src/auto-one.txt', exact: true }).waitFor()
+  const sourceDirectory = page.locator('.code-git-change-tree .el-tree-node__content').filter({ has: page.locator('.code-tree-entry').filter({ hasText: /^src$/ }) }).first()
+  await sourceDirectory.waitFor()
+  await sourceDirectory.locator('.el-tree-node__expand-icon').click({ force: true })
   assert.equal(await sourceDirectory.locator('..').getAttribute('aria-expanded'), 'false')
   await writeFile(join(repository, 'src/auto-two.txt'), 'another external change\n')
   await page.waitForFunction(() => document.querySelector('.code-git-panel')?.textContent.includes('auto-two.txt'))
   assert.equal(await sourceDirectory.locator('..').getAttribute('aria-expanded'), 'false')
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="刷新 Git"]')?.disabled)
   // Hold a polling response open: existing controls, input focus, rows and
   // directory expansion must stay unchanged throughout the background read.
   await workspace.getByRole('textbox', { name: '提交说明', exact: true }).fill('keep my input')
@@ -932,7 +1425,8 @@ try {
   await Promise.race([pollingStarted, new Promise((_, reject) => setTimeout(() => reject(new Error('background Git poll did not start')), 12000))])
   assert.equal(await workspace.locator('.code-git-panel').getAttribute('aria-busy'), 'false')
   assert.equal(await workspace.getByRole('button', { name: '刷新 Git', exact: true }).isEnabled(), true, 'background reads never flash disabled controls')
-  assert.equal(await workspace.getByRole('button', { name: '提交更改', exact: true }).isEnabled(), true)
+  await workspace.locator('.code-commit-scope').getByRole('button', { name: /^全部 \d+$/ }).click()
+  assert.equal(await workspace.locator('.code-commit-button').isEnabled(), true)
   await workspace.getByRole('textbox', { name: '提交说明', exact: true }).type(' while polling')
   releaseStatus()
   await page.waitForTimeout(150)
@@ -944,8 +1438,8 @@ try {
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
   const smartCommitMessage = 'Commit all unstaged changes from workspace'
   await workspace.getByRole('textbox', { name: '提交说明', exact: true }).fill(smartCommitMessage)
-  const smartCommitButton = workspace.getByRole('button', { name: '提交更改', exact: true })
-  assert.equal(await smartCommitButton.getAttribute('title'), '暂存全部更改并提交')
+  const smartCommitButton = workspace.locator('.code-commit-button')
+  assert.match(await smartCommitButton.getAttribute('title'), /^暂存全部 \d+ 个更改并提交$/)
   await smartCommitButton.click()
   await page.locator('.el-message').filter({ hasText: '提交已创建' }).waitFor()
   assert.equal(git('log', '-1', '--format=%s').trim(), smartCommitMessage)

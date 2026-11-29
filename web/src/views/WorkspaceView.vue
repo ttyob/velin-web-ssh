@@ -1650,6 +1650,30 @@ function pasteIntoPane() {
 function updateSessionDirectory(sessionID: string, path: string) {
   if (path.startsWith("/")) sessionDirectories[sessionID] = path;
 }
+async function resolvePaneDirectory(session: TerminalSession): Promise<string> {
+  let path = "";
+  let queryError = "";
+  try {
+    const result = await api<{ path: string }>(`/api/sessions/${encodeURIComponent(session.id)}/directory`);
+    path = result.path;
+  } catch (error) {
+    queryError = error instanceof Error ? error.message : "";
+    const leafID = contextMenu.leafID;
+	    const activeTab = layout.active;
+    path = (leafID && activeTab ? paneTreeRefs.get(activeTab)?.currentDirectory?.(leafID) : "") || "";
+  }
+  if (path.startsWith("/") && queryError && session.sessionMode === "normal") {
+    ElMessage.info(`已使用终端最近上报的目录：${path}`);
+    return path.replace(/\/+$/, "") || "/";
+  }
+  if (!path.startsWith("/")) {
+    const detail = queryError && !queryError.includes("无法读取终端当前目录") ? `（${queryError}）` : "";
+    throw new Error(`无法读取终端当前目录。请先连接终端并在 Shell 中进入项目目录，或等待 tmux/普通 SSH 目录上报可用后重试${detail}`);
+  }
+  path = path.replace(/\/+$/, "") || "/";
+  sessionDirectories[session.id] = path;
+  return path;
+}
 async function openPaneFiles() {
   codeFileManagerTabID.value = "";
   if (!layout.active) return;
@@ -1661,17 +1685,10 @@ async function openPaneFiles() {
   if (!session || !host) return ElMessage.warning("当前终端没有可用的主机信息");
   fileManagerHost.value = host;
   fileManagerSessionID.value = session.id;
-  let current = sessionDirectories[session.id];
-  if (!current) {
-    try {
-      const result = await api<{ path: string }>(
-        `/api/sessions/${session.id}/directory`,
-      );
-      current = result.path;
-      sessionDirectories[session.id] = current;
-    } catch {}
-  }
-  fileManagerPath.value = current || host.initialDirectory || ".";
+  let current = "";
+  try { current = await resolvePaneDirectory(session); }
+  catch (error) { return ElMessage.error(error instanceof Error ? error.message : "无法读取终端当前目录"); }
+  fileManagerPath.value = current;
   fileManagerOpen.value = true;
 }
 async function openHostFiles(host: Host) {
@@ -1755,16 +1772,9 @@ async function openPaneCode() {
   if (!session || !host) return ElMessage.warning("当前终端没有可用的主机信息");
   openingCode.value = true;
   try {
-    // Always query the clicked pane, even when an earlier SFTP directory is cached.
-    let path = "";
-    try { path = (await api<{ path: string }>(`/api/sessions/${session.id}/directory`)).path; }
-    catch {
-      // Normal shells can report OSC 7; a failed tmux query must not reuse an old cwd.
-      if (session.sessionMode === "normal") path = sessionDirectories[session.id] || "";
-      else throw new Error("无法读取终端当前目录，请检查连接后重试");
-    }
-    if (!path.startsWith("/")) throw new Error("无法读取当前目录，请确认终端已连接；普通 SSH 需要 Shell 上报当前目录");
-    path = path.replace(/\/+$/, "") || "/";
+    // Query the clicked pane first. OSC 7/last known state is a compatibility
+    // fallback for hosts where background process inspection is unavailable.
+    const path = await resolvePaneDirectory(session);
     sessionDirectories[session.id] = path;
     const existing = codeTabOrder.value.find(id => codeTabs[id].host.id === host.id && codeTabs[id].sessionID === session.id && codeTabs[id].path === path);
     if (existing) { activateCodeTab(existing); return; }
@@ -2758,6 +2768,8 @@ function handleKeyboard(event: KeyboardEvent) {
   if (locked.value) return;
   // Ctrl+K is bash "kill line", so Ctrl needs Shift; bare Cmd+K is safe on macOS.
   const mod = event.ctrlKey || event.metaKey;
+  const target = event.target;
+  if (activeCodeTabID.value && target instanceof Element && target.closest(".code-workspace") && event.code === "KeyP" && mod && event.shiftKey) return;
   if (
     (event.code === "KeyP" && mod && event.shiftKey) ||
     (event.code === "KeyK" && event.metaKey && !event.ctrlKey && !event.shiftKey)

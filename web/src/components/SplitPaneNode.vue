@@ -217,6 +217,12 @@ function downloadText(leafID: string) {
   firstRef.value?.downloadText?.(leafID);
   secondRef.value?.downloadText?.(leafID);
 }
+function currentDirectory(leafID: string): string {
+  if (props.node.type === "leaf") {
+    return props.node.id === leafID ? terminalRef.value?.currentDirectory?.() || "" : "";
+  }
+  return firstRef.value?.currentDirectory?.(leafID) || secondRef.value?.currentDirectory?.(leafID) || "";
+}
 defineExpose({
   resize,
   sendKey,
@@ -228,6 +234,7 @@ defineExpose({
   selectAll,
   clearTerminal,
   downloadText,
+  currentDirectory,
 });
 </script>
 

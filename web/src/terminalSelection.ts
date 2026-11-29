@@ -355,10 +355,23 @@ export function attachScrollingSelection(terminal: Terminal, options: {
       if (direction) scroll(direction);
     }, 100);
   }
+  function textAnchoredAt(x: number, y: number) {
+    if (!model || !active) return undefined;
+    const box = rect();
+    pointer = { x, y };
+    repaint();
+    return text();
+  }
   function move(event: MouseEvent) {
     if (!down || !model) return;
     pointer = { x: event.clientX, y: event.clientY };
     moved ||= Math.hypot(pointer.x - origin.x, pointer.y - origin.y) > 3;
+    // A deliberate drag means the user wants local text even when a full-screen
+    // TUI has enabled mouse reporting. A simple click still reaches the app.
+    if (moved && !active) {
+      active = true;
+      terminal.clearSelection();
+    }
     if (active) repaint();
     const box = rect();
     if (moved && (pointer.y < box.top || pointer.y >= box.bottom)) {
@@ -372,7 +385,10 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     down = false;
     clearInterval(scrollTimer);
     if (!active) { model = undefined; return; }
-    if (!pending) queueMicrotask(finish);
+    // With remote scrolling in flight, changed() completes the snapshot after
+    // the final viewport arrives. Otherwise copy the exact release coordinate
+    // now, before an alternate-screen repaint can clear the model.
+    if (!pending) finish();
   }
   function copy(event: ClipboardEvent) {
     const selected = text();
@@ -415,6 +431,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   window.addEventListener('blur', blur);
   return {
     text,
+    textAnchoredAt,
     clear,
     get dragging() { return down && model !== undefined; },
     get waiting() { return pending !== 0; },

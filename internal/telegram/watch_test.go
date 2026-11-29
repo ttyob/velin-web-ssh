@@ -47,31 +47,40 @@ func TestWatchNotificationsCardsAndRevocation(t *testing.T) {
 	m.watchOnce(ctx, client, m.cfg)
 	advance()
 	m.watchOnce(ctx, client, m.cfg)
-	if len(api.all()) != 1 || sessions.captures != 1 {
-		t.Fatal("frequent polling captured output or edited the card")
-	}
 	state := load()
-	state.LastCard = time.Now().Add(-31 * time.Second)
+	state.Active = true
+	state.LastPush = time.Now().Add(-31 * time.Second)
 	save(state)
 	advance()
 	m.watchOnce(ctx, client, m.cfg)
-	if messages := api.all(); len(messages) != 2 || messages[1].Method != "editMessageText" || messages[1].ID != card.ID || sessions.captures != 2 {
-		t.Fatal("progress did not update the same card", messages)
+	if messages := api.all(); len(messages) != 2 || messages[1].Method != "sendMessage" || !strings.Contains(messages[1].Text, "会话收到新输出") {
+		t.Fatal("default notification was missing or edited the card", messages, load())
+	}
+	state = load()
+	state.LastCard = time.Now().Add(-31 * time.Second)
+	state.LastPush = time.Now().Add(-31 * time.Second)
+	save(state)
+	m.cfg.AutoRefreshCard = true
+	advance()
+	m.watchOnce(ctx, client, m.cfg)
+	if messages := api.all(); len(messages) != 3 || messages[2].Method != "editMessageText" || messages[2].ID != card.ID {
+		t.Fatal("progress did not update the same card", messages, sessions.captures)
 	}
 	state = load()
 	state.LastOutput = time.Now().Add(-91 * time.Second)
+	state.ActiveSince = time.Now().Add(-91 * time.Second)
 	save(state)
 	m.watchOnce(ctx, client, m.cfg)
 	messages := api.all()
-	if len(messages) != 3 || !strings.Contains(messages[2].Text, "静默不代表任务完成") {
+	if len(messages) != 4 || !strings.Contains(messages[3].Text, "静默不代表任务完成") {
 		t.Fatal("missing accurate idle notification", messages)
 	}
 	var route string
-	if err := m.store.DB.QueryRow("SELECT session_id FROM telegram_routes WHERE chat_id=? AND message_id=?", binding.ChatID, messages[2].ID).Scan(&route); err != nil || route != "session-1" {
+	if err := m.store.DB.QueryRow("SELECT session_id FROM telegram_routes WHERE chat_id=? AND message_id=?", binding.ChatID, messages[3].ID).Scan(&route); err != nil || route != "session-1" {
 		t.Fatal("notification replies have no session route", route, err)
 	}
 	m.watchOnce(ctx, client, m.cfg)
-	if len(api.all()) != 3 {
+	if len(api.all()) != 4 {
 		t.Fatal("duplicate idle notification")
 	}
 	if _, err := m.store.DB.Exec("UPDATE session_bridge_tokens SET enabled=0 WHERE id=?", token.ID); err != nil {
@@ -79,14 +88,14 @@ func TestWatchNotificationsCardsAndRevocation(t *testing.T) {
 	}
 	advance()
 	m.watchOnce(ctx, client, m.cfg)
-	if len(api.all()) != 3 || sessions.captures != 2 {
-		t.Fatal("revoked token continued reading or notifying")
+	if len(api.all()) != 4 || sessions.captures != 2 {
+		t.Fatal("revoked token continued reading or notifying", sessions.captures)
 	}
 	if _, err := m.store.DB.Exec(`UPDATE session_bridge_tokens SET enabled=1,host_ids='[]',session_ids='["session-2"]' WHERE id=?`, token.ID); err != nil {
 		t.Fatal(err)
 	}
 	m.watchOnce(ctx, client, m.cfg)
-	if m.subscribed(binding, "session-1") || len(api.all()) != 3 {
+	if m.subscribed(binding, "session-1") || len(api.all()) != 4 {
 		t.Fatal("inaccessible session subscription was not removed")
 	}
 }

@@ -63,6 +63,16 @@ func (m *Module) SessionCursor(ctx context.Context, token Token, id string) (Sna
 	return m.backend.Snapshot(ctx, token.UserID, id, 0)
 }
 
+// ScreenSnapshot returns the visible terminal screen with styling when the
+// backend supports it. It remains bounded and never acquires control or sizes
+// the browser's terminal.
+func (m *Module) ScreenSnapshot(ctx context.Context, token Token, id string) (Snapshot, error) {
+	if _, err := m.CheckSession(ctx, token, id, Read); err != nil {
+		return Snapshot{}, err
+	}
+	return m.backend.Screen(ctx, token.UserID, id)
+}
+
 func (m *Module) SendInput(ctx context.Context, token Token, args inputArgs) (mutationResult, error) {
 	if err := m.revalidate(token, Input, nil); err != nil {
 		return mutationResult{}, err

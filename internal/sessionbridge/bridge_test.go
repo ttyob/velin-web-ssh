@@ -50,6 +50,11 @@ func (b *fakeBackend) Snapshot(ctx context.Context, _ string, _ string, lines in
 	}
 	return snapshot, nil
 }
+func (b *fakeBackend) Screen(context.Context, string, string) (Snapshot, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.snapshot, nil
+}
 func (b *fakeBackend) WriteInput(_ context.Context, _, _ string, data []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

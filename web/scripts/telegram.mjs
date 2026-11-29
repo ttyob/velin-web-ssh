@@ -35,7 +35,7 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message))
   const changes=[]
   let failLoad=false,failTest=false
-  const profile={bot:{enabled:false,hasToken:false,hasProxy:false,username:'',publicURL:'',idleSeconds:90,state:'stopped',lastError:''},binding:null,access:null,subscriptions:[]}
+  const profile={bot:{enabled:false,hasToken:false,hasProxy:false,username:'',publicURL:'',idleSeconds:90,autoRefreshCard:false,state:'stopped',lastError:''},binding:null,access:null,subscriptions:[]}
   const pair={url:'https://t.me/velin_fixture_bot?start=fixture_binding_code',command:'/start fixture_binding_code',expiresAt:new Date(Date.now()+600000).toISOString()}
   await page.route('**/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname,method=req.method()
@@ -49,7 +49,7 @@ try {
       changes.push({method,path,body,csrf:req.headers()['x-csrf-token']})
       if(path==='/api/admin/telegram/test'){if(failTest){status=400;data={message:'无法连接 Telegram，请检查代理'}}else data={username:'velin_fixture_bot'}}
       else if(path==='/api/admin/telegram'){
-        Object.assign(profile.bot,{enabled:body.enabled,hasToken:true,username:'velin_fixture_bot',publicURL:body.publicURL,idleSeconds:body.idleSeconds,state:body.enabled?'running':'stopped'})
+        Object.assign(profile.bot,{enabled:body.enabled,hasToken:true,username:'velin_fixture_bot',publicURL:body.publicURL,idleSeconds:body.idleSeconds,autoRefreshCard:body.autoRefreshCard,state:body.enabled?'running':'stopped'})
         if(Object.hasOwn(body,'proxyURL'))profile.bot.hasProxy=!!body.proxyURL
         data=profile.bot
       }
@@ -69,7 +69,8 @@ try {
   await page.getByRole('button',{name:'保存会话授权',exact:true}).click()
   await page.getByText('请选择至少一个会话或 SSH 主机',{exact:true}).waitFor()
   await page.getByLabel('Bot Token',{exact:true}).fill('123456:fixture_bot_token_123456789012345')
-  await page.locator('.tg-config .el-switch').click()
+  assert.equal(await page.getByLabel('自动更新会话卡片',{exact:true}).getAttribute('aria-checked'),'false','Automatic card refresh defaults to off')
+  await page.getByText('启用机器人',{exact:true}).locator('..').locator('.el-switch').click()
   await page.getByLabel('手机访问的工作台地址',{exact:false}).fill('https://ssh.example.com')
   await page.getByLabel('Telegram 代理',{exact:false}).fill('socks5://127.0.0.1:1080')
   failTest=true
@@ -83,6 +84,7 @@ try {
   assert.equal(await page.getByLabel('Bot Token',{exact:true}).inputValue(),'','Saved secret is cleared')
   const savedConfig=changes.find(c=>c.path==='/api/admin/telegram')
   assert.equal(savedConfig.body.proxyURL,'socks5://127.0.0.1:1080')
+  assert.equal(savedConfig.body.autoRefreshCard,false)
   assert.equal(savedConfig.csrf,'fixture-csrf')
   await page.locator('.tg-config summary').click()
   await page.getByRole('button',{name:'保存机器人配置',exact:true}).click()

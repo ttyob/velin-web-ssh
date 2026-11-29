@@ -1,5 +1,12 @@
 export const gitAIContentMaxBytes = 120 * 1024;
 
+export interface GitCommitMetrics {
+  collectionMs: number;
+  modelMs: number;
+  contextBytes: number;
+  limited: boolean;
+}
+
 export function truncateGitAIContent(value: string, maxBytes = gitAIContentMaxBytes) {
   const encoder = new TextEncoder();
   const bytes = encoder.encode(value);

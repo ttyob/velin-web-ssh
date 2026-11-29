@@ -1,4 +1,4 @@
-import { api, json } from "./api";
+import { api, ApiError, json } from "./api";
 import type { DiffFileInfo } from "./codeDiff";
 
 export interface RemoteFileEntry {
@@ -14,7 +14,23 @@ export interface RemoteFileEntry {
 export interface RemoteText {
   content: string;
   version: string;
+  statVersion?: string;
   size: number;
+  truncated?: boolean;
+  readOnly?: boolean;
+}
+
+export interface RemoteFileVersion {
+  path: string;
+  exists: boolean;
+  version?: string;
+  size?: number;
+  modifiedAt?: string;
+  error?: string;
+}
+
+export function isRemoteFileMissing(error: unknown) {
+  return error instanceof ApiError && error.status === 404 && error.body.code === "file_not_found";
 }
 
 export function createRemoteFiles(hostID: string, sessionID: string) {
@@ -23,8 +39,9 @@ export function createRemoteFiles(hostID: string, sessionID: string) {
   }
   return {
     list: (path: string, signal?: AbortSignal) => api<{ path: string; entries: RemoteFileEntry[] }>(url("list", path), { signal }),
-    read: (path: string) => api<RemoteText>(url("text", path)),
+    read: (path: string, allowOversize = false) => api<RemoteText>(`${url("text", path)}${allowOversize ? '&preview=1' : ''}`),
     info: (path: string) => api<DiffFileInfo>(`${url("text", path)}&mode=info`),
+    versions: (paths: string[], sessionID: string, signal?: AbortSignal) => api<{ files: RemoteFileVersion[] }>(`/api/sftp/${encodeURIComponent(hostID)}/versions?session=${encodeURIComponent(sessionID)}`, { method: "POST", body: json({ paths }), signal }),
     imageURL: (path: string) => url("preview-image", path),
     downloadURL: (path: string) => url("download", path),
     mkdir: (path: string) => api(url("mkdir", path), { method: "POST", body: json({ path }) }),
@@ -33,7 +50,7 @@ export function createRemoteFiles(hostID: string, sessionID: string) {
     copy: (root: string, source: string, destination: string) => api(url("copy", source), { method: "POST", body: json({ root, source, destination }) }),
     rename: (source: string, destination: string) => api(url("rename", source), { method: "POST", body: json({ source, destination }) }),
     remove: (path: string, recursive: boolean) => api(url("delete", path), { method: "POST", body: json({ path, recursive }) }),
-    save: (path: string, content: string, version: string, allowEmpty = false) => api<{ version: string; bytes: number }>(url("text", path), {
+    save: (path: string, content: string, version: string, allowEmpty = false) => api<{ version: string; statVersion?: string; bytes: number; metadataWarning?: string }>(url("text", path), {
       method: "PUT",
       headers: { "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${version}"`, ...(allowEmpty ? { "X-Velin-Allow-Empty": "true" } : {}) },
       // A Blob keeps the shared API helper from treating source code as JSON.

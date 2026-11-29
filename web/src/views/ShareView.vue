@@ -2,6 +2,7 @@
 import BrandLogo from '../components/BrandLogo.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { ArrowDown, Clock3, Copy, Eye, Keyboard, KeyboardOff, LoaderCircle, LockKeyhole, Maximize, Minimize, Search, Square, TerminalSquare, WifiOff, X } from "@lucide/vue";

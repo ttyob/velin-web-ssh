@@ -178,7 +178,13 @@
 .el-dialog.git-dialog .git-change-tree { min-height: 120px; max-height: min(38vh, 320px); overflow: auto; border-color: var(--line); }
 .el-dialog.git-dialog .git-change-row { min-height: 35px; padding: 3px 6px; border-color: var(--line); }
 .el-dialog.git-dialog .git-change-code,
-.el-dialog.git-dialog .git-change-path { font-size: 11px; }
+.el-dialog.git-dialog .git-change-path,
+.el-dialog.git-dialog .git-tree-label { font-size: 13px; }
+.el-dialog.git-dialog .git-change-row { min-height: 47px; padding: 5px 8px; }
+.el-dialog.git-dialog .git-change-group > header { min-height: 35px; }
+.el-dialog.git-dialog .git-change-group > header strong { font-size: 13px; }
+.el-dialog.git-dialog .git-change-group > header span,
+.el-dialog.git-dialog .git-batch-toolbar > span { font-size: 12px; }
 .el-dialog.git-dialog .git-commit-form { grid-template-columns: minmax(0, 1fr) 116px; gap: 7px; margin-top: 9px; }
 .el-dialog.git-dialog textarea.el-textarea__inner { min-height: 54px !important; padding: 8px 10px; }
 .el-dialog.git-dialog .git-commit-actions { gap: 4px; }

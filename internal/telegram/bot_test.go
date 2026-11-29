@@ -1,14 +1,17 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +58,12 @@ func (f *fakeSessions) Snapshot(_ context.Context, _, _ string, lines int) (sess
 		snapshot.Capture = &value
 	}
 	return snapshot, nil
+}
+func (f *fakeSessions) Screen(_ context.Context, _, _ string) (sessionbridge.Snapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	value := f.output
+	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "stream", Offset: f.offset}, Raw: []byte("\x1b[32m" + value + "\x1b[0m"), Capture: &value, Rows: 8, Cols: 40, LastOutputAt: f.last, Source: "tmux-screen"}, nil
 }
 func (f *fakeSessions) WriteInput(ctx context.Context, _, _ string, data []byte) (int, error) {
 	if ctx.Err() != nil {
@@ -192,17 +201,65 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 			}
 			data, _ := io.ReadAll(file)
 			file.Close()
+			var markup Keyboard
+			_ = json.Unmarshal([]byte(r.FormValue("reply_markup")), &markup)
 			f.mu.Lock()
 			f.next++
 			id := f.next
-			f.messages = append(f.messages, sent{Method: method, ID: id, Data: data})
+			f.messages = append(f.messages, sent{Method: method, ID: id, Text: r.FormValue("caption"), Markup: markup, Data: data})
 			f.mu.Unlock()
 			result = Message{ID: id}
+		case "sendPhoto":
+			if err := r.ParseMultipartForm(MaxFileSize + 1024); err != nil {
+				t.Error(err)
+				return
+			}
+			file, _, err := r.FormFile("photo")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			data, _ := io.ReadAll(file)
+			file.Close()
+			var markup Keyboard
+			_ = json.Unmarshal([]byte(r.FormValue("reply_markup")), &markup)
+			f.mu.Lock()
+			f.next++
+			id := f.next
+			f.messages = append(f.messages, sent{Method: method, Chat: atoi(r.FormValue("chat_id")), ID: id, Text: r.FormValue("caption"), Markup: markup, Data: data})
+			f.mu.Unlock()
+			result = Message{ID: id}
+		case "editMessageMedia":
+			if err := r.ParseMultipartForm(MaxFileSize + 1024); err != nil {
+				t.Error(err)
+				return
+			}
+			file, _, err := r.FormFile("photo")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			data, _ := io.ReadAll(file)
+			file.Close()
+			var media struct {
+				Caption string `json:"caption"`
+			}
+			_ = json.Unmarshal([]byte(r.FormValue("media")), &media)
+			var markup Keyboard
+			_ = json.Unmarshal([]byte(r.FormValue("reply_markup")), &markup)
+			f.mu.Lock()
+			f.messages = append(f.messages, sent{Method: method, Chat: atoi(r.FormValue("chat_id")), ID: atoi(r.FormValue("message_id")), Text: media.Caption, Markup: markup, Data: data})
+			f.mu.Unlock()
+			result = Message{ID: atoi(r.FormValue("message_id"))}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	}))
 	t.Cleanup(f.server.Close)
 	return f
+}
+func atoi(value string) int64 {
+	n, _ := strconv.ParseInt(value, 10, 64)
+	return n
 }
 func (f *fakeAPI) all() []sent {
 	f.mu.Lock()
@@ -453,10 +510,205 @@ func TestFileTransferIsExplicitAndDoesNotSubmitPath(t *testing.T) {
 		t.Fatal("download missing")
 	}
 }
+func TestTerminalScreenPhotoAndCompactCard(t *testing.T) {
+	m, _, api, b, token := setup(t)
+	ctx := context.Background()
+	c := clientFor(t, m, api)
+	if err := m.card(ctx, c, m.cfg, b, token, "session-1", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	card := api.all()[0]
+	if len(card.Markup.Rows) > 3 || card.Markup.Rows[0][1].Text != "最近输出" || !strings.Contains(card.Text, "<blockquote expandable>") || !buttonPresent(card.Markup, "终端画面") {
+		t.Fatal("default card hierarchy is not compact", card)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "o:session-1", card.ID), 29); err != nil {
+		t.Fatal(err)
+	}
+	preview := api.all()[1]
+	if preview.Method != "sendMessage" || !strings.Contains(preview.Text, "test passed") || !buttonPresent(preview.Markup, "下载完整日志") || !buttonPresent(preview.Markup, "回卡片") {
+		t.Fatal("recent output did not open a readable preview", preview)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "d:session-1", preview.ID), 30); err != nil {
+		t.Fatal(err)
+	}
+	full := api.all()[2]
+	if full.Method != "sendDocument" || !strings.Contains(string(full.Data), "test passed") || !strings.Contains(full.Text, "后端开发") || !buttonPresent(full.Markup, "回卡片") {
+		t.Fatal("complete output was not sent as a separate file", full)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "s:session-1", card.ID), 31); err != nil {
+		t.Fatal(err)
+	}
+	messages := api.all()
+	if len(messages) != 4 || messages[3].Method != "editMessageMedia" || messages[3].ID != card.ID || len(messages[3].Data) < 8 {
+		t.Fatal("terminal image did not replace the current message", len(messages), messages[3].Method, messages[3].ID)
+	}
+	data := messages[3].Data
+	if !bytes.Equal(data[:8], []byte("\x89PNG\r\n\x1a\n")) || !strings.Contains(messages[3].Text, "终端画面") {
+		t.Fatal("terminal photo is not a PNG", data[:8])
+	}
+	if !buttonPresent(messages[3].Markup, "刷新画面") || !buttonPresent(messages[3].Markup, "最近输出") || !buttonPresent(messages[3].Markup, "回卡片") || !buttonPresent(messages[3].Markup, "打开终端") {
+		t.Fatal("terminal image does not expose clear navigation", messages[3].Markup)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "s:session-1", messages[3].ID), 32); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := api.all()
+	if len(refreshed) != 5 || refreshed[4].Method != "editMessageMedia" || refreshed[4].ID != card.ID {
+		t.Fatal("terminal image refresh did not edit the current photo", refreshed)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "v:session-1", messages[3].ID), 33); err != nil {
+		t.Fatal(err)
+	}
+	if after := api.all(); after[len(after)-1].Method != "editMessageText" || after[len(after)-1].ID != card.ID {
+		t.Fatal("return to card did not edit the current message", after[len(after)-1])
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > terminalImageMaxCols*terminalImageCellWidth+terminalImageMargin*2 {
+		t.Fatal("terminal PNG is not decodable or exceeds image bounds", config, err)
+	}
+}
+func buttonPresent(keyboard Keyboard, label string) bool {
+	for _, row := range keyboard.Rows {
+		for _, button := range row {
+			if button.Text == label {
+				return true
+			}
+		}
+	}
+	return false
+}
+func TestSessionCardActionsFollowConnectionStateAndPermissions(t *testing.T) {
+	m, sessions, api, b, token := setup(t)
+	ctx := context.Background()
+	c := clientFor(t, m, api)
+
+	sessions.mu.Lock()
+	sessions.sessions[0].Attached = false
+	sessions.sessions[0].Status = "error"
+	sessions.mu.Unlock()
+	if err := m.card(ctx, c, m.cfg, b, token, "session-1", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	disconnected := api.all()[len(api.all())-1]
+	if disconnected.Markup.Rows[0][0].Text != "恢复连接" || buttonPresent(disconnected.Markup, "发送需求") || buttonPresent(disconnected.Markup, "终端画面") {
+		t.Fatal("disconnected tmux card has the wrong primary action", disconnected.Markup)
+	}
+	if err := m.card(ctx, c, m.cfg, b, token, "session-1", disconnected.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	more := api.all()[len(api.all())-1]
+	if buttonPresent(more.Markup, "中断") || buttonPresent(more.Markup, "终端按键") || !buttonPresent(more.Markup, "回卡片") {
+		t.Fatal("disconnected session exposed live terminal controls", more.Markup)
+	}
+
+	for _, status := range []string{"auth_required", "host_key_required"} {
+		sessions.mu.Lock()
+		sessions.sessions[0].Status = status
+		sessions.mu.Unlock()
+		if err := m.card(ctx, c, m.cfg, b, token, "session-1", 0, false); err != nil {
+			t.Fatal(err)
+		}
+		card := api.all()[len(api.all())-1]
+		if !buttonPresent(card.Markup, "去工作台处理") || buttonPresent(card.Markup, "恢复连接") || buttonPresent(card.Markup, "终端画面") {
+			t.Fatalf("%s did not route to workspace handling", status)
+		}
+	}
+
+	readOnly := token
+	readOnly.Permissions = []string{sessionbridge.Read}
+	sessions.mu.Lock()
+	sessions.sessions[0].Attached = true
+	sessions.sessions[0].Status = "attached"
+	sessions.mu.Unlock()
+	if err := m.card(ctx, c, m.cfg, b, readOnly, "session-1", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	readOnlyCard := api.all()[len(api.all())-1]
+	if buttonPresent(readOnlyCard.Markup, "发送需求") {
+		t.Fatal("read-only card exposed input")
+	}
+	recentActions := 0
+	for _, row := range readOnlyCard.Markup.Rows {
+		for _, button := range row {
+			if strings.HasPrefix(button.Data, "o:") {
+				recentActions++
+			}
+		}
+	}
+	if recentActions != 1 {
+		t.Fatal("recent output action was duplicated", readOnlyCard.Markup)
+	}
+}
+func TestSessionListFiltersCancelAndSecondaryPanels(t *testing.T) {
+	m, sessions, api, b, token := setup(t)
+	ctx := context.Background()
+	c := clientFor(t, m, api)
+
+	sessions.mu.Lock()
+	sessions.sessions[0].Attached = false
+	sessions.sessions[0].Status = "auth_required"
+	sessions.mu.Unlock()
+	if err := m.listFiltered(ctx, c, b, token, 0, "run", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	run := api.all()[len(api.all())-1]
+	if !strings.Contains(run.Text, "运行中") || strings.Contains(run.Markup.Rows[0][0].Text, "后端开发") || !strings.Contains(run.Markup.Rows[0][0].Text, "正常") {
+		t.Fatal("running filter did not hide or label status", run)
+	}
+	if err := m.listFiltered(ctx, c, b, token, 0, "attention", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	attention := api.all()[len(api.all())-1]
+	if !strings.Contains(attention.Text, "需要处理") || !strings.Contains(attention.Markup.Rows[0][0].Text, "需鉴权") {
+		t.Fatal("attention filter did not show the blocked session", attention)
+	}
+
+	pending, err := m.putAction(b, action{Kind: "input", Text: "not submitted", RequestID: "pending"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.list(ctx, c, b, token, 0, pending, "选择目标"); err != nil {
+		t.Fatal(err)
+	}
+	selection := api.all()[len(api.all())-1]
+	if !buttonPresent(selection.Markup, "取消发送") {
+		t.Fatal("pending selection has no cancel action", selection.Markup)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "z:"+pending+":cancel", selection.ID), 40); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.getAction(b, pending, false); err == nil {
+		t.Fatal("cancelled input survived")
+	}
+
+	sessions.mu.Lock()
+	sessions.sessions[0].Attached = true
+	sessions.sessions[0].Status = "attached"
+	sessions.mu.Unlock()
+	if err := m.card(ctx, c, m.cfg, b, token, "session-1", 0, true); err != nil {
+		t.Fatal(err)
+	}
+	more := api.all()[len(api.all())-1]
+	for _, label := range []string{"终端按键", "会话管理"} {
+		if !buttonPresent(more.Markup, label) {
+			t.Fatalf("more page missing %s", label)
+		}
+	}
+	if buttonPresent(more.Markup, "中断") || buttonPresent(more.Markup, "终止会话") {
+		t.Fatal("dangerous controls were not moved to secondary pages", more.Markup)
+	}
+	if err := m.callback(ctx, c, m.cfg, b, token, callbackFor(b, "y:session-1", more.ID), 41); err != nil {
+		t.Fatal(err)
+	}
+	keys := api.all()[len(api.all())-1]
+	if keys.Method != "editMessageText" || keys.ID != more.ID || !buttonPresent(keys.Markup, "中断") || !buttonPresent(keys.Markup, "更多操作") {
+		t.Fatal("terminal key panel did not replace the more page", keys)
+	}
+}
 func TestNotificationTransitionsDoNotClaimCompletion(t *testing.T) {
 	now := time.Now()
 	session := sessionbridge.Session{Attached: true, Status: "attached"}
-	initial := watchState{Connected: true, Status: "连接正常", Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 1}, LastOutput: now.Add(-time.Minute)}
+	initial := watchState{Connected: true, Status: "连接正常", Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 1}, LastOutput: now.Add(-time.Minute), Active: true, ActiveSince: now.Add(-time.Minute), LastPush: now}
 	active, event := transition(initial, session, sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 2}, LastOutputAt: now}, now, 90*time.Second)
 	if event != "" || !active.Active {
 		t.Fatal("activity generated noisy notification", event)
@@ -579,7 +831,7 @@ func TestTimeoutReportsWithoutRepeatingInputAndPaginationBounds(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	m.report(ctx, client, b.ChatID, context.DeadlineExceeded)
-	if messages := api.all(); len(messages) != 1 || !strings.Contains(messages[0].Text, "远端任务不会因此被终止") || sessions.count() != 0 {
+	if messages := api.all(); len(messages) != 1 || !strings.Contains(messages[0].Text, "远端任务可能仍在执行") || sessions.count() != 0 {
 		t.Fatal("timeout was silent or repeated a mutation", messages)
 	}
 	canceled, stop := context.WithCancel(context.Background())

@@ -127,6 +127,10 @@ func TestBridgeRealTmuxCapturePreservesViewAndSSH(t *testing.T) {
 	if state() != before || s.controller != "browser" {
 		t.Fatal("capture changed view or control", before, state())
 	}
+	styled, err := s.BridgeScreenSnapshot(context.Background())
+	if err != nil || styled.Capture == nil || !strings.Contains(*styled.Capture, "真实中文输出") || styled.Source != "tmux-screen" || state() != before {
+		t.Fatal("styled screen capture changed view or lost output", styled, err, before, state())
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, _, err = bridgeCommand(ctx, s.sshClient, "fixture-block"); err == nil {

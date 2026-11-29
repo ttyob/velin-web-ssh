@@ -36,15 +36,15 @@ export const editorTheme = [
         borderRight: "1px solid #604735",
       },
       ".cm-activeLine": {
-        backgroundColor: "#18263a",
+        backgroundColor: "var(--editor-active-line, #18263a)",
       },
       ".cm-activeLineGutter": {
         color: "#f0c789",
         backgroundColor: "#3b2b23",
       },
-      ".cm-selectionBackground, ::selection": {
-        backgroundColor: "#765638 !important",
-        color: "#fff4df",
+      ".cm-selectionBackground, .cm-content ::selection": {
+        backgroundColor: "var(--editor-selection, #526f9b) !important",
+        color: "var(--editor-selection-ink, #fff4df)",
       },
       ".cm-matchingBracket": {
         backgroundColor: "#59422d",

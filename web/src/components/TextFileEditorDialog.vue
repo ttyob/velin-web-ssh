@@ -285,8 +285,10 @@ onBeforeUnmount(destroyEditor);
 .text-editor-mount .cm-editor { color: var(--text); background: var(--bg); font: 13px var(--font-mono); }
 .text-editor-mount .cm-scroller { overflow: auto; line-height: 1.65; }
 .text-editor-mount .cm-gutters { color: var(--muted); border-right: 1px solid var(--line); background: var(--bg); }
-.text-editor-mount .cm-activeLine, .text-editor-mount .cm-activeLineGutter { background: var(--surface-2); }
-.text-editor-mount .cm-selectionBackground, .text-editor-mount .cm-content ::selection { background: var(--accent-soft) !important; }
+.text-editor-mount .cm-activeLine, .text-editor-mount .cm-activeLineGutter { background: var(--editor-active-line); }
+.text-editor-mount .cm-activeLine { box-shadow: inset 2px 0 var(--accent); }
+.text-editor-mount .cm-selectionBackground, .text-editor-mount .cm-content ::selection { background: var(--editor-selection) !important; color: var(--editor-selection-ink) !important; }
+.text-editor-mount .cm-editor:not(.cm-focused) .cm-selectionBackground { background: var(--editor-selection-inactive) !important; }
 .text-editor-mount .cm-focused { outline: none; }
 .text-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .text-editor-footer > span { color: var(--muted); font-size: 10px; }

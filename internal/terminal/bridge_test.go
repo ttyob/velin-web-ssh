@@ -30,6 +30,10 @@ func TestBridgeObservationAndSerializedInput(t *testing.T) {
 	if err != nil || cursor.Offset != snapshot.Offset || cursor.Raw != nil || cursor.Capture != nil {
 		t.Fatal(cursor, err)
 	}
+	screen, err := s.BridgeScreenSnapshot(context.Background())
+	if err != nil || !strings.Contains(string(screen.Raw), "中文") || screen.Source != "terminal-replay" || s.Geometry() != before {
+		t.Fatal("screen snapshot changed state or lost replay", screen, err)
+	}
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Add(2)

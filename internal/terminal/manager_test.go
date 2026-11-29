@@ -2,10 +2,16 @@ package terminal
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/ttyob/velin-web-ssh/internal/store"
 )
 
@@ -49,6 +55,47 @@ func TestRingBufferTailLinesLimitsBytes(t *testing.T) {
 	r.Write(bytes.Repeat([]byte("x"), 1024))
 	if got := r.TailLines(200, 128); len(got) != 128 {
 		t.Fatalf("tail length=%d, want 128", len(got))
+	}
+}
+
+func TestNormalShellDirectoryUsesMarkerWithoutInjectingShellInput(t *testing.T) {
+	if _, err := os.Stat("/proc/self/environ"); err != nil {
+		t.Skip("process environment inspection requires /proc")
+	}
+	directory := t.TempDir()
+	id := uuid.NewString()
+	process := exec.Command("sh", "-c", "exec sleep 30")
+	process.Dir = directory
+	process.Env = append(os.Environ(), "VELIN_SESSION_ID="+id)
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-process.Process.Pid, syscall.SIGKILL); _ = process.Wait() })
+
+	client := bridgeSSHPeer(t)
+	session := &Session{sshClient: client, controller: "browser", gridRows: 24, gridCols: 80, meta: store.TerminalSession{ID: id, SessionMode: "normal"}}
+	got, err := session.CurrentDirectory()
+	if err != nil || got != directory {
+		t.Fatalf("directory=%q want=%q err=%v", got, directory, err)
+	}
+	if session.controller != "browser" || session.gridCols != 80 || session.gridRows != 24 {
+		t.Fatal("directory lookup changed terminal state")
+	}
+	if err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	_ = process.Wait()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		out, _, checkErr := bridgeCommand(context.Background(), client, "printf still-connected")
+		if checkErr == nil && strings.TrimSpace(string(out)) == "still-connected" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("directory lookup closed shared SSH transport: %v", checkErr)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

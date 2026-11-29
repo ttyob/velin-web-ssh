@@ -13,16 +13,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"
 )
 
 type workspaceSearchInput struct {
-	Root          string `json:"root"`
-	Query         string `json:"query"`
-	Include       string `json:"include"`
-	Exclude       string `json:"exclude"`
-	CaseSensitive bool   `json:"caseSensitive"`
-	Regex         bool   `json:"regex"`
+	Root          string   `json:"root"`
+	Query         string   `json:"query"`
+	Include       string   `json:"include"`
+	Exclude       string   `json:"exclude"`
+	CaseSensitive bool     `json:"caseSensitive"`
+	Regex         bool     `json:"regex"`
+	Paths         []string `json:"paths,omitempty"`
 }
 type workspaceMatch struct {
 	Path   string `json:"path"`
@@ -119,6 +121,44 @@ func searchWorkspace(ctx context.Context, in workspaceSearchInput, readDir func(
 	if err != nil {
 		return result, err
 	}
+	if len(in.Paths) > 0 {
+		bytesRead := 0
+		for _, absolute := range in.Paths {
+			if ctx.Err() != nil {
+				result.Limited = true
+				return result, nil
+			}
+			if !remoteWithin(in.Root, absolute) || absolute == in.Root {
+				continue
+			}
+			relative := strings.TrimPrefix(absolute, strings.TrimSuffix(in.Root, "/")+"/")
+			if workspaceGlobMatch(excludes, relative) || (len(includes) > 0 && !workspaceGlobMatch(includes, relative)) {
+				continue
+			}
+			if result.Files >= 20000 || bytesRead >= 64<<20 {
+				result.Limited = true
+				return result, nil
+			}
+			f, openErr := readFile(absolute)
+			if openErr != nil {
+				result.Skipped++
+				continue
+			}
+			data, readErr := io.ReadAll(io.LimitReader(f, maxEditableTextSize+1))
+			f.Close()
+			bytesRead += len(data)
+			result.Files++
+			if readErr != nil || len(data) > maxEditableTextSize || !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 {
+				result.Skipped++
+				continue
+			}
+			appendWorkspaceMatches(&result, absolute, re, string(data))
+			if result.Limited {
+				return result, nil
+			}
+		}
+		return result, nil
+	}
 	ignored := map[string]bool{".git": true, "node_modules": true, "vendor": true, ".venv": true, "__pycache__": true, "dist": true, "build": true, ".next": true, "target": true}
 	queue := []string{in.Root}
 	visited := 0
@@ -176,37 +216,44 @@ func searchWorkspace(ctx context.Context, in workspaceSearchInput, readDir func(
 				result.Skipped++
 				continue
 			}
-			for lineNo, line := range strings.Split(string(data), "\n") {
-				locations := re.FindAllStringIndex(line, 1001)
-				for _, loc := range locations {
-					if loc[0] == loc[1] {
-						continue
-					}
-					before := []rune(line[:loc[0]])
-					matched := []rune(line[loc[0]:loc[1]])
-					after := []rune(strings.TrimSuffix(line[loc[1]:], "\r"))
-					column := workspaceUTF16Length(line[:loc[0]]) + 1
-					if len(before) > 120 {
-						before = before[len(before)-120:]
-					}
-					if len(matched) > 400 {
-						matched = matched[:400]
-					}
-					if len(after) > 120 {
-						after = after[:120]
-					}
-					prefix := string(before)
-					text := prefix + string(matched) + string(after)
-					result.Matches = append(result.Matches, workspaceMatch{absolute, lineNo + 1, column, text, workspaceUTF16Length(prefix), workspaceUTF16Length(prefix + string(matched))})
-					if len(result.Matches) >= 1000 {
-						result.Limited = true
-						return result, nil
-					}
-				}
+			appendWorkspaceMatches(&result, absolute, re, string(data))
+			if result.Limited {
+				return result, nil
 			}
 		}
 	}
 	return result, nil
+}
+
+func appendWorkspaceMatches(result *workspaceSearchResult, absolute string, re *regexp.Regexp, data string) {
+	for lineNo, line := range strings.Split(data, "\n") {
+		locations := re.FindAllStringIndex(line, 1001)
+		for _, loc := range locations {
+			if loc[0] == loc[1] {
+				continue
+			}
+			before := []rune(line[:loc[0]])
+			matched := []rune(line[loc[0]:loc[1]])
+			after := []rune(strings.TrimSuffix(line[loc[1]:], "\r"))
+			column := workspaceUTF16Length(line[:loc[0]]) + 1
+			if len(before) > 120 {
+				before = before[len(before)-120:]
+			}
+			if len(matched) > 400 {
+				matched = matched[:400]
+			}
+			if len(after) > 120 {
+				after = after[:120]
+			}
+			prefix := string(before)
+			text := prefix + string(matched) + string(after)
+			result.Matches = append(result.Matches, workspaceMatch{absolute, lineNo + 1, column, text, workspaceUTF16Length(prefix), workspaceUTF16Length(prefix + string(matched))})
+			if len(result.Matches) >= 1000 {
+				result.Limited = true
+				return
+			}
+		}
+	}
 }
 func (a *API) workspaceSearch(w http.ResponseWriter, r *http.Request) {
 	var in workspaceSearchInput
@@ -228,6 +275,12 @@ func (a *API) workspaceSearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
+	if paths, _, indexErr := a.agents.WorkspaceFiles(ctx, currentUser(r).ID, chi.URLParam(r, "hostID"), in.Root, 20000); indexErr == nil {
+		in.Paths = make([]string, 0, len(paths))
+		for _, file := range paths {
+			in.Paths = append(in.Paths, path.Join(in.Root, file))
+		}
+	}
 	result, err := searchWorkspace(ctx, in, client.ReadDir, func(name string) (io.ReadCloser, error) { return client.Open(name) })
 	if err != nil {
 		writeError(w, 400, "search_failed", err.Error())

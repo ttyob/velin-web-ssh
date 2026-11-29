@@ -32,29 +32,32 @@ type Options struct {
 	PollInterval time.Duration
 }
 type ConfigInput struct {
-	Enabled     bool    `json:"enabled"`
-	BotToken    string  `json:"botToken"`
-	ProxyURL    *string `json:"proxyURL"`
-	PublicURL   string  `json:"publicURL"`
-	IdleSeconds int     `json:"idleSeconds"`
+	Enabled         bool    `json:"enabled"`
+	BotToken        string  `json:"botToken"`
+	ProxyURL        *string `json:"proxyURL"`
+	PublicURL       string  `json:"publicURL"`
+	IdleSeconds     int     `json:"idleSeconds"`
+	AutoRefreshCard bool    `json:"autoRefreshCard"`
 }
 type config struct {
-	Enabled     bool   `json:"enabled"`
-	Token       string `json:"tokenEncrypted"`
-	Proxy       string `json:"proxyEncrypted"`
-	Bot         Bot    `json:"bot"`
-	PublicURL   string `json:"publicURL"`
-	IdleSeconds int    `json:"idleSeconds"`
+	Enabled         bool   `json:"enabled"`
+	Token           string `json:"tokenEncrypted"`
+	Proxy           string `json:"proxyEncrypted"`
+	Bot             Bot    `json:"bot"`
+	PublicURL       string `json:"publicURL"`
+	IdleSeconds     int    `json:"idleSeconds"`
+	AutoRefreshCard bool   `json:"autoRefreshCard"`
 }
 type Status struct {
-	Enabled     bool   `json:"enabled"`
-	HasToken    bool   `json:"hasToken"`
-	HasProxy    bool   `json:"hasProxy"`
-	Username    string `json:"username"`
-	PublicURL   string `json:"publicURL"`
-	IdleSeconds int    `json:"idleSeconds"`
-	State       string `json:"state"`
-	LastError   string `json:"lastError"`
+	Enabled         bool   `json:"enabled"`
+	HasToken        bool   `json:"hasToken"`
+	HasProxy        bool   `json:"hasProxy"`
+	Username        string `json:"username"`
+	PublicURL       string `json:"publicURL"`
+	IdleSeconds     int    `json:"idleSeconds"`
+	AutoRefreshCard bool   `json:"autoRefreshCard"`
+	State           string `json:"state"`
+	LastError       string `json:"lastError"`
 }
 type Binding struct {
 	UserID         string `json:"-"`
@@ -87,6 +90,7 @@ type Module struct {
 	mu               sync.RWMutex
 	cfg              config
 	state, lastError string
+	busy             sync.Map
 	run              *runtime
 	closed           bool
 }
@@ -142,7 +146,7 @@ func (m *Module) Start() {
 func (m *Module) Status() Status {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return Status{Enabled: m.cfg.Enabled, HasToken: m.cfg.Token != "", HasProxy: m.cfg.Proxy != "", Username: m.cfg.Bot.Username, PublicURL: m.cfg.PublicURL, IdleSeconds: m.cfg.IdleSeconds, State: m.state, LastError: m.lastError}
+	return Status{Enabled: m.cfg.Enabled, HasToken: m.cfg.Token != "", HasProxy: m.cfg.Proxy != "", Username: m.cfg.Bot.Username, PublicURL: m.cfg.PublicURL, IdleSeconds: m.cfg.IdleSeconds, AutoRefreshCard: m.cfg.AutoRefreshCard, State: m.state, LastError: m.lastError}
 }
 func (m *Module) setState(state, message string) {
 	m.mu.Lock()
@@ -186,6 +190,7 @@ func (m *Module) candidate(input ConfigInput) (config, string, string, error) {
 	cfg.Enabled = input.Enabled
 	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(input.PublicURL), "/")
 	cfg.IdleSeconds = input.IdleSeconds
+	cfg.AutoRefreshCard = input.AutoRefreshCard
 	if cfg.IdleSeconds == 0 {
 		cfg.IdleSeconds = 90
 	}

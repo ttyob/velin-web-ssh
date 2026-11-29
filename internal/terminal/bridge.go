@@ -33,8 +33,11 @@ func (s *Session) BridgeDirectory(ctx context.Context) (string, error) {
 	s.mu.RLock()
 	client, meta, closed := s.sshClient, s.meta, s.closed
 	s.mu.RUnlock()
-	if closed || client == nil || meta.SessionMode == "normal" {
-		return "", errors.New("文件传输需要已连接的 tmux 会话")
+	if closed || client == nil {
+		return "", errors.New("terminal connection is not available")
+	}
+	if meta.SessionMode == "normal" {
+		return s.normalShellDirectory(client, meta)
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -82,6 +85,54 @@ func (s *Session) BridgeSnapshot(ctx context.Context, maxLines int) (BridgeSnaps
 	const maxReplayBytes = 2 << 20
 	if s.buffer.End() > maxReplayBytes {
 		start = s.buffer.End() - maxReplayBytes
+	}
+	result.Raw, result.Offset, result.Truncated = s.buffer.BytesFrom(start)
+	result.LastOutputAt = s.lastOutputAt
+	result.Truncated = result.Truncated || start > 0
+	s.mu.RUnlock()
+	return result, nil
+}
+
+// BridgeScreenSnapshot observes the current visible screen. Styled tmux
+// output preserves colors and cursor placement. Older tmux versions fall back
+// to the regular capture, then to the bounded terminal replay buffer.
+func (s *Session) BridgeScreenSnapshot(ctx context.Context) (BridgeSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return BridgeSnapshot{}, err
+	}
+	s.mu.RLock()
+	geometry := s.geometryLocked()
+	result := BridgeSnapshot{StreamID: s.streamID, Offset: s.buffer.End(), Rows: geometry.Rows, Cols: geometry.Cols, LastOutputAt: s.lastOutputAt, Source: "terminal-replay"}
+	client, meta, closed, safe := s.sshClient, s.meta, s.closed, s.tmuxCaptureSafe
+	s.mu.RUnlock()
+	if !closed && client != nil && meta.SessionMode != "normal" && safe {
+		captureCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		command := fmt.Sprintf("tmux -L %s capture-pane -p -e -J -t %s", shellQuote(meta.TmuxSocket), shellQuote(meta.TmuxName))
+		out, truncated, err := bridgeCommand(captureCtx, client, command)
+		if err == nil {
+			text := string(out)
+			result.Capture, result.Source, result.Truncated = &text, "tmux-screen", truncated
+			return result, nil
+		}
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		fallback := fmt.Sprintf("tmux -L %s capture-pane -p -J -t %s", shellQuote(meta.TmuxSocket), shellQuote(meta.TmuxName))
+		out, truncated, err = bridgeCommand(captureCtx, client, fallback)
+		if err == nil {
+			text := string(out)
+			result.Capture, result.Source, result.Truncated = &text, "tmux-capture", truncated
+			return result, nil
+		}
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+	}
+	s.mu.RLock()
+	start := uint64(0)
+	if s.buffer.End() > 2<<20 {
+		start = s.buffer.End() - 2<<20
 	}
 	result.Raw, result.Offset, result.Truncated = s.buffer.BytesFrom(start)
 	result.LastOutputAt = s.lastOutputAt

@@ -146,6 +146,25 @@ type CommandTask struct {
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
+type GitTask struct {
+	ID             string     `json:"id"`
+	UserID         string     `json:"-"`
+	HostID         string     `json:"hostID"`
+	Repository     string     `json:"repository"`
+	Action         string     `json:"action"`
+	Status         string     `json:"status"`
+	Progress       string     `json:"progress,omitempty"`
+	Output         string     `json:"output,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	RemoteState    string     `json:"remoteState,omitempty"`
+	Recommendation string     `json:"recommendation,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	StartedAt      *time.Time `json:"startedAt,omitempty"`
+	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
+	CanceledAt     *time.Time `json:"canceledAt,omitempty"`
+	InputJSON      string     `json:"-"`
+}
+
 type TerminalShare struct {
 	ID               string     `json:"id"`
 	UserID           string     `json:"-"`
@@ -216,6 +235,8 @@ CREATE TABLE IF NOT EXISTS user_preferences (user_id TEXT PRIMARY KEY REFERENCES
 	CREATE INDEX IF NOT EXISTS idx_monitor_policy_user ON host_monitor_policies(user_id,host_id);
 	CREATE TABLE IF NOT EXISTS command_tasks (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, command TEXT NOT NULL, session_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'queued', output TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, started_at DATETIME, finished_at DATETIME);
 	CREATE INDEX IF NOT EXISTS idx_command_tasks_user ON command_tasks(user_id,created_at DESC);
+	CREATE TABLE IF NOT EXISTS git_tasks (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id TEXT NOT NULL, repository TEXT NOT NULL, action TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', progress TEXT NOT NULL DEFAULT '', output TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', remote_state TEXT NOT NULL DEFAULT '', recommendation TEXT NOT NULL DEFAULT '', input_json TEXT NOT NULL DEFAULT '{}', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, started_at DATETIME, finished_at DATETIME, canceled_at DATETIME);
+	CREATE INDEX IF NOT EXISTS idx_git_tasks_user ON git_tasks(user_id,created_at DESC);
 	CREATE TABLE IF NOT EXISTS terminal_shares (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, session_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, token_enc TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT '', permission TEXT NOT NULL DEFAULT 'view', expires_at DATETIME NOT NULL, revoked_at DATETIME, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
 	CREATE INDEX IF NOT EXISTS idx_terminal_shares_owner ON terminal_shares(user_id,session_id,created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_terminal_shares_expiry ON terminal_shares(expires_at,revoked_at);
@@ -278,6 +299,12 @@ CREATE TABLE IF NOT EXISTS user_preferences (user_id TEXT PRIMARY KEY REFERENCES
 		return err
 	}
 	if err = s.ensureColumn("terminal_sessions", "session_mode", "TEXT NOT NULL DEFAULT 'tmux'"); err != nil {
+		return err
+	}
+	if err = s.ensureColumn("git_tasks", "input_json", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
+		return err
+	}
+	if err = s.ensureColumn("git_tasks", "recommendation", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16); PRAGMA user_version=16;`)
@@ -1125,6 +1152,151 @@ func (s *Store) CreateCommandTask(value CommandTask) error {
 func (s *Store) UpdateCommandTask(userID, id, status, output, message string, started, finished *time.Time) error {
 	_, err := s.DB.Exec(`UPDATE command_tasks SET status=?,output=?,error=?,started_at=?,finished_at=? WHERE user_id=? AND id=?`, status, output, message, started, finished, userID, id)
 	return err
+}
+
+func (s *Store) CreateGitTask(value GitTask) error {
+	if value.InputJSON == "" {
+		value.InputJSON = "{}"
+	}
+	_, err := s.DB.Exec(`INSERT INTO git_tasks(id,user_id,host_id,repository,action,status,progress,remote_state,input_json) VALUES(?,?,?,?,?,?,?,?,?)`, value.ID, value.UserID, value.HostID, value.Repository, value.Action, value.Status, value.Progress, value.RemoteState, value.InputJSON)
+	return err
+}
+
+func (s *Store) GitTask(userID, hostID, id string) (GitTask, error) {
+	var value GitTask
+	var started, finished, canceled sql.NullTime
+	err := s.DB.QueryRow(`SELECT id,host_id,repository,action,status,progress,output,error,remote_state,recommendation,input_json,created_at,started_at,finished_at,canceled_at FROM git_tasks WHERE user_id=? AND host_id=? AND id=?`, userID, hostID, id).Scan(
+		&value.ID, &value.HostID, &value.Repository, &value.Action, &value.Status, &value.Progress, &value.Output, &value.Error, &value.RemoteState, &value.Recommendation, &value.InputJSON, &value.CreatedAt, &started, &finished, &canceled,
+	)
+	value.UserID = userID
+	if started.Valid {
+		value.StartedAt = &started.Time
+	}
+	if finished.Valid {
+		value.FinishedAt = &finished.Time
+	}
+	if canceled.Valid {
+		value.CanceledAt = &canceled.Time
+	}
+	return value, err
+}
+
+func (s *Store) QueuedGitTasks() ([]GitTask, error) {
+	rows, err := s.DB.Query(`SELECT id,user_id,host_id,repository,action,status,progress,output,error,remote_state,recommendation,input_json,created_at,started_at,finished_at,canceled_at FROM git_tasks WHERE status='queued' ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]GitTask, 0)
+	for rows.Next() {
+		var value GitTask
+		var started, finished, canceled sql.NullTime
+		if err = rows.Scan(&value.ID, &value.UserID, &value.HostID, &value.Repository, &value.Action, &value.Status, &value.Progress, &value.Output, &value.Error, &value.RemoteState, &value.Recommendation, &value.InputJSON, &value.CreatedAt, &started, &finished, &canceled); err != nil {
+			return nil, err
+		}
+		if started.Valid {
+			value.StartedAt = &started.Time
+		}
+		if finished.Valid {
+			value.FinishedAt = &finished.Time
+		}
+		if canceled.Valid {
+			value.CanceledAt = &canceled.Time
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) GitTasks(userID, hostID, repository string, limit int) ([]GitTask, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := s.DB.Query(`SELECT id,host_id,repository,action,status,progress,output,error,remote_state,recommendation,created_at,started_at,finished_at,canceled_at FROM git_tasks WHERE user_id=? AND host_id=? AND repository=? ORDER BY created_at DESC LIMIT ?`, userID, hostID, repository, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]GitTask, 0, limit)
+	for rows.Next() {
+		var value GitTask
+		var started, finished, canceled sql.NullTime
+		if err = rows.Scan(&value.ID, &value.HostID, &value.Repository, &value.Action, &value.Status, &value.Progress, &value.Output, &value.Error, &value.RemoteState, &value.Recommendation, &value.CreatedAt, &started, &finished, &canceled); err != nil {
+			return nil, err
+		}
+		value.UserID = userID
+		if started.Valid {
+			value.StartedAt = &started.Time
+		}
+		if finished.Valid {
+			value.FinishedAt = &finished.Time
+		}
+		if canceled.Valid {
+			value.CanceledAt = &canceled.Time
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func (s *Store) StartGitTask(userID, hostID, id, progress string, started time.Time) (bool, error) {
+	result, err := s.DB.Exec(`UPDATE git_tasks SET status='running',progress=?,started_at=?,finished_at=NULL WHERE user_id=? AND host_id=? AND id=? AND status='queued'`, progress, started, userID, hostID, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) SetGitTaskProgress(userID, hostID, id, progress string) error {
+	_, err := s.DB.Exec(`UPDATE git_tasks SET progress=? WHERE user_id=? AND host_id=? AND id=? AND status IN ('running','cancel_requested')`, progress, userID, hostID, id)
+	return err
+}
+
+// BeginGitTaskCancellation marks a running task before its context is
+// canceled. The task remains cancel_requested until the worker has recorded
+// the real local or remote outcome.
+func (s *Store) BeginGitTaskCancellation(userID, hostID, id string, now time.Time) (bool, error) {
+	result, err := s.DB.Exec(`UPDATE git_tasks SET status='cancel_requested',progress='正在取消；远端最终状态稍后确认',canceled_at=COALESCE(canceled_at,?) WHERE user_id=? AND host_id=? AND id=? AND status='running'`, now, userID, hostID, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
+}
+
+func (s *Store) MarkRunningGitTasksUnknown(now time.Time) error {
+	_, err := s.DB.Exec(`UPDATE git_tasks SET status='unknown',progress='',error=?,remote_state='unknown',recommendation=?,finished_at=? WHERE status IN ('running','cancel_requested')`,
+		"服务重启或任务执行状态无法确认；远端 Git 进程可能已经完成，请刷新仓库状态后再操作。",
+		"运行 `git status --short --branch`，再刷新远端提交；确认没有进行中的 Git 进程后再重试。", now)
+	return err
+}
+
+func (s *Store) UpdateGitTask(userID, hostID, id, status, progress, output, message, remoteState string, started, finished, canceled *time.Time) error {
+	recommendation := gitTaskRecommendation(status, remoteState)
+	_, err := s.DB.Exec(`UPDATE git_tasks SET status=?,progress=?,output=?,error=?,remote_state=?,recommendation=?,started_at=COALESCE(?,started_at),finished_at=?,canceled_at=COALESCE(?,canceled_at) WHERE user_id=? AND host_id=? AND id=?`,
+		status, progress, output, message, remoteState, recommendation, started, finished, canceled, userID, hostID, id,
+	)
+	return err
+}
+
+func gitTaskRecommendation(status, remoteState string) string {
+	if remoteState == "unknown" || status == "unknown" {
+		return "先运行 `git status --short --branch` 检查工作区，再对比当前分支与远端提交；不要直接重复操作。"
+	}
+	if status == "failed" {
+		return "查看任务输出中的错误；修复后刷新仓库状态，再重试本次操作。"
+	}
+	return ""
+}
+
+func (s *Store) CancelGitTask(userID, hostID, id string, now time.Time) (bool, error) {
+	result, err := s.DB.Exec(`UPDATE git_tasks SET status=CASE WHEN status='queued' THEN 'canceled' ELSE 'cancel_requested' END,progress=CASE WHEN status='queued' THEN '已取消，尚未执行' ELSE progress END,canceled_at=?,finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END,remote_state=CASE WHEN status='queued' THEN 'not_started' ELSE remote_state END WHERE user_id=? AND host_id=? AND id=? AND status IN ('queued','running')`, now, now, userID, hostID, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 const terminalShareColumns = `s.id,s.user_id,s.session_id,t.name,s.token_hash,s.token_enc,s.password_hash,s.permission,s.expires_at,s.revoked_at,s.created_at,t.status,u.disabled`

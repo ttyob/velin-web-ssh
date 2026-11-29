@@ -13,10 +13,15 @@ type Info struct {
 	Exists bool   `json:"exists"`
 	Size   int64  `json:"size"`
 	Kind   string `json:"kind"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 func Inspect(name string, size int64, header []byte) Info {
 	info := Info{Exists: true, Size: size, Kind: "text"}
+	if bytes.HasPrefix(header, []byte("version https://git-lfs.github.com/spec/v1\n")) {
+		info.Kind = "lfs"
+		return info
+	}
 	if ImageType(name, header) != "" {
 		info.Kind = "image"
 		return info

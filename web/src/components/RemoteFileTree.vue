@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox, type TreeInstance } from "element-plus";
-import { ClipboardPaste, Copy, Download, File as FileIcon, FilePlus, Folder, FolderInput, FolderOpen, FolderPlus, Pencil, RefreshCw, Scissors, Trash2, Upload, ListChecks } from "@lucide/vue";
+import { ClipboardPaste, Copy, Download, FilePlus, Folder, FolderInput, FolderOpen, FolderPlus, Pencil, RefreshCw, Scissors, Trash2, Upload, ListChecks } from "@lucide/vue";
 import { createRemoteFiles, fileName, joinRemotePath, parentRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
 import { availableFileName } from "../fileOperations";
-import { contextMenuPosition, contextMenuKey } from "../contextMenu";
+import { bindLongPress, contextMenuPosition, contextMenuKey } from "../contextMenu";
 import InlineFileRename from "./InlineFileRename.vue";
 import OperationFeedback from "./OperationFeedback.vue";
 import RemoteDirectoryPicker from "./RemoteDirectoryPicker.vue";
+import FileTypeIcon from "./FileTypeIcon.vue";
 import { downloadToolFile } from "../utils/toolDownloads";
 
 export type FileMutation = { kind: "create" | "rename" | "move" | "delete" | "copy" | "upload"; source: string; destination?: string };
@@ -40,6 +41,7 @@ const pickerInitial = ref(props.rootPath);
 const uploadInput = ref<HTMLInputElement>(), uploadFolderInput = ref<HTMLInputElement>();
 const uploadDirectory = ref(props.rootPath), uploadProgress = ref("");
 let uploadAbort: AbortController | undefined;
+let unbindTouchLongPress: (() => void) | undefined;
 const menuEntries = computed(() => {
   const entry = menu.value?.entry;
   if (!entry) return [];
@@ -102,7 +104,25 @@ function collapseBranch(entry: RemoteFileEntry) {
   collapsePaths(expanded.value.filter(path => withinRemotePath(entry.path, path)));
 }
 function collapseAll() { collapsePaths([...expanded.value]); }
-defineExpose({ refresh, collapseAll });
+async function reveal(path: string) {
+  selectedPath.value = path;
+  const root = props.rootPath.replace(/\/$/, '');
+  const parts = path.slice(root.length + 1).split('/').slice(0, -1);
+  let directory = root;
+  const next: string[] = [];
+  for (const part of parts) {
+    directory += `/${part}`;
+    next.push(directory);
+  }
+  expanded.value = [...new Set([...expanded.value, ...next])];
+  await nextTick();
+  for (const item of next) tree.value?.getNode(item)?.expand();
+  tree.value?.setCurrentKey(path);
+  await nextTick();
+  const node = tree.value?.getNode(path) as unknown as { $el?: HTMLElement } | undefined;
+  node?.$el?.scrollIntoView({ block: 'nearest' });
+}
+defineExpose({ refresh, collapseAll, reveal });
 watch(loading, value => emit("loading", value));
 watch(busy, value => emit("busy", value));
 async function load(node: { level: number; data: RemoteFileEntry }, resolve: (entries: RemoteFileEntry[]) => void, reject: () => void) {
@@ -130,6 +150,7 @@ async function showMenu(event: MouseEvent, entry = rootEntry.value) {
   Object.assign(menu.value, contextMenuPosition(menu.value, menuElement.value));
   menuElement.value.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
 }
+function showTouchMenu(x: number, y: number, entry = rootEntry.value) { return showMenu(new MouseEvent('contextmenu', { clientX: x, clientY: y }), entry); }
 function menuKey(event: KeyboardEvent) { contextMenuKey(event, menuElement.value, () => { closeMenu(); tree.value?.$el.querySelector('.el-tree-node.is-current')?.focus({ preventScroll: true }); }); }
 function validName(name: string) { return Boolean(name.trim()) && name !== "." && name !== ".." && !/[\/\x00-\x1f]/.test(name) || "名称不能为空，不能为 .、.. 或包含 / 和控制字符"; }
 async function mutate(entry: RemoteFileEntry, operation: () => Promise<unknown>, change: FileMutation, success: string) {
@@ -315,8 +336,19 @@ function treeKey(event: KeyboardEvent) {
 }
 watch(() => props.activePath, path => { if (path) selectedPath.value = path; });
 watch(() => props.visible && !props.locked, visible => { if (!visible) { closeMenu(); dragEnd(); } });
-onMounted(() => { document.addEventListener("pointerdown", outside, true); window.addEventListener("resize", closeMenu); window.addEventListener("wheel", onWheel, { capture: true, passive: true }); });
-onBeforeUnmount(() => { disposed = true; refreshRequest++; uploadAbort?.abort(); document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", closeMenu); window.removeEventListener("wheel", onWheel, true); });
+onMounted(() => {
+  document.addEventListener("pointerdown", outside, true); window.addEventListener("resize", closeMenu); window.addEventListener("wheel", onWheel, { capture: true, passive: true });
+  nextTick(() => {
+    const element = tree.value?.$el as HTMLElement | undefined;
+    if (element) unbindTouchLongPress = bindLongPress(element, (x, y) => {
+      const node = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('.el-tree-node');
+      const path = node?.getAttribute('data-key');
+      const entry = path ? tree.value?.getNode(path)?.data as RemoteFileEntry | undefined : rootEntry.value;
+      void showTouchMenu(x, y, entry || rootEntry.value);
+    });
+  });
+});
+onBeforeUnmount(() => { disposed = true; refreshRequest++; uploadAbort?.abort(); unbindTouchLongPress?.(); document.removeEventListener("pointerdown", outside, true); window.removeEventListener("resize", closeMenu); window.removeEventListener("wheel", onWheel, true); });
 </script>
 
 <template>
@@ -324,15 +356,15 @@ onBeforeUnmount(() => { disposed = true; refreshRequest++; uploadAbort?.abort();
     <input ref="uploadInput" class="code-upload-input" type="file" multiple aria-label="选择上传文件" @change="inputUpload" /><input ref="uploadFolderInput" class="code-upload-input" type="file" multiple webkitdirectory aria-label="选择上传文件夹" @change="inputUpload" />
     <OperationFeedback :pending="transferProgress" :error="renaming?.error || operationError" retry-label="刷新目录" @retry="refresh" @dismiss="operationError = ''; if (renaming) renaming.error = ''" />
     <div v-if="uploadProgress" class="code-upload-progress"><span>{{ uploadProgress }}</span><button @click="uploadAbort?.abort()">停止</button></div>
-    <div class="code-root-label" :class="{ 'is-drop-target': dropTarget === rootPath }" :title="rootPath" @contextmenu.stop="showMenu($event)" @dragover.stop="dragOver($event)" @drop.stop="drop($event)"><FolderOpen :size="14" />{{ fileName(rootPath) || '/' }}</div>
+    <div class="code-root-label" :class="{ 'is-drop-target': dropTarget === rootPath }" :title="rootPath" @contextmenu.stop="showMenu($event)" @dragover.stop="dragOver($event)" @drop.stop="drop($event)"><span class="code-folder-icon is-root"><FolderOpen :size="15" /></span>{{ fileName(rootPath) || '/' }}</div>
     <div v-if="error" class="code-inline-error">{{ error }}<button @click="refresh">重试</button></div>
     <el-tree :key="version" ref="tree" v-loading="loading" class="code-file-tree" node-key="path" lazy :load="load" :show-checkbox="multiSelect" check-strictly @check="updateChecked" :props="{ label: 'name', isLeaf: (entry: RemoteFileEntry) => !entry.directory || entry.symlink }" :default-expanded-keys="expanded" :expand-on-click-node="true" highlight-current :current-node-key="selectedPath" @node-click="select" @node-contextmenu="(event: MouseEvent, entry: RemoteFileEntry) => showMenu(event, entry)" @node-expand="(entry: RemoteFileEntry) => { if (!expanded.includes(entry.path)) expanded.push(entry.path); }" @node-collapse="collapseBranch">
-      <template #default="{ node, data }"><span class="code-tree-entry" :class="{ 'is-directory': data.directory, 'is-file': !data.directory, 'is-symlink': data.symlink, 'is-cut': cutEntry?.path === data.path, 'is-drop-target': dropTarget === data.path }" :title="data.path" :draggable="!data.symlink && !busy && !locked && !renaming" @dragstart.stop="dragStart($event, data)" @dragend="dragEnd" @dragover="dragOver($event, data)" @dragleave="dropTarget = ''" @drop="drop($event, data)"><component :is="data.directory ? node.expanded ? FolderOpen : Folder : FileIcon" :size="14" /><InlineFileRename v-if="renaming?.path === data.path" :name="data.name" :directory="data.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(data, $event)" @cancel="renaming = undefined" /><span v-else>{{ data.name }}</span><b v-if="badge(data.path)" class="code-git-badge" :data-status="badge(data.path)">{{ badge(data.path) }}</b></span></template>
+      <template #default="{ node, data }"><span class="code-tree-entry" :class="{ 'is-directory': data.directory, 'is-file': !data.directory, 'is-symlink': data.symlink, 'is-cut': cutEntry?.path === data.path, 'is-drop-target': dropTarget === data.path }" :title="data.path" :draggable="!data.symlink && !busy && !locked && !renaming" @dragstart.stop="dragStart($event, data)" @dragend="dragEnd" @dragover="dragOver($event, data)" @dragleave="dropTarget = ''" @drop="drop($event, data)"><span v-if="data.directory" class="code-folder-icon" :class="{ expanded: node.expanded }"><component :is="node.expanded ? FolderOpen : Folder" :size="15" /></span><FileTypeIcon v-else :path="data.path" :size="15" tree /><InlineFileRename v-if="renaming?.path === data.path" :name="data.name" :directory="data.directory" :busy="busy" :error="renaming?.error" @confirm="finishRename(data, $event)" @cancel="renaming = undefined" /><span v-else>{{ data.name }}</span><b v-if="badge(data.path)" class="code-git-badge" :data-status="badge(data.path)">{{ badge(data.path) }}</b></span></template>
     </el-tree>
   </div>
   <Teleport to="body"><nav v-if="menu && visible && !locked" ref="menuElement" class="code-file-context-menu" role="menu" aria-label="文件操作" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @keydown="menuKey" @contextmenu.prevent>
     <small>{{ menuEntries.length > 1 ? `已选择 ${menuEntries.length} 个项目` : menu.entry.name || '/' }}</small>
-    <button v-if="!menu.entry.directory" role="menuitem" :disabled="menu.entry.symlink" @click="emit('open', menu.entry); closeMenu()"><FileIcon :size="14" />打开文件</button>
+    <button v-if="!menu.entry.directory" role="menuitem" :disabled="menu.entry.symlink" @click="emit('open', menu.entry); closeMenu()"><FileTypeIcon :path="menu.entry.path" :size="14" />打开文件</button>
     <button role="menuitem" @click="create(menuDirectory, false)"><FilePlus :size="14" />新建文件</button>
     <button role="menuitem" @click="create(menuDirectory, true)"><FolderPlus :size="14" />新建文件夹</button>
     <hr />
@@ -359,11 +391,12 @@ onBeforeUnmount(() => { disposed = true; refreshRequest++; uploadAbort?.abort();
 .code-file-panel .code-upload-input { display: none; }
 .code-upload-progress { display: flex; align-items: center; gap: 5px; padding: 6px 10px; font-size: 11px; }
 .code-upload-progress span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; }
-.code-tree-entry { min-height: 28px; }
-.code-tree-entry.is-directory { color: var(--text); font-weight: 550; }
-.code-tree-entry.is-directory > svg { --icon-color: var(--icon-warm); fill: color-mix(in srgb, var(--icon-warm) 15%, transparent); }
-.code-tree-entry.is-file { color: var(--text-soft, var(--text)); font-weight: 400; }
-.code-tree-entry.is-file > svg { --icon-color: var(--icon-cool); opacity: .85; }
+.code-tree-entry { min-height: 27px; gap: 5px; }
+.code-tree-entry.is-directory { color: var(--code-tree-text, var(--text)); font-weight: 450; }
+.code-folder-icon { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; color: var(--code-folder-color, #b8bdc3); }
+.code-folder-icon svg { fill: color-mix(in srgb, currentColor 12%, transparent); stroke-width: 1.6; }
+.code-folder-icon.expanded { color: var(--code-folder-open-color, #d2a35e); }
+.code-tree-entry.is-file { color: var(--code-tree-text, var(--text-soft, var(--text))); font-weight: 400; }
 .code-tree-entry.is-symlink { font-style: italic; opacity: .78; }
 .code-tree-entry.is-cut { opacity: .45; }
 .code-tree-entry.is-drop-target, .code-root-label.is-drop-target { background: var(--surface-2); outline: 1px solid var(--accent); outline-offset: -1px; }

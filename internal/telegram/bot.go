@@ -46,6 +46,37 @@ func text(value string, limit int) string {
 	}
 	return out.String()
 }
+
+// telegramOutputSummary reduces terminal screens to a short, readable card.
+// Terminal UIs often redraw the same line many times, so blank and adjacent
+// duplicate lines are removed before keeping the most recent useful lines.
+func telegramOutputSummary(value string, maxLines int) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	value = strings.ReplaceAll(value, "\r", "\n")
+	lines := strings.Split(value, "\n")
+	clean := make([]string, 0, len(lines))
+	previous := ""
+	for _, line := range lines {
+		line = strings.Map(func(r rune) rune {
+			if r == '\t' || !unicode.IsControl(r) {
+				return r
+			}
+			return -1
+		}, line)
+		line = strings.TrimRight(line, " \t")
+		line = text(line, 240)
+		if strings.TrimSpace(line) == "" || line == previous {
+			continue
+		}
+		clean = append(clean, line)
+		previous = line
+	}
+	if maxLines > 0 && len(clean) > maxLines {
+		clean = clean[len(clean)-maxLines:]
+	}
+	return strings.Join(clean, "\n")
+}
+
 func esc(value string) string { return html.EscapeString(value) }
 func requestID(bot, update int64, kind string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(fmt.Sprintf("telegram:%d:%d:%s", bot, update, kind))).String()
@@ -157,9 +188,11 @@ func (m *Module) handle(ctx context.Context, c *Client, cfg config, update Updat
 			c.answer(ctx, cb.ID, "绑定或授权已失效，请在工作台重新设置")
 			return
 		}
-		c.answer(ctx, cb.ID, "")
 		if err = m.callback(ctx, c, cfg, b, token, *cb, update.ID); err != nil {
+			c.answerAlert(ctx, cb.ID, text(err.Error(), 180))
 			m.report(ctx, c, b.ChatID, err)
+		} else {
+			c.answer(ctx, cb.ID, "")
 		}
 		return
 	}
@@ -225,7 +258,7 @@ func (m *Module) report(ctx context.Context, c *Client, chat int64, err error) {
 	// separate short request to report this without replaying its side effects.
 	message := err.Error()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		message = "操作响应超时，请先查看会话和文件状态，再决定是否重试。远端任务不会因此被终止。"
+		message = "操作响应超时。界面已停止等待，但远端任务可能仍在执行。请先打开会话卡片刷新状态，再决定是否重试；不要连续重复发送。"
 	}
 	reportCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -265,44 +298,127 @@ func (m *Module) getAction(b Binding, id string, consume bool) (action, error) {
 	err = json.Unmarshal([]byte(raw), &value)
 	return value, err
 }
+func sessionListAction(s sessionbridge.Session) string {
+	if s.Attached {
+		return "正常"
+	}
+	switch strings.ToLower(s.Status) {
+	case "connecting", "pending", "restoring", "creating", "reconnecting":
+		return "连接中"
+	case "error", "failed", "unreachable":
+		return "异常"
+	case "closed", "terminated", "ended":
+		return "已结束"
+	case "auth_required":
+		return "需鉴权"
+	case "host_key_required":
+		return "需指纹"
+	case "ownership_error":
+		return "归属异常"
+	case "background":
+		return "后台"
+	default:
+		return "未连接"
+	}
+}
+func sessionNeedsAttention(s sessionbridge.Session) bool {
+	if s.Attached {
+		return false
+	}
+	switch strings.ToLower(s.Status) {
+	case "error", "failed", "unreachable", "auth_required", "host_key_required", "ownership_error":
+		return true
+	default:
+		return false
+	}
+}
+func sessionListFilter(s sessionbridge.Session, filter string) bool {
+	switch filter {
+	case "run":
+		return s.Attached
+	case "attention":
+		return sessionNeedsAttention(s)
+	default:
+		return true
+	}
+}
 func (m *Module) list(ctx context.Context, c *Client, b Binding, token sessionbridge.Token, page int, pending, title string) error {
+	return m.listFiltered(ctx, c, b, token, page, "", pending, title)
+}
+func (m *Module) listFiltered(ctx context.Context, c *Client, b Binding, token sessionbridge.Token, page int, filter, pending, title string) error {
 	sessions, err := m.bridge.ListSessions(ctx, token)
 	if err != nil {
 		return err
 	}
-	if page < 0 || page > max(0, len(sessions)-1)/8 {
+	visible := make([]sessionbridge.Session, 0, len(sessions))
+	for _, s := range sessions {
+		if sessionListFilter(s, filter) {
+			visible = append(visible, s)
+		}
+	}
+	if page < 0 || page > max(0, len(visible)-1)/6 {
 		page = 0
 	}
 	if title == "" {
-		title = "选择会话"
+		switch filter {
+		case "run":
+			title = "运行中的会话"
+		case "attention":
+			title = "需要处理的会话"
+		default:
+			title = "选择会话"
+		}
 	}
 	rows := [][]Button{}
-	for _, s := range sessions[page*8 : min(len(sessions), page*8+8)] {
+	for _, s := range visible[page*6 : min(len(visible), page*6+6)] {
 		callback := "v:" + s.ID
 		if pending != "" {
 			callback = "a:" + pending + ":" + s.ID
 		}
-		rows = append(rows, []Button{{Text: text(s.Name+" · "+s.HostName, 60), Data: callback}})
+		rows = append(rows, []Button{{Text: text(s.Name+" · "+s.HostName+" · "+sessionListAction(s), 60), Data: callback}})
 	}
 	nav := []Button{}
-	prefix := "p:"
-	if pending != "" {
-		prefix = "z:" + pending + ":"
-	}
 	if page > 0 {
-		nav = append(nav, Button{Text: "上一页", Data: prefix + strconv.Itoa(page-1)})
+		if pending == "" {
+			data := "p:" + strconv.Itoa(page-1)
+			if filter != "" {
+				data += ":" + filter
+			}
+			nav = append(nav, Button{Text: "上一页", Data: data})
+		} else {
+			nav = append(nav, Button{Text: "上一页", Data: "z:" + pending + ":" + filter + ":" + strconv.Itoa(page-1)})
+		}
 	}
-	if (page+1)*8 < len(sessions) {
-		nav = append(nav, Button{Text: "下一页", Data: prefix + strconv.Itoa(page+1)})
+	if (page+1)*6 < len(visible) {
+		if pending == "" {
+			data := "p:" + strconv.Itoa(page+1)
+			if filter != "" {
+				data += ":" + filter
+			}
+			nav = append(nav, Button{Text: "下一页", Data: data})
+		} else {
+			nav = append(nav, Button{Text: "下一页", Data: "z:" + pending + ":" + filter + ":" + strconv.Itoa(page+1)})
+		}
 	}
 	if len(nav) > 0 {
 		rows = append(rows, nav)
 	}
+	if pending == "" {
+		filterPrefix := "p:"
+		rows = append(rows, []Button{{Text: "全部会话", Data: filterPrefix + "0"}, {Text: "运行中", Data: filterPrefix + "0:run"}, {Text: "需要处理", Data: filterPrefix + "0:attention"}})
+	}
+	if pending != "" {
+		rows = append(rows, []Button{{Text: "取消发送", Data: "z:" + pending + ":cancel"}})
+	}
 	if pending == "" && token.Allows(sessionbridge.Create) {
 		rows = append(rows, []Button{{Text: "新建 tmux 会话", Data: "h:0"}})
 	}
-	if len(sessions) == 0 {
-		title = "当前没有可访问的会话，请检查授权范围或先创建会话。"
+	if len(visible) == 0 {
+		if len(sessions) == 0 {
+			title = "当前没有可访问的会话，请检查授权范围或先创建会话。"
+		} else {
+			title = "当前没有符合筛选条件的会话。"
+		}
 	}
 	_, err = c.send(ctx, b.ChatID, "<b>"+esc(title)+"</b>", Keyboard{Rows: rows})
 	return err
@@ -346,6 +462,64 @@ func stateLabel(s sessionbridge.Session) string {
 		return "未连接"
 	}
 }
+func sessionNeedsWorkspace(s sessionbridge.Session) bool {
+	switch strings.ToLower(s.Status) {
+	case "auth_required", "host_key_required", "ownership_error":
+		return true
+	default:
+		return false
+	}
+}
+func sessionCanRestore(token sessionbridge.Token, s sessionbridge.Session) bool {
+	if s.Attached || s.Mode == "normal" || !token.Allows(sessionbridge.Create) || sessionNeedsWorkspace(s) {
+		return false
+	}
+	switch strings.ToLower(s.Status) {
+	case "connecting", "pending", "restoring", "creating", "reconnecting", "closed", "terminated", "ended":
+		return false
+	default:
+		return true
+	}
+}
+func defaultCardRows(cfg config, token sessionbridge.Token, s sessionbridge.Session, id string) [][]Button {
+	link := workspaceURL(cfg, id)
+	terminal := Button{Text: "终端画面", Data: "s:" + id}
+	recent := Button{Text: "最近输出", Data: "o:" + id}
+	more := Button{Text: "更多操作", Data: "m:" + id}
+	all := Button{Text: "所有会话", Data: "p:0"}
+	if sessionNeedsWorkspace(s) {
+		if link != "" {
+			return [][]Button{
+				{{Text: "去工作台处理", URL: link}, recent},
+				{more, all},
+			}
+		}
+		return [][]Button{{recent, more}, {all}}
+	}
+	if sessionCanRestore(token, s) {
+		rows := [][]Button{{{Text: "恢复连接", Data: "u:" + id}, recent}}
+		if link != "" {
+			return append(rows, []Button{{Text: "打开工作台", URL: link}, more}, []Button{all})
+		}
+		return append(rows, []Button{more, all})
+	}
+	if link != "" {
+		label := "打开工作台"
+		if s.Attached {
+			label = "打开终端"
+		}
+		rows := [][]Button{{{Text: label, URL: link}, recent}}
+		if s.Attached && token.Allows(sessionbridge.Input) {
+			return append(rows, []Button{{Text: "发送需求", Data: "i:" + id}, terminal}, []Button{more, all})
+		}
+		return append(rows, []Button{more, all})
+	}
+	rows := [][]Button{{recent, more}}
+	if s.Attached && token.Allows(sessionbridge.Input) {
+		return append(rows, []Button{{Text: "发送需求", Data: "i:" + id}, terminal}, []Button{all})
+	}
+	return append(rows, []Button{all})
+}
 func (m *Module) subscribed(b Binding, id string) bool {
 	var count int
 	_ = m.store.DB.QueryRow("SELECT COUNT(*) FROM telegram_subscriptions WHERE user_id=? AND session_id=?", b.UserID, id).Scan(&count)
@@ -356,52 +530,50 @@ func (m *Module) card(ctx context.Context, c *Client, cfg config, b Binding, tok
 	if err != nil {
 		return err
 	}
-	output := ""
-	recent := ""
-	if s.Attached {
-		result, readErr := m.bridge.ReadSession(ctx, token, id, 35)
-		if readErr != nil {
-			output = readErr.Error()
-		} else {
-			output = result.Text
-			if result.LastOutputAt != nil {
-				recent = " · 最近输出：" + result.LastOutputAt.Local().Format("15:04:05")
-			}
-		}
-	} else {
-		output = s.LastError
-	}
-	if output == "" {
-		output = "暂无可读取的输出"
-	}
-	content := "<b>" + sessionLabel(s) + "</b>\n" + stateLabel(s) + recent + "\n\n<pre>" + esc(text(output, 2300)) + "</pre>\n回复此卡片可发送需求。"
-	rows := [][]Button{{{Text: "刷新进度", Data: "r:" + id}, {Text: "更多输出", Data: "o:" + id}}}
-	watchLabel := "开启通知"
-	if m.subscribed(b, id) {
-		watchLabel = "关闭通知"
-	}
-	rows = append(rows, []Button{{Text: watchLabel, Data: "w:" + id}, {Text: "所有会话", Data: "p:0"}})
-	if token.Allows(sessionbridge.Input) {
-		rows = append(rows, []Button{{Text: "发送需求", Data: "i:" + id}, {Text: "中断", Data: "c:" + id}, {Text: "更多操作", Data: "m:" + id}})
-	} else {
-		rows = append(rows, []Button{{Text: "更多操作", Data: "m:" + id}})
-	}
-	if link := workspaceURL(cfg, id); link != "" {
-		rows = append(rows, []Button{{Text: "打开终端", URL: link}})
-	}
+	content := ""
+	rows := [][]Button{}
 	if more {
-		if token.Allows(sessionbridge.Input) {
-			rows = append(rows, []Button{{Text: "回车", Data: "k:Enter:" + id}, {Text: "取消 Esc", Data: "k:Escape:" + id}, {Text: "Tab", Data: "k:Tab:" + id}}, []Button{{Text: "↑", Data: "k:Up:" + id}, {Text: "↓", Data: "k:Down:" + id}, {Text: "←", Data: "k:Left:" + id}, {Text: "→", Data: "k:Right:" + id}})
+		content = "<b>" + sessionLabel(s) + "</b>\n" + stateLabel(s) + "\n\n<b>更多操作</b>\n选择通知、终端按键、文件或会话管理。"
+		watchLabel := "开启通知"
+		if m.subscribed(b, id) {
+			watchLabel = "关闭通知"
 		}
-		if token.Allows(sessionbridge.Create) && s.Mode != "normal" && !s.Attached {
-			rows = append(rows, []Button{{Text: "恢复 tmux 连接", Data: "u:" + id}})
+		rows = append(rows, []Button{{Text: "刷新卡片", Data: "r:" + id}, {Text: "回卡片", Data: "v:" + id}}, []Button{{Text: watchLabel, Data: "w:" + id}})
+		if s.Attached && token.Allows(sessionbridge.Input) {
+			rows = append(rows, []Button{{Text: "终端按键", Data: "y:" + id}})
 		}
-		if b.AllowFiles {
-			rows = append(rows, []Button{{Text: "下载项目文件", Data: "g:" + id}})
+		if b.AllowFiles && s.Attached {
+			rows = append(rows, []Button{{Text: "文件操作", Data: "f:" + id}})
 		}
 		if token.Allows(sessionbridge.Manage) {
-			rows = append(rows, []Button{{Text: "重命名", Data: "j:" + id}, {Text: "终止会话", Data: "t:" + id}})
+			rows = append(rows, []Button{{Text: "会话管理", Data: "e:" + id}})
 		}
+	} else {
+		output := ""
+		recent := ""
+		if s.Attached {
+			result, readErr := m.bridge.ReadSession(ctx, token, id, 12)
+			if readErr != nil {
+				output = readErr.Error()
+			} else {
+				output = telegramOutputSummary(result.Text, 10)
+				if result.LastOutputAt != nil {
+					recent = " · 最近输出：" + result.LastOutputAt.Local().Format("15:04:05")
+				}
+			}
+		} else {
+			output = s.LastError
+		}
+		if output == "" {
+			output = "暂无可读取的输出"
+		}
+		content = "<b>" + sessionLabel(s) + "</b>\n" + stateLabel(s) + recent + "\n\n<b>最近输出</b>\n<blockquote expandable>" + esc(text(output, 1400)) + "</blockquote>"
+		if s.Attached && token.Allows(sessionbridge.Input) {
+			content += "\n回复此卡片可发送需求。"
+		} else if sessionNeedsWorkspace(s) {
+			content += "\n请在网页工作台完成处理后刷新卡片。"
+		}
+		rows = defaultCardRows(cfg, token, s, id)
 	}
 	if _, err = m.authorized(b); err != nil {
 		return err
@@ -417,6 +589,139 @@ func (m *Module) card(ctx context.Context, c *Client, cfg config, b Binding, tok
 		return err
 	}
 	return m.route(b, message.ID, id, "input")
+}
+func (m *Module) outputPreview(ctx context.Context, c *Client, cfg config, b Binding, token sessionbridge.Token, s sessionbridge.Session, edit int64) error {
+	output := ""
+	recent := ""
+	truncated := false
+	if s.Attached {
+		result, err := m.bridge.ReadSession(ctx, token, s.ID, 12)
+		if err != nil {
+			return err
+		}
+		output = telegramOutputSummary(result.Text, 8)
+		truncated = result.Truncated
+		if result.LastOutputAt != nil {
+			recent = " · 最近输出：" + result.LastOutputAt.Local().Format("15:04:05")
+		}
+	} else {
+		output = s.LastError
+	}
+	if output == "" {
+		if s.Attached {
+			output = "暂无可读取的输出"
+		} else {
+			output = "会话当前未连接，暂无可读取的输出"
+		}
+	}
+	content := "<b>" + sessionLabel(s) + "</b>\n" + stateLabel(s) + recent + "\n\n<b>最近输出</b>\n<blockquote expandable><pre>" + esc(text(output, 1800)) + "</pre></blockquote>"
+	if truncated {
+		content += "\n\n<i>这里只显示最近内容。完整日志以 .txt 文件发送，避免长段文字占满聊天。</i>"
+	}
+	buttons := [][]Button{}
+	if s.Attached {
+		buttons = append(buttons, []Button{{Text: "刷新输出", Data: "q:" + s.ID}, {Text: "下载完整日志", Data: "d:" + s.ID}})
+	} else {
+		buttons = append(buttons, []Button{{Text: "刷新输出", Data: "q:" + s.ID}})
+	}
+	buttons = append(buttons, []Button{{Text: "回卡片", Data: "v:" + s.ID}, {Text: "更多操作", Data: "m:" + s.ID}})
+	if link := workspaceURL(cfg, s.ID); link != "" {
+		label := "打开终端"
+		if !s.Attached {
+			label = "打开工作台"
+		}
+		buttons = append(buttons, []Button{{Text: label, URL: link}})
+	}
+	if _, err := m.authorized(b); err != nil {
+		return err
+	}
+	if edit != 0 {
+		if err := c.edit(ctx, b.ChatID, edit, content, Keyboard{Rows: buttons}); err != nil {
+			return err
+		}
+		return m.route(b, edit, s.ID, "input")
+	}
+	message, err := c.send(ctx, b.ChatID, content, Keyboard{Rows: buttons})
+	if err != nil {
+		return err
+	}
+	return m.route(b, message.ID, s.ID, "input")
+}
+func busyKey(b Binding, id, operation string) string {
+	return strconv.FormatInt(b.ChatID, 10) + ":" + id + ":" + operation
+}
+func (m *Module) beginBusy(b Binding, id, operation string) bool {
+	_, loaded := m.busy.LoadOrStore(busyKey(b, id, operation), time.Now())
+	return !loaded
+}
+func (m *Module) endBusy(b Binding, id, operation string) {
+	m.busy.Delete(busyKey(b, id, operation))
+}
+func (m *Module) terminalImage(ctx context.Context, c *Client, cfg config, b Binding, token sessionbridge.Token, s sessionbridge.Session, edit int64) error {
+	if !s.Attached {
+		return errors.New("会话尚未连接，暂无可截取的终端画面")
+	}
+	if !m.beginBusy(b, s.ID, "screen") {
+		return errors.New("正在生成终端画面，请稍候")
+	}
+	defer m.endBusy(b, s.ID, "screen")
+	snapshot, err := m.bridge.ScreenSnapshot(ctx, token, s.ID)
+	if err != nil {
+		return err
+	}
+	data, err := terminalImagePNG(snapshot)
+	if err != nil {
+		return err
+	}
+	caption := "<b>" + sessionLabel(s) + "</b>\n终端画面 · 当前屏幕"
+	buttons := [][]Button{{{Text: "刷新画面", Data: "s:" + s.ID}, {Text: "最近输出", Data: "o:" + s.ID}}, {{Text: "回卡片", Data: "v:" + s.ID}}}
+	if link := workspaceURL(cfg, s.ID); link != "" {
+		buttons[len(buttons)-1] = append(buttons[len(buttons)-1], Button{Text: "打开终端", URL: link})
+	}
+	if edit != 0 {
+		if err := c.editPhoto(ctx, b.ChatID, edit, "terminal-screen.png", data, caption, Keyboard{Rows: buttons}); err == nil {
+			return m.route(b, edit, s.ID, "input")
+		}
+	}
+	message, err := c.photo(ctx, b.ChatID, "terminal-screen.png", data, caption, Keyboard{Rows: buttons})
+	if err != nil {
+		return err
+	}
+	return m.route(b, message.ID, s.ID, "input")
+}
+func (m *Module) morePanel(ctx context.Context, c *Client, cfg config, b Binding, token sessionbridge.Token, s sessionbridge.Session, edit int64, panel string) error {
+	content := ""
+	rows := [][]Button{}
+	switch panel {
+	case "y":
+		if !s.Attached || !token.Allows(sessionbridge.Input) {
+			return errors.New("会话尚未连接或未授权发送输入")
+		}
+		content = "<b>" + sessionLabel(s) + "</b>\n<b>终端按键</b>\n按键只发送到当前 tmux 会话。"
+		rows = [][]Button{{{Text: "中断", Data: "c:" + s.ID}, {Text: "回车", Data: "k:Enter:" + s.ID}, {Text: "取消 Esc", Data: "k:Escape:" + s.ID}}, {{Text: "Tab", Data: "k:Tab:" + s.ID}, {Text: "↑", Data: "k:Up:" + s.ID}, {Text: "↓", Data: "k:Down:" + s.ID}, {Text: "←", Data: "k:Left:" + s.ID}, {Text: "→", Data: "k:Right:" + s.ID}}, {{Text: "更多操作", Data: "m:" + s.ID}, {Text: "回卡片", Data: "v:" + s.ID}}}
+	case "f":
+		if !b.AllowFiles || !s.Attached {
+			return errors.New("文件传输尚未授权或会话未连接")
+		}
+		content = "<b>" + sessionLabel(s) + "</b>\n<b>文件操作</b>\n项目内文件最多 20 MiB；上传会保存到 clipboard 目录。"
+		rows = [][]Button{{{Text: "下载项目文件", Data: "g:" + s.ID}}, {{Text: "更多操作", Data: "m:" + s.ID}, {Text: "回卡片", Data: "v:" + s.ID}}}
+	case "e":
+		if !token.Allows(sessionbridge.Manage) {
+			return errors.New("未授权管理会话")
+		}
+		content = "<b>" + sessionLabel(s) + "</b>\n<b>会话管理</b>\n重命名不会结束任务；终止会关闭 tmux 会话。"
+		rows = [][]Button{{{Text: "重命名", Data: "j:" + s.ID}, {Text: "终止会话", Data: "t:" + s.ID}}, {{Text: "更多操作", Data: "m:" + s.ID}, {Text: "回卡片", Data: "v:" + s.ID}}}
+	default:
+		return errors.New("操作面板无效")
+	}
+	if edit != 0 {
+		return c.edit(ctx, b.ChatID, edit, content, Keyboard{Rows: rows})
+	}
+	message, err := c.send(ctx, b.ChatID, content, Keyboard{Rows: rows})
+	if err != nil {
+		return err
+	}
+	return m.route(b, message.ID, s.ID, "input")
 }
 func (m *Module) prompt(ctx context.Context, c *Client, b Binding, id, kind, prompt string) error {
 	message, err := c.send(ctx, b.ChatID, esc(prompt), map[string]any{"force_reply": true, "selective": true, "input_field_placeholder": text(prompt, 60)})
@@ -480,17 +785,41 @@ func (m *Module) callback(ctx context.Context, c *Client, cfg config, b Binding,
 	op, id := parts[0], parts[1]
 	if op == "p" {
 		page, _ := strconv.Atoi(id)
-		return m.list(ctx, c, b, token, page, "", "")
+		filter := ""
+		if len(parts) > 2 {
+			filter = parts[2]
+		}
+		return m.listFiltered(ctx, c, b, token, page, filter, "", "")
 	}
 	if op == "z" {
 		if _, err := m.getAction(b, id, false); err != nil {
 			return err
 		}
-		page := 0
-		if len(parts) > 2 {
-			page, _ = strconv.Atoi(parts[2])
+		if len(parts) == 3 && parts[2] == "cancel" {
+			_, err := m.getAction(b, id, true)
+			if err != nil {
+				return err
+			}
+			_, err = c.send(ctx, b.ChatID, "已取消本次发送。", nil)
+			return err
 		}
-		return m.list(ctx, c, b, token, page, id, "选择这条消息的目标会话")
+		page := 0
+		filter := ""
+		if len(parts) > 2 {
+			filter = parts[2]
+		}
+		if len(parts) > 3 {
+			page, _ = strconv.Atoi(parts[3])
+		}
+		return m.listFiltered(ctx, c, b, token, page, filter, id, "选择这条消息的目标会话")
+	}
+	if op == "u" {
+		page, _ := strconv.Atoi(id)
+		filter := ""
+		if len(parts) > 2 {
+			filter = parts[2]
+		}
+		return m.listFiltered(ctx, c, b, token, page, filter, "", "")
 	}
 	if op == "h" {
 		return m.hosts(ctx, c, b, token, id)
@@ -529,19 +858,40 @@ func (m *Module) callback(ctx context.Context, c *Client, cfg config, b Binding,
 	}
 	switch op {
 	case "v":
-		return m.card(ctx, c, cfg, b, token, id, 0, false)
+		return m.card(ctx, c, cfg, b, token, id, cb.Message.ID, false)
 	case "r", "m":
 		return m.card(ctx, c, cfg, b, token, id, cb.Message.ID, op == "m")
 	case "o":
+		return m.outputPreview(ctx, c, cfg, b, token, s, 0)
+	case "q":
+		return m.outputPreview(ctx, c, cfg, b, token, s, cb.Message.ID)
+	case "d":
 		result, err := m.bridge.ReadSession(ctx, token, id, 1000)
 		if err != nil {
 			return err
 		}
-		message, err := c.document(ctx, b.ChatID, "terminal-output.txt", []byte(result.Text))
+		caption := "<b>" + sessionLabel(s) + "</b>\n最近日志 · 最多 1000 行 · " + time.Now().Local().Format("15:04")
+		buttons := [][]Button{{{Text: "回卡片", Data: "v:" + id}, {Text: "最近输出", Data: "o:" + id}}}
+		if s.Attached {
+			buttons[0] = append(buttons[0], Button{Text: "终端画面", Data: "s:" + id})
+		}
+		if link := workspaceURL(cfg, id); link != "" {
+			label := "打开工作台"
+			if s.Attached {
+				label = "打开终端"
+			}
+			buttons = append(buttons, []Button{{Text: label, URL: link}})
+		}
+		message, err := c.documentWithContext(ctx, b.ChatID, "terminal-output.txt", []byte(result.Text), caption, Keyboard{Rows: buttons})
 		if err != nil {
 			return err
 		}
 		return m.route(b, message.ID, id, "input")
+	case "s":
+		c.answer(ctx, cb.ID, "正在生成终端画面")
+		return m.terminalImage(ctx, c, cfg, b, token, s, cb.Message.ID)
+	case "y", "f", "e":
+		return m.morePanel(ctx, c, cfg, b, token, s, cb.Message.ID, op)
 	case "i":
 		if !token.Allows(sessionbridge.Input) {
 			return errors.New("未授权发送输入")
@@ -558,6 +908,11 @@ func (m *Module) callback(ctx context.Context, c *Client, cfg config, b Binding,
 		}
 		return m.prompt(ctx, c, b, id, "rename", "回复「"+s.Name+"」的新名称")
 	case "u":
+		c.answer(ctx, cb.ID, "正在恢复连接")
+		if !m.beginBusy(b, id, "restore") {
+			return errors.New("正在恢复连接，请稍候")
+		}
+		defer m.endBusy(b, id, "restore")
 		result, err := m.bridge.RestoreSession(ctx, token, sessionbridge.RestoreArgs{SessionID: id, RequestID: requestID(cfg.Bot.ID, update, "restore")})
 		if err != nil {
 			return err
@@ -571,6 +926,8 @@ func (m *Module) callback(ctx context.Context, c *Client, cfg config, b Binding,
 			return err
 		}
 		return m.card(ctx, c, cfg, b, token, id, cb.Message.ID, false)
+	case "x":
+		return m.card(ctx, c, cfg, b, token, id, 0, true)
 	case "c", "t":
 		permission := sessionbridge.Input
 		kind := "interrupt"
@@ -589,7 +946,7 @@ func (m *Module) callback(ctx context.Context, c *Client, cfg config, b Binding,
 		if err != nil {
 			return err
 		}
-		_, err = c.send(ctx, b.ChatID, "<b>"+sessionLabel(s)+"</b>\n"+description, Keyboard{Rows: [][]Button{{{Text: label, Data: "a:" + actionID}, {Text: "返回", Data: "v:" + id}}}})
+		_, err = c.send(ctx, b.ChatID, "<b>"+sessionLabel(s)+"</b>\n"+description, Keyboard{Rows: [][]Button{{{Text: label, Data: "a:" + actionID}, {Text: "回卡片", Data: "v:" + id}}}})
 		return err
 	}
 	return errors.New("按钮已失效，请重新打开会话")
@@ -676,7 +1033,7 @@ func (m *Module) execute(ctx context.Context, c *Client, cfg config, b Binding, 
 				message = "<b>" + sessionLabel(s) + "</b>\n内容已粘贴到终端，尚未发送回车。"
 			}
 		}
-		msg, err := c.send(ctx, b.ChatID, message, Keyboard{Rows: [][]Button{{{Text: "查看进度", Data: "v:" + s.ID}}}})
+		msg, err := c.send(ctx, b.ChatID, message, Keyboard{Rows: [][]Button{{{Text: "打开卡片", Data: "v:" + s.ID}}}})
 		if err != nil {
 			return err
 		}
@@ -719,7 +1076,7 @@ func (m *Module) execute(ctx context.Context, c *Client, cfg config, b Binding, 
 			return err
 		}
 		_ = m.store.Audit(b.UserID, "telegram.upload", "terminal_session", s.ID, "", map[string]any{"tokenID": token.ID})
-		buttons := [][]Button{{{Text: "查看会话", Data: "v:" + s.ID}}}
+		buttons := [][]Button{{{Text: "打开卡片", Data: "v:" + s.ID}}}
 		caption := strings.TrimSpace(value.Text)
 		content := "<b>" + sessionLabel(s) + "</b>\n文件已上传：\n<code>" + esc(remote) + "</code>"
 		if caption != "" {

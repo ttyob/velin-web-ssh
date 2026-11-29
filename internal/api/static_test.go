@@ -17,8 +17,9 @@ func TestStaticFrontendFromEmbeddedOrDiskFiles(t *testing.T) {
 	const index = "<!doctype html><title>Jeex Terminal</title>"
 	const script = "console.log('embedded frontend');"
 	embedded := fstest.MapFS{
-		"index.html":    {Data: []byte(index)},
-		"assets/app.js": {Data: []byte(script)},
+		"index.html":                     {Data: []byte(index)},
+		"assets/app.js":                  {Data: []byte(script)},
+		"assets/app-0123456789abcdef.js": {Data: []byte(script)},
 	}
 	disk := t.TempDir()
 	for name, file := range embedded {
@@ -49,6 +50,7 @@ func TestStaticFrontendFromEmbeddedOrDiskFiles(t *testing.T) {
 				{"script", "GET", "/assets/app.js", "", 200, script, "javascript"},
 				{"head", "HEAD", "/assets/app.js", "", 200, "", "javascript"},
 				{"range", "GET", "/assets/app.js", "bytes=0-6", 206, script[:7], "javascript"},
+				{"immutable-asset", "GET", "/assets/app-0123456789abcdef.js", "", 200, script, "javascript"},
 				{"no-directory-listing", "GET", "/assets/", "", 200, index, "text/html"},
 				{"unknown-api", "GET", "/api/missing", "", 404, "404 page not found\n", "text/plain"},
 				{"unknown-websocket", "GET", "/ws/missing", "", 404, "404 page not found\n", "text/plain"},
@@ -68,6 +70,16 @@ func TestStaticFrontendFromEmbeddedOrDiskFiles(t *testing.T) {
 					}
 					if test.byteRange != "" && response.Header().Get("Content-Range") == "" {
 						t.Fatal("partial response did not include Content-Range")
+					}
+					switch test.name {
+					case "immutable-asset":
+						if response.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+							t.Fatalf("cache-control=%q", response.Header().Get("Cache-Control"))
+						}
+					case "home", "deep-link":
+						if response.Header().Get("Cache-Control") != "no-cache" {
+							t.Fatalf("index cache-control=%q", response.Header().Get("Cache-Control"))
+						}
 					}
 				})
 			}

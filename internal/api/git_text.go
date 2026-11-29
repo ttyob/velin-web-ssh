@@ -9,6 +9,18 @@ import (
 	"github.com/ttyob/velin-web-ssh/internal/agent"
 )
 
+func (a *API) agentGitStatus(w http.ResponseWriter, r *http.Request) {
+	repository := r.URL.Query().Get("repository")
+	ctx, cancel := contextWithAgentTimeout(r, 60*time.Second)
+	defer cancel()
+	output, err := a.agents.GitStatus(ctx, currentUser(r).ID, chi.URLParam(r, "id"), repository)
+	if err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": output})
+}
+
 func (a *API) agentGitText(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := contextWithAgentTimeout(r, 30*time.Second)
 	defer cancel()
@@ -17,6 +29,10 @@ func (a *API) agentGitText(w http.ResponseWriter, r *http.Request) {
 		info, err := a.agents.GitFileInfo(ctx, currentUser(r).ID, chi.URLParam(r, "id"), q.Get("repository"), q.Get("path"), q.Get("revision"))
 		if err != nil {
 			writeAgentError(w, err)
+			return
+		}
+		if info.Exists && info.Mode != "" {
+			writeJSON(w, http.StatusOK, map[string]any{"exists": info.Exists, "size": info.Size, "kind": info.Kind, "mode": info.Mode})
 			return
 		}
 		writeJSON(w, http.StatusOK, info)

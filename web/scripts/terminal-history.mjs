@@ -591,12 +591,68 @@ try {
   await output('\x1bccopy-one text\r\n中文复制测试')
   await selectText()
   await expectClipboard('copy-one')
+
+  // opencode can repaint and clear xterm's native selection immediately after
+  // mouseup. The pane must copy the snapshot captured during the gesture even
+  // when both the asynchronous clipboard API and the redraw race the release.
   await page.evaluate(() => {
+    window.session.sessionMode = 'normal'
+    window.testTerminal.reset()
+    window.output('\x1b[?1049l')
+  })
+  await page.evaluate(() => {
+    window.output('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2;1Hcopencode auto-copy snapshot')
+    window.originalClipboardWrite = navigator.clipboard.writeText
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: text => new Promise((resolve, reject) => setTimeout(() => {
+        window.testTerminal.clearSelection()
+        window.output('\x1b[H\x1b[2Jopencode repaint')
+        reject(new Error('clipboard timing race'))
+      }, 30))
+    })
+    window.originalExecCommand = document.execCommand
+    document.execCommand = () => false
+  })
+  await page.waitForFunction(() =>
+    window.testTerminal.buffer.active.type === 'alternate' &&
+    window.testTerminal.buffer.active.getLine(1)?.translateToString(true).startsWith('copencode auto-copy snapshot'))
+  {
+    const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
+    const dimensions = await page.evaluate(() => ({ cols: window.testTerminal.cols, rows: window.testTerminal.rows }))
+    const cell = { width: box.width / dimensions.cols, height: box.height / dimensions.rows }
+    await page.mouse.move(box.x + cell.width * 0.2, box.y + cell.height * 1.5)
+    await page.mouse.down()
+    await page.mouse.move(box.x + cell.width * 28.2, box.y + cell.height * 1.5, { steps: 12 })
+    await page.mouse.up()
+  }
+  await page.waitForTimeout(80)
+  const repaintCopy = await page.evaluate(() => {
+    const data = new DataTransfer()
+    window.testTerminal.textarea.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }))
+    return data.getData('text/plain') || false
+  })
+  assert.match(repaintCopy, /^copencode auto-copy snapshot/, 'The selection must survive an opencode-style repaint')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: window.originalClipboardWrite })
+    document.execCommand = window.originalExecCommand
+  })
+  await page.evaluate(() => {
+    window.session.sessionMode = 'normal'
     window.testTerminal.clearSelection()
+    window.testTerminal.reset()
+    window.testTerminal.resize(120, 30)
     window.messages.length = 0
     return navigator.clipboard.writeText('unchanged')
   })
+  await page.evaluate(() => {
+    window.testTerminal.reset()
+    window.testTerminal.clearSelection()
+    window.output('\x1bccopy-one text\r\n中文复制测试')
+  })
+  await page.waitForTimeout(100)
   await output('\x1b[?1000h\x1b[?1006h')
+  await page.waitForFunction(() => window.testTerminal.modes.mouseTrackingMode !== 'none')
   await selectText(true)
   await expectClipboard('copy-one')
   assert.equal(await page.evaluate(() => window.messages.some(m => m.type === 'input')), false, 'forced selection must not send mouse input to the CLI')
@@ -768,6 +824,7 @@ try {
     Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: () => Promise.reject(new Error('clipboard blocked')) })
   })
   await output('\x1bccopy-one text')
+  await page.waitForTimeout(100)
   await selectText()
   await expectClipboard('copy-one')
   assert.equal(await page.evaluate(() => document.activeElement === window.testTerminal.textarea), true)
@@ -777,7 +834,7 @@ try {
     window.testTerminal.clearSelection()
   })
   await output(oscCopy(remoteText))
-  await page.getByText('自动复制受限，请使用终端右键菜单中的复制', { exact: true }).waitFor()
+  await page.getByText('自动复制受限，请使用终端右键菜单中的复制', { exact: true }).first().waitFor()
   await page.evaluate(() => {
     Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: window.originalClipboardWrite })
     document.execCommand = window.originalExecCommand

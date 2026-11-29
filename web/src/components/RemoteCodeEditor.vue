@@ -3,18 +3,24 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { ElMessage } from "element-plus";
 import { ArrowDown, ArrowUp, ChevronRight, Copy, ClipboardPaste, Scissors, Undo2, Redo2, Search, Save, Sparkles, X } from "@lucide/vue";
 import { contextMenuPosition, contextMenuKey } from "../contextMenu";
-import type { CodeLanguageId } from "../codeLanguageDetection";
+import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
 import { detectIndent, type EditorIndent } from "../editorPreferences";
-import { indentUnit } from "@codemirror/language";
-import { basicSetup } from "codemirror";
-import { Compartment, EditorState, Prec, Text } from "@codemirror/state";
-import { Decoration, EditorView, keymap, ViewPlugin } from "@codemirror/view";
-import { indentWithTab, undo, redo, undoDepth, redoDepth, selectAll } from "@codemirror/commands";
+import { Compartment, EditorState, Prec, StateEffect, Text } from "@codemirror/state";
+import { RangeSet } from "@codemirror/state";
+import { Decoration, EditorView, GutterMarker, crosshairCursor, drawSelection, dropCursor, gutter, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, highlightWhitespace, keymap, lineNumbers, rectangularSelection, scrollPastEnd, ViewPlugin } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth, selectAll, copyLineDown } from "@codemirror/commands";
+import { bracketMatching, codeFolding, ensureSyntaxTree, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { search as codeSearch, SearchQuery, getSearchQuery, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from "@codemirror/search";
 import { codeLanguage, workbenchEditorTheme } from "../codeLanguages";
+import { linter, lintGutter } from "@codemirror/lint";
+import { diagnosticCoverage, jsonDiagnostics, syntaxTreeDiagnostics } from "../codeDiagnostics";
+import { defaultEditorSettings, type EditorSettings } from "../editorPreferences";
+import { extractCodeSymbols, type CodeSymbol } from "../codeOutline";
+import { modifiedLines, type LineChange } from "../modifiedLines";
 
-const props = defineProps<{ content: string; path: string; visible: boolean; initialLine?: number; initialColumn?: number; initialScroll?: number; languageID?: CodeLanguageId; indent?: EditorIndent }>();
-const emit = defineEmits<{ change: [content: string]; position: [line: number, column: number]; scroll: [top: number]; save: []; analyze: [] }>();
+const props = defineProps<{ content: string; savedContent?: string; path: string; visible: boolean; initialLine?: number; initialColumn?: number; initialScroll?: number; languageID?: CodeLanguageId; indent?: EditorIndent; settings?: EditorSettings; readOnly?: boolean }>();
+const emit = defineEmits<{ change: [content: string]; position: [line: number, column: number]; scroll: [top: number]; save: []; analyze: []; symbols: [symbols: CodeSymbol[]]; diagnostics: [diagnostics: import('../codeDiagnostics').EditorDiagnostic[]]; navigation: [action: 'definition' | 'references', word: string] }>();
 const mount = ref<HTMLElement>();
 const searchVisible = ref(false), replaceVisible = ref(false), query = ref(''), replacement = ref(''), caseSensitive = ref(false), regexp = ref(false), wholeWord = ref(false);
 const queryInput = ref<HTMLInputElement>(), matchCount = ref(0), matchNumber = ref(0), invalidQuery = ref(false);
@@ -33,8 +39,64 @@ const canUndo = computed(() => { void revision.value; return editor ? undoDepth(
 const canRedo = computed(() => { void revision.value; return editor ? redoDepth(editor.state) > 0 : false; });
 let editor: EditorView | undefined;
 let observer: ResizeObserver | undefined;
-const language = new Compartment(), attributes = new Compartment(), indentation = new Compartment(), lineEnding = new Compartment();
+const language = new Compartment(), attributes = new Compartment(), indentation = new Compartment(), lineEnding = new Compartment(), preferences = new Compartment(), diagnostics = new Compartment(), readonly = new Compartment();
+let changes: Map<number, LineChange> = new Map();
+class ModifiedLineMarker extends GutterMarker {
+  constructor(readonly change: LineChange) { super(); }
+  eq(other: GutterMarker) { return other instanceof ModifiedLineMarker && other.change === this.change; }
+  toDOM() {
+    const marker = document.createElement('span');
+    marker.className = `cm-user-change ${this.change}`;
+    marker.title = this.change === 'added' ? '新增行' : '已修改行';
+    return marker;
+  }
+}
+const changeGutter = gutter({
+  class: 'cm-user-change-gutter',
+  markers: view => RangeSet.of([...changes].map(([lineNumber, change]) => new ModifiedLineMarker(change).range(view.state.doc.line(lineNumber).from)), true),
+  initialSpacer: () => new ModifiedLineMarker('modified'),
+  lineMarkerChange: update => update.docChanged,
+});
+const refreshChangedLines = StateEffect.define<void>();
+function updateChangedLines(view: EditorView, redraw = false) {
+  changes = modifiedLines(props.savedContent ?? props.content, view.state.doc.toString());
+  // The gutter is a view plugin, so changing this map alone does not schedule
+  // a repaint. An effect creates a lightweight transaction without touching
+  // the document or undo history, which lets the gutter compare its markers.
+  if (redraw && view === editor) view.dispatch({ effects: refreshChangedLines.of() });
+}
+let changedLinesTimer: number | undefined;
+function scheduleChangedLines(view: EditorView) {
+  window.clearTimeout(changedLinesTimer);
+  changedLinesTimer = window.setTimeout(() => updateChangedLines(view, true), 50);
+}
+const editorSettings = computed<EditorSettings>(() => props.settings || defaultEditorSettings);
 function indentExtension() { const value = props.indent || detectIndent(props.content); return [indentUnit.of(value === "tab" ? "\t" : " ".repeat(Number(value))), EditorState.tabSize.of(value === "tab" ? 4 : Number(value))]; }
+function preferenceExtension() {
+  return [EditorView.theme({ '&': { fontSize: `${editorSettings.value.fontSize}px` } }),
+    ...(editorSettings.value.wrap ? [EditorView.lineWrapping] : []),
+    ...(editorSettings.value.whitespace ? [highlightWhitespace()] : []),
+    ...(editorSettings.value.foldGutter ? [codeFolding(), foldGutter()] : []),
+    ...(editorSettings.value.activeLine ? [highlightActiveLine(), highlightActiveLineGutter()] : []),
+    ...(editorSettings.value.scrollPastEnd ? [scrollPastEnd()] : [])];
+}
+function diagnosticExtension() {
+  return linter(async view => {
+    const content = view.state.doc.toString();
+    const activeLanguage = props.languageID || codeLanguageId(props.path);
+    let items: import('../codeDiagnostics').EditorDiagnostic[] = [];
+    if (content.length <= 512 * 1024 && diagnosticCoverage(activeLanguage, props.path).supported) {
+      if (activeLanguage === 'json' && /\.json$/i.test(props.path)) items = jsonDiagnostics(content, props.path);
+      else {
+        const tree = ensureSyntaxTree(view.state, view.state.doc.length, 150);
+        if (tree) items = syntaxTreeDiagnostics(tree, content, activeLanguage, props.path);
+      }
+    }
+    emit('diagnostics', items);
+    return items.map(item => ({ ...item, actions: [] }));
+  }, { delay: 350 });
+}
+function readOnlyExtension() { return props.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []; }
 const fileSearchHighlights = ViewPlugin.fromClass(class {
   decorations;
   constructor(view: EditorView) { this.decorations = this.highlight(view); }
@@ -54,8 +116,56 @@ const fileSearchHighlights = ViewPlugin.fromClass(class {
     return Decoration.set(ranges, true);
   }
 }, { decorations: value => value.decorations });
+const fontSizeZoomGuard = EditorView.domEventHandlers({
+  wheel(event) {
+    if (!event.ctrlKey || event.shiftKey || event.altKey || !event.deltaY) return false;
+    event.preventDefault();
+    return true;
+  },
+});
 
+let symbolTimer: number | undefined;
+let pendingSymbols: { content: string; language: CodeLanguageId } | undefined;
+function refreshSymbolsLater(content: string, language = props.languageID || codeLanguageId(props.path)) {
+  pendingSymbols = { content, language };
+  window.clearTimeout(symbolTimer);
+  symbolTimer = window.setTimeout(() => { const value = pendingSymbols; pendingSymbols = undefined; if (value) emit('symbols', value.content.length > 512 * 1024 ? [] : extractCodeSymbols(value.content, value.language)); }, 240);
+}
 function focus() { editor?.focus(); }
+function selectedText() { if (!editor) return ''; const selection = editor.state.selection.main; return editor.state.sliceDoc(selection.from, selection.to); }
+function currentWord() {
+  if (!editor) return '';
+  const selection = editor.state.selection.main;
+  if (!selection.empty) { const value = editor.state.sliceDoc(selection.from, selection.to); return /^[A-Za-z_$][\w$]*$/.test(value) ? value : ''; }
+  const line = editor.state.doc.lineAt(selection.head);
+  const offset = selection.head - line.from, value = line.text;
+  let from = offset, to = offset;
+  while (from > 0 && /[\w$]/.test(value[from - 1])) from--;
+  while (to < value.length && /[\w$]/.test(value[to])) to++;
+  const word = value.slice(from, to);
+  return /^[A-Za-z_$][\w$]*$/.test(word) ? word : '';
+}
+function selectedRange() { const selection = editor?.state.selection.main; return selection ? { from: selection.from, to: selection.to } : undefined; }
+function cursorOffset() { return editor?.state.selection.main.head ?? 0; }
+function selectedLineNumbers() { const selection = editor?.state.selection.main; if (!editor || !selection) return []; const first = editor.state.doc.lineAt(selection.from).number, last = editor.state.doc.lineAt(selection.to).number; return Array.from({ length: last - first + 1 }, (_, index) => first + index); }
+function linesText() { if (!editor) return ''; return selectedLineNumbers().map(line => editor!.state.doc.line(line).text).join('\n'); }
+function goToLine(number: number, column = 1) { goTo(number, column); }
+function goToOffset(offset: number, endOffset = offset) { if (!editor) return; const from = Math.max(0, Math.min(editor.state.doc.length, offset)), to = Math.max(from, Math.min(editor.state.doc.length, endOffset)); editor.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) }); editor.focus(); }
+function selectionText() { if (!editor) return ''; const selection = editor.state.selection.main; return editor.state.sliceDoc(selection.from, selection.to); }
+function applyRange(range: { from: number; to: number }, value: string) {
+  if (!editor || props.readOnly) return false;
+  if (range.from < 0 || range.to < range.from || range.to > editor.state.doc.length) return false;
+  editor.dispatch({ changes: { from: range.from, to: range.to, insert: value }, selection: { anchor: range.from + value.length }, userEvent: 'input.format', scrollIntoView: true });
+  editor.focus(); return true;
+}
+function replaceText(value: string) {
+  if (!editor || props.readOnly) return false;
+  const view = editor, selection = view.state.selection.main;
+  const target = selection.empty ? { from: 0, to: view.state.doc.length } : { from: selection.from, to: selection.to };
+  view.dispatch({ changes: { ...target, insert: value }, selection: { anchor: target.from + value.length }, userEvent: 'input.format', scrollIntoView: true });
+  view.focus(); return true;
+}
+function replaceSelection(value: string) { if (!editor || props.readOnly) return false; const selection = editor.state.selection.main; editor.dispatch({ changes: { ...selection, insert: value }, selection: { anchor: selection.from + value.length }, userEvent: 'input.format', scrollIntoView: true }); editor.focus(); return true; }
 function search(replace = false) {
   searchVisible.value = true; replaceVisible.value = replace;
   const selected = editor?.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to);
@@ -125,6 +235,12 @@ function menuAction(action: 'undo' | 'redo' | 'select' | 'search' | 'replace' | 
   if (action === 'undo') undo(editor); else if (action === 'redo') redo(editor); else if (action === 'select') selectAll(editor);
   else if (action === 'search' || action === 'replace') search(action === 'replace'); else if (action === 'goto') promptGoTo(); else if (action === 'save') emit('save'); else emit('analyze');
 }
+function handleCaptureKey(event: KeyboardEvent) {
+  if (!event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.code !== 'KeyY' || props.readOnly) return;
+  event.preventDefault(); event.stopPropagation();
+  const current = editor;
+  if (current && !redo(current)) undo(current);
+}
 function goTo(number: number, column = 1) {
   if (!editor) return;
   const line = editor.state.doc.line(Math.max(1, Math.min(editor.state.doc.lines, number)));
@@ -136,17 +252,21 @@ function restorePosition(line: number, column: number, scroll: number) {
   void nextTick(() => requestAnimationFrame(() => { if (current && current === editor) current.scrollDOM.scrollTop = scroll; }));
 }
 function onScroll() { if (editor) emit("scroll", editor.scrollDOM.scrollTop); }
-defineExpose({ focus, search, goTo, restorePosition, promptGoTo });
+defineExpose({ focus, search, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
 onMounted(() => {
+  mount.value?.addEventListener('keydown', handleCaptureKey, { capture: true });
   editor = new EditorView({
     parent: mount.value!,
     state: EditorState.create({
       doc: props.content,
-      extensions: [basicSetup, codeSearch(), fileSearchHighlights, keymap.of([indentWithTab]), Prec.highest(keymap.of([
+      extensions: [changeGutter, lineNumbers(), drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), highlightSpecialChars(), history(), codeSearch(), fileSearchHighlights, fontSizeZoomGuard, lintGutter(), bracketMatching(), closeBrackets(), indentOnInput(), diagnostics.of(diagnosticExtension()), preferences.of(preferenceExtension()), readonly.of(readOnlyExtension()), keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]), Prec.highest(keymap.of([
         { key: 'Mod-f', run: () => { search(); return true; } }, { key: 'Mod-h', run: () => { search(true); return true; } },
         { key: 'F3', run: () => { if (searchVisible.value) find(); else search(); return true; }, shift: () => { if (searchVisible.value) find(true); else search(); return true; } },
         { key: 'Mod-g', run: () => { promptGoTo(); return true; }, shift: () => { if (searchVisible.value) find(true); else search(); return true; } },
+        { key: 'Mod-d', run: () => { if (props.readOnly) return false; copyLineDown(editor!); return true; } },
         { key: 'Shift-F10', run: view => { const coords = view.coordsAtPos(view.state.selection.main.head); if (coords) void showMenu(new MouseEvent('contextmenu', { clientX: coords.left, clientY: coords.bottom })); return true; } },
+        { key: 'F12', run: () => { const word = currentWord(); if (!word) return false; emit('navigation', 'definition', word); return true; } },
+        { key: 'Shift-F12', run: () => { const word = currentWord(); if (!word) return false; emit('navigation', 'references', word); return true; } },
         { key: 'Escape', run: () => { if (!searchVisible.value) return false; closeSearch(); return true; } },
       ])), language.of(codeLanguage(props.path, props.languageID).extension), indentation.of(indentExtension()),
         workbenchEditorTheme,
@@ -154,16 +274,19 @@ onMounted(() => {
         attributes.of(EditorView.contentAttributes.of({ "aria-label": `编辑 ${props.path}` })),
         EditorView.updateListener.of(update => {
           if (update.docChanged || update.selectionSet) { revision.value++; countMatches(); }
+          if (update.docChanged) scheduleChangedLines(update.view);
           if (update.docChanged) emit("change", update.state.sliceDoc());
           if (update.selectionSet || update.docChanged) {
             const head = update.state.selection.main.head;
             const line = update.state.doc.lineAt(head);
             emit("position", line.number, head - line.from + 1);
+            refreshSymbolsLater(update.state.doc.toString());
           }
         }),
       ],
     }),
   });
+  updateChangedLines(editor);
   editor.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
   document.addEventListener('pointerdown', outsideMenu, true);
   window.addEventListener('resize', closeContextMenu);
@@ -171,6 +294,7 @@ onMounted(() => {
   observer = new ResizeObserver(() => editor?.requestMeasure());
   observer.observe(mount.value!);
   if (props.visible) focus();
+  refreshSymbolsLater(props.content);
 });
 watch(() => props.content, content => {
   if (editor && editor.state.sliceDoc() !== content) {
@@ -181,16 +305,26 @@ watch(() => props.content, content => {
     void nextTick(() => { if (view === editor) { view.scrollDOM.scrollTop = scrollTop; view.scrollDOM.scrollLeft = scrollLeft; } });
   }
 });
+watch(() => props.savedContent, () => {
+  window.clearTimeout(changedLinesTimer);
+  if (editor) updateChangedLines(editor, true);
+});
 watch([() => props.path, () => props.languageID], () => {
   editor?.dispatch({ effects: [language.reconfigure(codeLanguage(props.path, props.languageID).extension), attributes.reconfigure(EditorView.contentAttributes.of({ "aria-label": `编辑 ${props.path}` }))] });
 });
 watch(() => props.indent, () => editor?.dispatch({ effects: indentation.reconfigure(indentExtension()) }));
+watch(editorSettings, () => editor?.dispatch({ effects: preferences.reconfigure(preferenceExtension()) }), { deep: true });
+watch(() => props.readOnly, () => editor?.dispatch({ effects: readonly.reconfigure(readOnlyExtension()) }));
+watch([() => props.path, () => props.languageID], () => {
+  editor?.dispatch({ effects: diagnostics.reconfigure(diagnosticExtension()) });
+  refreshSymbolsLater(editor?.state.doc.toString() || props.content);
+});
 watch(() => props.visible, visible => {
   if (!visible) closeMenu();
   if (visible) { editor?.requestMeasure(); focus(); }
 });
 function closeContextMenu() { closeMenu(); }
-onBeforeUnmount(() => { document.removeEventListener('pointerdown', outsideMenu, true); window.removeEventListener('resize', closeContextMenu); observer?.disconnect(); editor?.scrollDOM.removeEventListener("scroll", onScroll); editor?.destroy(); });
+onBeforeUnmount(() => { window.clearTimeout(symbolTimer); window.clearTimeout(changedLinesTimer); mount.value?.removeEventListener('keydown', handleCaptureKey, true); document.removeEventListener('pointerdown', outsideMenu, true); window.removeEventListener('resize', closeContextMenu); observer?.disconnect(); editor?.scrollDOM.removeEventListener("scroll", onScroll); editor?.destroy(); });
 </script>
 
 <template>
@@ -210,6 +344,9 @@ onBeforeUnmount(() => { document.removeEventListener('pointerdown', outsideMenu,
 .code-goto-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--surface); font-size: 12px; }
 .code-goto-bar input { flex: 1; min-width: 120px; border: 1px solid var(--line); border-radius: 3px; padding: 5px 7px; color: var(--text); background: var(--bg); outline-color: var(--accent); }
 .code-goto-bar small { flex-basis: 100%; color: var(--danger); }
-.code-editor-mount { flex: 1; min-height: 0; overflow: hidden; }
+.code-editor-mount { min-height: 0; flex: 1; overflow: hidden; }
 .remote-code-editor :deep(.cm-editor) { outline: none; }
+.remote-code-editor :deep(.cm-editor),
+.remote-code-editor :deep(.cm-scroller) { min-height: 0; }
+.remote-code-editor :deep(.cm-scroller) { overflow-x: auto; overflow-y: auto; overscroll-behavior: contain; }
 </style>

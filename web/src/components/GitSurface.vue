@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useAttrs } from "vue";
+import { onBeforeUnmount, ref, useAttrs } from "vue";
 import { useDialogReturnFocus } from "../composables/useDialogReturnFocus";
 import { useDialogGeometry } from "../dialogGeometry";
 import { ElDialog } from "element-plus";
@@ -8,18 +8,25 @@ defineOptions({ inheritAttrs: false });
 const props = defineProps<{ modelValue: boolean; embedded?: boolean; title?: string; beforeClose?: (done: () => void) => unknown }>();
 const emit = defineEmits<{ "update:modelValue": [boolean] }>();
 const attrs = useAttrs();
+const inlineRoot = ref<HTMLElement>();
 const { restoreFocus } = useDialogReturnFocus(() => props.modelValue && !props.embedded);
 const { apply: applyGeometry } = useDialogGeometry(() => props.modelValue && !props.embedded, () => String(attrs.class || "").split(" ")[0] || "");
 function close() {
   const done = () => emit("update:modelValue", false);
   if (props.beforeClose) void props.beforeClose(done); else done();
 }
+function inlineKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  event.preventDefault();
+  close();
+}
+onBeforeUnmount(() => inlineRoot.value?.removeEventListener("keydown", inlineKeydown));
 </script>
 <template>
   <ElDialog v-if="!embedded" v-bind="$attrs" draggable :close-on-click-modal="false" @close-auto-focus="restoreFocus" @opened="applyGeometry" :model-value="modelValue" :title="title" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
     <slot /><template v-if="$slots.footer" #footer><slot name="footer" /></template>
   </ElDialog>
-  <section v-else-if="modelValue" v-bind="$attrs" class="git-inline-surface" :aria-label="title || 'Git 工作台'">
+  <section v-else-if="modelValue" ref="inlineRoot" v-bind="$attrs" class="git-inline-surface" role="dialog" aria-modal="true" tabindex="-1" :aria-label="title || 'Git 工作台'" @keydown="inlineKeydown">
     <header v-if="title" class="git-inline-heading"><strong>{{ title }}</strong><button aria-label="返回 Git 工作台" @click="close"><X :size="16" /></button></header>
     <div class="git-inline-body"><slot /></div>
     <footer v-if="$slots.footer" class="git-inline-footer"><slot name="footer" /></footer>

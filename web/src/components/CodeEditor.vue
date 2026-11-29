@@ -102,11 +102,12 @@ onBeforeUnmount(destroyEditor);
 }
 .code-editor-mount :deep(.cm-activeLine),
 .code-editor-mount :deep(.cm-activeLineGutter) {
-  background: #18263a;
+  background: var(--editor-active-line, #18263a);
 }
 .code-editor-mount :deep(.cm-selectionBackground),
 .code-editor-mount :deep(.cm-content ::selection) {
-  background: #765638 !important;
+  background: var(--editor-selection, #526f9b) !important;
+  color: var(--text) !important;
 }
 .code-editor-mount :deep(.cm-focused) {
   outline: none;

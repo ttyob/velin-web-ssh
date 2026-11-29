@@ -4,16 +4,20 @@ import { EditorView } from "@codemirror/view";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { php } from "@codemirror/lang-php";
-import { javascript, typescript } from "@codemirror/legacy-modes/mode/javascript";
-import { python } from "@codemirror/legacy-modes/mode/python";
-import { go } from "@codemirror/legacy-modes/mode/go";
-import { css } from "@codemirror/legacy-modes/mode/css";
-import { xml } from "@codemirror/legacy-modes/mode/xml";
-import { c, cpp, java, csharp, scala, kotlin, objectiveC, dart } from "@codemirror/legacy-modes/mode/clike";
-import { rust } from "@codemirror/legacy-modes/mode/rust";
+import { javascript } from "@codemirror/lang-javascript";
+import { python } from "@codemirror/lang-python";
+import { go } from "@codemirror/lang-go";
+import { css } from "@codemirror/lang-css";
+import { html } from "@codemirror/lang-html";
+import { xml } from "@codemirror/lang-xml";
+import { cpp } from "@codemirror/lang-cpp";
+import { java } from "@codemirror/lang-java";
+import { rust } from "@codemirror/lang-rust";
+import { sass } from "@codemirror/lang-sass";
+import { yaml } from "@codemirror/lang-yaml";
+import { c, csharp, scala, kotlin, objectiveC, dart } from "@codemirror/legacy-modes/mode/clike";
 import { standardSQL } from "@codemirror/legacy-modes/mode/sql";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { yaml } from "@codemirror/legacy-modes/mode/yaml";
 import { properties } from "@codemirror/legacy-modes/mode/properties";
 import { ruby } from "@codemirror/legacy-modes/mode/ruby";
 import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
@@ -43,7 +47,6 @@ import { elm } from "@codemirror/legacy-modes/mode/elm";
 import { pug } from "@codemirror/legacy-modes/mode/pug";
 import { jinja2 } from "@codemirror/legacy-modes/mode/jinja2";
 import { gherkin } from "@codemirror/legacy-modes/mode/gherkin";
-import { sass } from "@codemirror/legacy-modes/mode/sass";
 import { codeLanguageId, type CodeLanguageId } from "./codeLanguageDetection";
 
 export function codeLanguage(path: string, override?: CodeLanguageId) {
@@ -51,9 +54,21 @@ export function codeLanguage(path: string, override?: CodeLanguageId) {
   if (id === "json") return { name: "JSON", extension: json() };
   if (id === "markdown") return { name: "Markdown", extension: markdown() };
   if (id === "php") return { name: "PHP", extension: php() };
+  if (id === "javascript") return { name: "JavaScript", extension: javascript({ jsx: /\.[jt]sx$/i.test(path) }) };
+  if (id === "typescript") return { name: "TypeScript", extension: javascript({ typescript: true, jsx: /\.[jt]sx$/i.test(path) }) };
+  if (id === "python") return { name: "Python", extension: python() };
+  if (id === "go") return { name: "Go", extension: go() };
+  if (id === "css") return { name: "CSS", extension: css() };
+  if (id === "sass") return { name: "Sass / SCSS", extension: sass({ indented: path.toLowerCase().endsWith('.sass') }) };
+  if (id === "xml") return { name: "HTML / XML", extension: /\.(?:html?|xhtml|vue|svelte)$/i.test(path) ? html({ matchClosingTags: true, selfClosingTags: true }) : xml() };
+  if (id === "c") return { name: "C", extension: cpp() };
+  if (id === "cpp") return { name: "C++", extension: cpp() };
+  if (id === "java") return { name: "Java", extension: java() };
+  if (id === "rust") return { name: "Rust", extension: rust() };
+  if (id === "yaml") return { name: "YAML", extension: yaml() };
   const modes = {
-    javascript, typescript, python, go, css, sass, xml, c, cpp, java, csharp, scala, kotlin,
-    "objective-c": objectiveC, dart, rust, sql: standardSQL, shell, yaml, properties, ruby,
+    c, csharp, scala, kotlin,
+    "objective-c": objectiveC, dart, sql: standardSQL, shell, properties, ruby,
     dockerfile: dockerFile, toml, lua, perl, r, swift, powershell: powerShell, cmake, protobuf,
     nginx, diff, groovy, haskell, clojure, "common-lisp": commonLisp, scheme, erlang, fortran,
     pascal, vb, verilog, vhdl, coffeescript: coffeeScript, elm, pug, jinja2, gherkin,
@@ -77,14 +92,17 @@ export function codeLanguage(path: string, override?: CodeLanguageId) {
 
 export const workbenchEditorTheme = [
   EditorView.theme({
-    "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--bg)", fontSize: "13px" },
+    "&": { height: "100%", color: "var(--code-editor-text, var(--text))", backgroundColor: "var(--code-editor-bg, var(--bg))", fontSize: "13px" },
     ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono, 'Cascadia Code', Consolas, monospace)", lineHeight: "1.65" },
-    ".cm-content": { padding: "10px 0 60px", caretColor: "var(--text)" },
-    ".cm-gutters": { color: "var(--muted)", backgroundColor: "var(--bg)", borderRight: "1px solid var(--line)" },
-    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--surface-2)" },
-    ".cm-cursor": { borderLeftColor: "var(--text)" },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent-soft, #6383a733) !important" },
-    ".cm-panels, .cm-tooltip": { color: "var(--text)", backgroundColor: "var(--surface)", borderColor: "var(--line)" },
+    ".cm-content": { padding: "10px 0 60px", caretColor: "var(--code-editor-caret, var(--text))" },
+    ".cm-gutters": { color: "var(--code-editor-gutter, var(--muted))", backgroundColor: "var(--code-editor-bg, var(--bg))", borderRight: "1px solid var(--code-editor-line, var(--line))" },
+    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--editor-active-line, var(--surface-2))" },
+    ".cm-activeLine": { boxShadow: "inset 2px 0 var(--accent)" },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--code-editor-caret, var(--text))" },
+    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--editor-selection, #6383a773) !important", color: "var(--text) !important" },
+    "&:not(.cm-focused) .cm-selectionBackground": { backgroundColor: "var(--editor-selection-inactive, #6383a752) !important" },
+    ".cm-content ::selection": { backgroundColor: "var(--editor-selection, #6383a773) !important", color: "var(--text) !important" },
+    ".cm-panels, .cm-tooltip": { color: "var(--code-editor-text, var(--text))", backgroundColor: "var(--code-editor-panel, var(--surface))", borderColor: "var(--code-editor-line, var(--line))" },
     ".cm-searchMatch": { backgroundColor: "#b39a7240", outline: "1px solid #b39a7280" },
     ".cm-searchMatch-selected": { backgroundColor: "#b39a7270" },
   }),

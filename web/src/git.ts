@@ -44,6 +44,14 @@ export type GitRemote = {
   url: string;
 };
 
+export function gitRemoteBranchParts(name: string, remotes: GitRemote[]) {
+  const remote = [...remotes]
+    .sort((left, right) => right.name.length - left.name.length)
+    .find((candidate) => name.startsWith(`${candidate.name}/`));
+  if (!remote) return undefined;
+  return { remote: remote.name, branch: name.slice(remote.name.length + 1) };
+}
+
 export type GitDiffRow = {
   leftNumber?: number;
   rightNumber?: number;
@@ -52,8 +60,36 @@ export type GitDiffRow = {
   kind: "context" | "add" | "remove" | "change";
 };
 
+export type GitBranchGroup = "current" | "recent" | "feature" | "release" | "other";
+
+export function branchGroup(name: string, current = false, recent = false): GitBranchGroup {
+	if (current) return "current";
+	if (/^feature\//i.test(name)) return "feature";
+	if (/^release\//i.test(name)) return "release";
+	if (recent) return "recent";
+	return "other";
+}
+
+export function orderBranches<T extends { name: string; current?: boolean }>(branches: T[], recent: string[] = []): T[] {
+	const recentIndex = new Map(recent.map((name, index) => [name, index]));
+	return [...branches].sort((left, right) => {
+		if (Boolean(left.current) !== Boolean(right.current)) return left.current ? -1 : 1;
+		const leftRecent = recentIndex.get(left.name), rightRecent = recentIndex.get(right.name);
+		if (leftRecent !== undefined || rightRecent !== undefined) {
+			if (leftRecent === undefined) return 1;
+			if (rightRecent === undefined) return -1;
+			return leftRecent - rightRecent;
+		}
+		return left.name.localeCompare(right.name);
+	});
+}
+
 export function isStaged(change: GitChange) {
   return change.index !== " " && change.index !== "?";
+}
+
+export function hasUnstagedChanges(change: GitChange) {
+  return change.index === "?" || change.worktree !== " ";
 }
 
 export function parseGitStatus(output: string): GitStatus {

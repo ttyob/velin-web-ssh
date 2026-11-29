@@ -7,7 +7,7 @@ import { api, json } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import type { Host, TerminalSession } from '../../types'
 
-interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; state:string; lastError:string }
+interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; autoRefreshCard:boolean; state:string; lastError:string }
 interface Access { permissions:string[]; sessionIDs:string[]; hostIDs:string[]; enabled:boolean; expiresAt:string|null }
 interface Binding { active:boolean; telegramUserID:number; name:string; allowFiles:boolean; boundAt:string }
 interface Subscription { sessionID:string; name:string; hostName:string }
@@ -17,10 +17,12 @@ const auth = useAuthStore()
 const admin = computed(() => auth.user?.role === 'admin')
 const profile = ref<Profile|null>(null), hosts = ref<Host[]>([]), sessions = ref<TerminalSession[]>([])
 const loading = ref(false), busy = ref(false), error = ref(''), accessError = ref(''), pair = ref<Pair|null>(null)
-const enabled = ref(false), botToken = ref(''), proxyURL = ref(''), proxyChanged = ref(false), publicURL = ref(window.location.origin), idleSeconds = ref(90)
+const enabled = ref(false), botToken = ref(''), proxyURL = ref(''), proxyChanged = ref(false), publicURL = ref(window.location.origin), idleSeconds = ref(90), autoRefreshCard = ref(false)
 const permissions = ref(['read']), sessionIDs = ref<string[]>([]), hostIDs = ref<string[]>([]), allowFiles = ref(false), expiresAt = ref<string|null>(null)
 const now = ref(Date.now()), polling = ref(false)
-let timer:ReturnType<typeof setInterval>|undefined
+let refreshTimer:ReturnType<typeof setTimeout>|undefined
+let refreshBackoff = 5000, refreshFailures = 0
+let disposed = false
 const sshHosts = computed(() => hosts.value.filter(host => !host.protocol || host.protocol === 'ssh'))
 const hostName = (id:string) => hosts.value.find(host => host.id === id)?.name || '主机'
 const bound = computed(() => !!profile.value?.binding?.active)
@@ -39,7 +41,7 @@ function apply(value:Profile, reset:boolean) {
   if (profile.value?.binding?.boundAt !== value.binding?.boundAt) pair.value = null
   profile.value = value
   if (!reset) return
-  enabled.value = value.bot.enabled; publicURL.value = value.bot.publicURL || window.location.origin; idleSeconds.value = value.bot.idleSeconds || 90
+  enabled.value = value.bot.enabled; publicURL.value = value.bot.publicURL || window.location.origin; idleSeconds.value = value.bot.idleSeconds || 90; autoRefreshCard.value = !!value.bot.autoRefreshCard
   botToken.value = ''; proxyURL.value = ''; proxyChanged.value = false
   permissions.value = [...(value.access?.permissions || ['read'])]; sessionIDs.value = [...(value.access?.sessionIDs || [])]; hostIDs.value = [...(value.access?.hostIDs || [])]
   allowFiles.value = value.binding?.allowFiles || false; expiresAt.value = value.access?.expiresAt || null
@@ -54,10 +56,33 @@ async function load() {
 async function refresh() {
   if (polling.value || busy.value || loading.value) return
   polling.value = true
-  try { apply(await api<Profile>('/api/telegram'),false) } catch {} finally { polling.value = false }
+  try { apply(await api<Profile>('/api/telegram'),false); refreshFailures = 0; refreshBackoff = 5000 }
+  finally { polling.value = false }
+}
+function scheduleRefresh() {
+  window.clearTimeout(refreshTimer)
+  const delay = document.visibilityState === 'visible' ? refreshBackoff : 60000
+  refreshTimer = window.setTimeout(async () => {
+    if (disposed) return
+    now.value = Date.now()
+    if (document.visibilityState === 'visible') await refreshWithErrorHandling()
+    if (disposed) return
+    scheduleRefresh()
+  }, delay)
+}
+async function refreshWhenVisible() {
+  if (disposed) return
+  if (document.visibilityState === 'visible') { now.value = Date.now(); await refreshWithErrorHandling() }
+  if (disposed) return
+  scheduleRefresh()
+}
+async function refreshWithErrorHandling() {
+  if (polling.value || busy.value || loading.value) return
+  try { await refresh() }
+  catch (cause) { refreshFailures++; refreshBackoff = Math.min(60000, 5000 * 2 ** Math.min(refreshFailures, 4)); if (!error.value) error.value = message(cause) }
 }
 function configuration() {
-  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value }
+  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value,autoRefreshCard:autoRefreshCard.value }
 }
 async function botAction(test:boolean) {
   busy.value = true; error.value = ''
@@ -104,8 +129,8 @@ async function copy(value:string) {
   } catch (e) { ElMessage.error(message(e)) }
 }
 function openPair() { if (pair.value && !pairExpired.value) window.open(pair.value.url,'_blank','noopener,noreferrer') }
-onMounted(() => { load(); timer = setInterval(() => { now.value = Date.now(); refresh() },5000) })
-onBeforeUnmount(() => { clearInterval(timer); botToken.value = ''; proxyURL.value = ''; pair.value = null })
+onMounted(() => { disposed = false; void load(); document.addEventListener('visibilitychange', refreshWhenVisible); window.addEventListener('focus', refreshWhenVisible); scheduleRefresh() })
+onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); document.removeEventListener('visibilitychange', refreshWhenVisible); window.removeEventListener('focus', refreshWhenVisible); botToken.value = ''; proxyURL.value = ''; pair.value = null })
 </script>
 
 <template>
@@ -124,6 +149,7 @@ onBeforeUnmount(() => { clearInterval(timer); botToken.value = ''; proxyURL.valu
         <div class="tg-config-bar">
           <div class="tg-bottom"><span>启用机器人</span><el-switch v-model="enabled" :disabled="busy" aria-label="启用 Telegram 机器人" /></div>
           <div class="tg-bottom"><label for="tg-idle">持续无输出提醒</label><div class="tg-duration"><el-input-number id="tg-idle" v-model="idleSeconds" :min="30" :max="3600" :step="30" controls-position="right" /><span>秒</span></div></div>
+          <div class="tg-bottom"><label for="tg-auto-refresh">自动更新会话卡片</label><el-switch id="tg-auto-refresh" v-model="autoRefreshCard" /></div>
         </div>
         <div class="tg-grid-2">
           <label class="tg-field">Bot Token<el-input v-model="botToken" type="password" show-password autocomplete="off" :placeholder="profile?.bot.hasToken ? '已保存，留空保持原值' : '从 @BotFather 创建机器人后获取'" /></label>
@@ -168,7 +194,7 @@ onBeforeUnmount(() => { clearInterval(timer); botToken.value = ''; proxyURL.valu
 
     <section class="tg-card">
       <div class="tg-heading"><strong>通知订阅</strong><span class="tg-muted">{{ profile?.subscriptions.length || 0 }} / 20</span></div>
-      <p>在 Telegram 会话卡片中开启通知。连接变化和持续无输出会提醒，进度卡片最多每 30 秒更新一次。</p>
+      <p>在 Telegram 会话卡片中开启通知。连接变化和持续无输出会提醒；自动更新会话卡片开启时，进度最多每 30 秒更新一次。</p>
       <div v-for="item in profile?.subscriptions" :key="item.sessionID" class="tg-subscription"><div><strong>{{ item.name || item.sessionID }}</strong><small>{{ item.hostName }}</small></div><el-button text :disabled="busy" @click="unsubscribe(item)">关闭通知</el-button></div>
       <div v-if="!profile?.subscriptions.length" class="tg-empty">尚未订阅会话</div>
       <small class="tg-muted">持续无输出不代表任务完成。第一版不通过文本猜测 CLI 的完成或批准状态。</small>

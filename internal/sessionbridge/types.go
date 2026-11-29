@@ -87,7 +87,8 @@ type Cursor struct {
 }
 
 // Snapshot is immutable and bounded. Raw contains terminal bytes, never model
-// messages. Capture, when present, is a real tmux pane capture without styles.
+// messages. Capture, when present, is a tmux pane capture. Styled captures may
+// retain ANSI colors; Source distinguishes tmux-screen from plain capture.
 type Snapshot struct {
 	Cursor
 	Raw          []byte
@@ -110,6 +111,7 @@ type Backend interface {
 	Sessions(context.Context, string) ([]Session, error)
 	Hosts(context.Context, string) ([]Host, error)
 	Snapshot(context.Context, string, string, int) (Snapshot, error)
+	Screen(context.Context, string, string) (Snapshot, error)
 	WriteInput(context.Context, string, string, []byte) (int, error)
 	Create(context.Context, string, string, string, string) (Session, error)
 	Restore(context.Context, string, string) (Session, error)

@@ -475,6 +475,13 @@ export function applyAccent(value: string) {
   root.setProperty("--accent-surface", `${preset.value}14`);
   root.setProperty("--accent-border", `${preset.value}70`);
   root.setProperty("--accent-shadow", `${preset.value}38`);
+  // Text selection needs substantially more luminance than ordinary soft UI
+  // surfaces. Keep it tied to the chosen accent without weakening every hover
+  // and active state in the application.
+  root.setProperty("--editor-selection", `${preset.value}73`);
+  root.setProperty("--editor-selection-inactive", `${preset.value}52`);
+  root.setProperty("--editor-selection-ink", preset.strong);
+  root.setProperty("--editor-active-line", `color-mix(in srgb, ${preset.value} 11%, var(--surface-2))`);
   root.setProperty("--el-color-primary", preset.value);
   root.setProperty("--el-color-primary-light-3", preset.strong);
   root.setProperty("--el-color-primary-light-5", `${preset.value}b8`);

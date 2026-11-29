@@ -203,7 +203,13 @@ func (c *Client) edit(ctx context.Context, chat, id int64, text string, markup a
 func (c *Client) answer(ctx context.Context, id, text string) {
 	_ = c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text}, nil)
 }
+func (c *Client) answerAlert(ctx context.Context, id, text string) {
+	_ = c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text, "show_alert": true}, nil)
+}
 func (c *Client) document(ctx context.Context, chat int64, name string, data []byte) (Message, error) {
+	return c.documentWithContext(ctx, chat, name, data, "", nil)
+}
+func (c *Client) documentWithContext(ctx context.Context, chat int64, name string, data []byte, caption string, markup any) (Message, error) {
 	var message Message
 	if len(data) > MaxFileSize {
 		return message, errors.New("文件超过 20 MiB")
@@ -211,6 +217,17 @@ func (c *Client) document(ctx context.Context, chat int64, name string, data []b
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	_ = w.WriteField("chat_id", strconv.FormatInt(chat, 10))
+	if caption != "" {
+		_ = w.WriteField("caption", caption)
+		_ = w.WriteField("parse_mode", "HTML")
+	}
+	if markup != nil {
+		raw, err := json.Marshal(markup)
+		if err != nil {
+			return message, errors.New("Telegram 按钮无效")
+		}
+		_ = w.WriteField("reply_markup", string(raw))
+	}
 	part, err := w.CreateFormFile("document", name)
 	if err != nil {
 		return message, errors.New("文件名无效")
@@ -219,6 +236,66 @@ func (c *Client) document(ctx context.Context, chat int64, name string, data []b
 	_ = w.Close()
 	err = c.request(ctx, "sendDocument", w.FormDataContentType(), &body, &message)
 	return message, err
+}
+func (c *Client) photo(ctx context.Context, chat int64, name string, data []byte, caption string, markup any) (Message, error) {
+	var message Message
+	if len(data) == 0 || len(data) > MaxFileSize {
+		return message, errors.New("图片为空或超过 20 MiB")
+	}
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chat, 10))
+	_ = w.WriteField("caption", caption)
+	_ = w.WriteField("parse_mode", "HTML")
+	if markup != nil {
+		raw, err := json.Marshal(markup)
+		if err != nil {
+			return message, errors.New("Telegram 按钮无效")
+		}
+		_ = w.WriteField("reply_markup", string(raw))
+	}
+	part, err := w.CreateFormFile("photo", name)
+	if err != nil {
+		return message, errors.New("图片文件名无效")
+	}
+	_, _ = part.Write(data)
+	_ = w.Close()
+	err = c.request(ctx, "sendPhoto", w.FormDataContentType(), &body, &message)
+	return message, err
+}
+func (c *Client) editPhoto(ctx context.Context, chat, id int64, name string, data []byte, caption string, markup any) error {
+	if len(data) == 0 || len(data) > MaxFileSize {
+		return errors.New("图片为空或超过 20 MiB")
+	}
+	media := map[string]string{"type": "photo", "media": "attach://photo", "caption": caption, "parse_mode": "HTML"}
+	rawMedia, err := json.Marshal(media)
+	if err != nil {
+		return errors.New("Telegram 图片参数无效")
+	}
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	_ = w.WriteField("chat_id", strconv.FormatInt(chat, 10))
+	_ = w.WriteField("message_id", strconv.FormatInt(id, 10))
+	_ = w.WriteField("media", string(rawMedia))
+	if markup != nil {
+		raw, err := json.Marshal(markup)
+		if err != nil {
+			return errors.New("Telegram 按钮无效")
+		}
+		_ = w.WriteField("reply_markup", string(raw))
+	}
+	part, err := w.CreateFormFile("photo", name)
+	if err != nil {
+		return errors.New("图片文件名无效")
+	}
+	_, _ = part.Write(data)
+	_ = w.Close()
+	err = c.request(ctx, "editMessageMedia", w.FormDataContentType(), &body, nil)
+	var api *apiError
+	if errors.As(err, &api) && api.Unchanged {
+		return nil
+	}
+	return err
 }
 func (c *Client) download(ctx context.Context, file File) (io.ReadCloser, error) {
 	if file.Size > MaxFileSize {

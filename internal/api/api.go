@@ -20,6 +20,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -83,6 +84,8 @@ type API struct {
 	shareMu         sync.Mutex
 	shareViewers    map[string]map[string]*shareViewerConnection
 	shareFailures   map[string]shareFailure
+	gitTasks        *gitTaskManager
+	symbolCache     sync.Map
 }
 
 type contextKey string
@@ -123,6 +126,7 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 	a.restoreAIModelConfig()
 	a.initSessionBridge()
 	a.initTelegram()
+	a.initGitTasks()
 	a.restoreHostPortWebServices()
 	go a.commandTaskWorker()
 	go a.expireTerminalShares()
@@ -188,8 +192,20 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/agent/file-analysis", a.analyzeEditorFile)
 		r.Post("/api/hosts/{id}/agent/chat", a.agentChat)
 		r.Post("/api/hosts/{id}/agent/command", a.agentCommand)
+		r.Post("/api/hosts/{id}/agent/git-commit-message", a.agentGitCommitMessage)
+		r.Get("/api/hosts/{id}/agent/workspace-files", a.agentWorkspaceFiles)
+		r.Get("/api/hosts/{id}/agent/git-status", a.agentGitStatus)
+		r.Get("/api/hosts/{id}/agent/git-branch-overview", a.agentGitBranchOverview)
 		r.Get("/api/hosts/{id}/agent/git-text", a.agentGitText)
 		r.Post("/api/hosts/{id}/agent/git-index", a.agentGitIndexEdit)
+		r.Post("/api/hosts/{id}/agent/git-task", a.agentGitTaskCreate)
+		r.Get("/api/hosts/{id}/agent/git-tasks", a.agentGitTaskList)
+		r.Get("/api/hosts/{id}/agent/git-task/verify", a.agentGitTaskVerify)
+		r.Get("/api/hosts/{id}/agent/git-task/{taskID}", a.agentGitTaskGet)
+		r.Post("/api/hosts/{id}/agent/git-task/{taskID}/cancel", a.agentGitTaskCancel)
+		r.Get("/api/hosts/{id}/agent/git-capabilities", a.agentGitCapabilities)
+		r.Get("/api/hosts/{id}/agent/commit-detail", a.agentGitCommitDetail)
+		r.Get("/api/hosts/{id}/agent/git-history-text", a.agentGitHistoryText)
 		r.Get("/ws/hosts/{id}/agent", a.agentWS)
 		r.Post("/api/hosts/{id}/docker/login", a.dockerLogin)
 		r.Delete("/api/hosts/{id}/agent", a.disconnectAgent)
@@ -231,6 +247,8 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/sftp/{hostID}/preview-image", a.sftpPreviewImage)
 		r.Get("/api/sftp/{hostID}/text", a.sftpReadText)
 		r.Put("/api/sftp/{hostID}/text", a.sftpWriteText)
+		r.Post("/api/sftp/{hostID}/versions", a.sftpVersions)
+		r.Get("/api/sftp/{hostID}/symbols", a.workspaceSymbols)
 		r.Put("/api/sftp/{hostID}/upload", a.sftpUpload)
 		r.Get("/api/sftp/{hostID}/transfer-status", a.sftpTransferStatus)
 		r.Post("/api/sftp/{hostID}/mkdir", a.sftpMkdir)
@@ -1441,7 +1459,7 @@ func (a *API) sessionDirectory(w http.ResponseWriter, r *http.Request) {
 	}
 	directory, err := session.CurrentDirectory()
 	if err != nil || directory == "" {
-		writeError(w, 502, "directory_unavailable", "无法读取终端当前目录")
+		writeError(w, 502, "directory_unavailable", "无法读取终端当前目录。请确认终端已连接；普通 SSH 还需要 Shell 上报目录或系统支持进程目录查询。")
 		return
 	}
 	writeJSON(w, 200, map[string]string{"path": directory})
@@ -2410,16 +2428,38 @@ func (a *API) staticHandler() http.Handler {
 		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if info, err := fs.Stat(dist, name); err == nil && !info.IsDir() {
+			setStaticCacheHeaders(w, name)
 			http.ServeFileFS(w, r, dist, name)
 			return
 		}
 		if _, err := fs.Stat(dist, "index.html"); err == nil {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.ServeFileFS(w, r, dist, "index.html")
 			return
 		}
 		http.Error(w, "Jeex Terminal frontend has not been built", http.StatusServiceUnavailable)
 	})
 }
+
+func setStaticCacheHeaders(w http.ResponseWriter, name string) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-cache")
+		return
+	}
+	if strings.HasPrefix(name, "assets/") && hashedAssetName.MatchString(path.Base(name)) {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		return
+	}
+	if strings.HasSuffix(name, ".js") || strings.HasSuffix(name, ".css") || strings.HasSuffix(name, ".woff2") {
+		w.Header().Set("Cache-Control", "public, max-age=604800")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+}
+
+var hashedAssetName = regexp.MustCompile(`[-.][A-Za-z0-9_-]{8,}\.(?:js|css|woff2|png|svg|webp)$`)
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)

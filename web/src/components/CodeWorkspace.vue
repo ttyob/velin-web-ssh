@@ -1,33 +1,55 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { Check, ChevronDown, ChevronsDownUp, CodeXml, File, FileDiff, Files, FolderOpen, GitBranch, GitPullRequest, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitMerge, GitPullRequest, History, ListTree, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
 import FloatingTerminalPanel from "./FloatingTerminalPanel.vue";
 import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
+import { contextMenuKey, contextMenuPosition } from "../contextMenu";
 import EditorStatusControls from "./EditorStatusControls.vue";
 import { operationLabel } from "../operationFeedback";
-import { detectIndent, withLineEnding, type EditorIndent } from "../editorPreferences";
-import type { CodeLanguageId } from "../codeLanguageDetection";
+import { detectIndent, loadEditorSettings, saveEditorSettings, withLineEnding, type EditorIndent, type EditorSettings } from "../editorPreferences";
+import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
+import { diagnosticCoverage } from "../codeDiagnostics";
 import CodeProjectSearch from "./CodeProjectSearch.vue";
 import { useAuthStore } from "../stores/auth";
 import { loadWorkspaceState, saveWorkspaceState, workspaceStateKey, type WorkspaceDocumentState } from "../codeWorkspaceState";
 import { replaceCodeHunk, type CodeHunk } from "../codeHunks";
-import { ApiError } from "../api";
-import { createRemoteFiles, fileName, joinRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
-import { createRemoteGit } from "../remoteGit";
-import { type GitBranch as GitBranchInfo, type GitChange, type GitStatus } from "../git";
+import { api, ApiError } from "../api";
+import { createRemoteFiles, fileName, isRemoteFileMissing, joinRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
+import { createRemoteGit, type GitTask } from "../remoteGit";
+import { gitRemoteBranchParts, hasUnstagedChanges, isStaged, type GitBranch as GitBranchInfo, type GitChange, type GitRemote, type GitStatus } from "../git";
+import type { GitBranchOverview } from "../remoteGit";
 import { codeLanguage } from "../codeLanguages";
 import type { Host } from "../types";
 import RemoteCodeEditor from "./RemoteCodeEditor.vue";
 import CodeDiffDialog from "./CodeDiffDialog.vue";
 import { canLoadDiff, emptyDiffFile, needsDiffPreview, type DiffFilePreview } from "../codeDiff";
 import RemoteFileTree, { type FileMutation } from "./RemoteFileTree.vue";
+import FileTypeIcon from "./FileTypeIcon.vue";
 import CodeGitChanges from "./CodeGitChanges.vue";
+import GitAIStatus from "./GitAIStatus.vue";
+import type { GitCommitMetrics } from "../gitAI";
+import { currentSymbolAt, extractCodeSymbols, type CodeSymbol } from "../codeOutline";
+import { rankQuickOpen } from "../codeQuickOpen";
+import { formatCode, formatterAvailable, formatterState } from "../codeFormatter";
+import { listWorkspaceDrafts, saveWorkspaceDrafts, addWorkspaceSnapshot, clearWorkspaceSnapshots, workspaceStorageUsage, type StoredWorkspaceDraft, type WorkspaceStorageUsage } from "../workspaceStorage";
+import CodeOutline from "./CodeOutline.vue";
+import EditorPreferencesPopover from "./EditorPreferencesPopover.vue";
+import CodeFormatPreviewDialog from "./CodeFormatPreviewDialog.vue";
+import CodeHistoryDialog from "./CodeHistoryDialog.vue";
+import CommandPalette, { type PaletteItem } from "./CommandPalette.vue";
+import { useDialogFocusTrap } from "../composables/useDialogFocusTrap";
+import CodeProblems from "./CodeProblems.vue";
+import CodeReferences, { type ReferenceMatch } from "./CodeReferences.vue";
+import MarkdownPreview from "./MarkdownPreview.vue";
+import { problemFromOffset, sortProblems, type CodeProblem, type ProblemSeverity, type ProblemSource } from "../codeProblems";
+import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWord } from "../codeNavigation";
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
 const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean }>();
+const { host, sessionId } = props;
 const emit = defineEmits<{ dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean] }>();
 const stateKey = workspaceStateKey(useAuthStore().user?.id || "local", props.host.id, props.rootPath);
 const remembered = loadWorkspaceState(stateKey);
@@ -40,18 +62,52 @@ const dockElement = ref<HTMLElement>();
 let persistenceTimer: number | undefined;
 let autoRefreshTimer: number | undefined;
 const workspaceElement = ref<HTMLElement>();
+const keyboardInset = ref(0);
 const files = createRemoteFiles(props.host.id, props.sessionId);
 const git = createRemoteGit(props.host.id);
-type FileDocument = { id: string; kind: "file"; path: string; content: string; saved: string; version: string; loading: boolean; saving: boolean; error: string; saveError?: string; savedAt?: number; language?: CodeLanguageId; indent?: EditorIndent; conflict: boolean; line: number; column: number; scroll: number; recovery?: WorkspaceDocumentState };
+type FileDocument = { id: string; kind: "file"; path: string; content: string; saved: string; version: string; statVersion?: string; loading: boolean; saving: boolean; error: string; saveError?: string; metadataWarning?: string; savedAt?: number; language?: CodeLanguageId; indent?: EditorIndent; conflict: boolean; remoteChanged: boolean; remoteMissing: boolean; readOnly?: boolean; line: number; column: number; scroll: number; symbols: CodeSymbol[]; markdownPreview?: boolean; recovery?: WorkspaceDocumentState };
 type DiffDocument = { id: string; kind: "diff"; path: string; left: string; right: string; leftLabel: string; rightLabel: string; loading: boolean; error: string; preview?: DiffFilePreview; largeAccepted?: boolean; leftExists?: boolean; rightExists?: boolean; version?: string; group?: "staged" | "worktree" | "changes"; change?: GitChange };
+type ProjectSymbolResult = CodeSymbol & { path: string };
 type Document = FileDocument;
 const documents = ref<Document[]>([]);
 let documentSequence = 0;
 const activeID = ref("");
 const activeDocument = computed(() => documents.value.find(doc => doc.id === activeID.value));
+const markdownDocument = computed(() => activeDocument.value && (activeDocument.value.language || codeLanguageId(activeDocument.value.path)) === 'markdown');
+const markdownSplitVisible = computed(() => Boolean(markdownDocument.value && activeDocument.value?.kind === 'file' && activeDocument.value.markdownPreview));
+const currentSymbol = computed(() => activeDocument.value ? currentSymbolAt(activeDocument.value.symbols, activeDocument.value.line) : undefined);
+const renderedDocumentIDs = ref<string[]>([]);
+const recentlyClosed = ref<Array<{ path: string; line: number; column: number }>>([]);
+const pinnedDocuments = ref<string[]>([]);
+const tabMenu = ref<{ doc: Document; x: number; y: number }>();
+const tabMenuElement = ref<HTMLElement>();
+function closeTabMenu() { tabMenu.value = undefined; }
+function tabMenuKey(event: KeyboardEvent) { contextMenuKey(event, tabMenuElement.value, closeTabMenu); }
+const navigationHistory = ref<Array<{ path: string; line: number; column: number }>>([]);
+const navigationIndex = ref(-1);
+let navigatingHistory = false;
+const canNavigateBack = computed(() => navigationIndex.value > 0);
+const canNavigateForward = computed(() => navigationIndex.value >= 0 && navigationIndex.value < navigationHistory.value.length - 1);
+const editorSettings = ref<EditorSettings>(loadEditorSettings());
+const editorUsage = ref<WorkspaceStorageUsage>();
+const commandPaletteOpen = ref(false);
+const indexProgress = ref({ directories: 0, files: 0, mode: "", ignored: ".git、node_modules、build、dist、缓存目录" });
+const historyOpen = ref(false);
+const formatOpen = ref(false), formatBusy = ref(false), formatBefore = ref(''), formatAfter = ref('');
+const formatContext = ref<{ documentID: string; path: string; version: string; originalContent: string; from: number; to: number; selected: string; formatterName: string; parser?: string; scope: 'selection' | 'file' }>();
+const autoSaveTimers = new Map<string, number>();
+const activeSaves = new Map<string, Promise<boolean>>();
+let projectSymbolResult: ProjectSymbolResult[] | undefined;
+let projectSymbolVersion = '';
 const analysisOpen = ref(false), analysisID = ref("");
 const analysisDocument = computed(() => documents.value.find(doc => doc.id === analysisID.value));
-function analyzeFile(doc: FileDocument) { analysisID.value = doc.id; analysisOpen.value = true; }
+function analyzeFile(doc: FileDocument) { analysisID.value = doc.id; analysisOpen.value = true; analysisProblems.value = { ...analysisProblems.value, [doc.path]: [] }; }
+function receiveAnalysis(doc: FileDocument, content: string, diagnostics: Array<{ line: number; severity: ProblemSeverity; message: string; suggestion: string }>, summary: string) {
+  if (doc.content !== content) return;
+  const items = diagnostics.map((item, index): CodeProblem => ({ id: `analysis:${doc.id}:${index}`, path: doc.path, line: Math.max(1, item.line), column: 1, severity: item.severity, source: 'AI 分析', message: item.suggestion ? `${item.message}；建议：${item.suggestion}` : item.message }));
+  if (!items.length && summary) items.push({ id: `analysis-summary:${doc.id}`, path: doc.path, line: 1, column: 1, severity: 'info', source: 'AI 分析', message: summary });
+  analysisProblems.value = { ...analysisProblems.value, [doc.path]: items };
+}
 function locateAnalysis(line: number, content: string) {
   const doc = analysisDocument.value;
   if (!doc || doc.content !== content) { ElMessage.warning("文件已变化，请重新分析"); return; }
@@ -60,7 +116,7 @@ function locateAnalysis(line: number, content: string) {
 }
 const recoveryDocuments = computed(() => documents.value.filter(doc => doc.recovery?.draft !== undefined));
 const dirtyDocuments = computed(() => documents.value.filter((doc): doc is FileDocument => doc.kind === "file" && doc.content !== doc.saved));
-const panel = ref<"files" | "search" | "git">(["files", "search", "git"].includes(remembered.panel || "") ? remembered.panel! : "files");
+const panel = ref<"files" | "search" | "git" | "outline" | "problems" | "references">(["files", "search", "git", "outline", "problems", "references"].includes(remembered.panel || "") ? remembered.panel! : "files");
 const panelOpen = ref(remembered.panelOpen !== false);
 const fileTree = ref<InstanceType<typeof RemoteFileTree>>();
 const fileMutationBusy = ref(false);
@@ -74,16 +130,160 @@ const gitLoading = ref(false);
 const gitError = ref("");
 const gitBusy = ref("");
 const gitProgress = ref(""), gitOperationError = ref("");
-const fileSaveStatus = computed(() => { const doc = activeDocument.value; if (!doc) return ""; return doc.loading ? "读取中…" : doc.saving ? "保存中…" : doc.conflict ? "远程版本已变化" : doc.saveError ? "保存失败" : isDirty(doc) ? "未保存" : doc.savedAt ? "已保存" : ""; });
+const fileSaveStatus = computed(() => { const doc = activeDocument.value; if (!doc) return ""; return doc.loading ? "读取中…" : doc.saving ? "保存中…" : doc.remoteMissing ? "远程已删除" : doc.conflict || doc.remoteChanged ? "远程已更新" : doc.saveError ? "保存失败" : doc.readOnly ? "只读预览" : isDirty(doc) ? "未保存" : doc.savedAt ? "已保存" : ""; });
+const failedSaveCount = computed(() => documents.value.filter(doc => doc.kind === 'file' && Boolean(doc.saveError || doc.conflict || doc.remoteMissing)).length);
+const remoteCheckLabel = ref('');
+const reportedProblems = ref<CodeProblem[]>([]);
+const editorProblems = ref<Record<string, CodeProblem[]>>({});
+const analysisProblems = ref<Record<string, CodeProblem[]>>({});
+const referenceWord = ref('');
+const referenceItems = ref<ReferenceMatch[]>([]);
+const referencesLoading = ref(false), referencesError = ref(''), referencesPartial = ref(false);
+let referenceController: AbortController | undefined;
+const renderedProblems = computed(() => problems.value.slice(0, 1000));
+const activeDiagnosticCoverage = computed(() => activeDocument.value && activeDocument.value.kind === 'file' ? diagnosticCoverage(activeDocument.value.language || codeLanguageId(activeDocument.value.path), activeDocument.value.path) : undefined);
+const editorAppearanceStyle = computed<Record<string, string>>(() => ({
+  '--code-tree-font-size': `${editorSettings.value.treeFontSize}px`,
+  '--code-tree-text': editorSettings.value.treeTextColor || 'var(--code-tree-theme-text, var(--text-soft, var(--text)))',
+  '--code-tree-active-bg': editorSettings.value.treeActiveColor || 'var(--code-tree-theme-active-bg, var(--surface-2))',
+}));
+async function findReferences(word = referenceWord.value) {
+  const doc = activeDocument.value;
+  if (!doc || !validSymbolWord(word)) { ElMessage.info('请将光标放在函数、类或变量名上'); return; }
+  referenceController?.abort();
+  referenceController = new AbortController();
+  const signal = referenceController.signal, requestWord = word;
+  referenceWord.value = word; referenceItems.value = []; referencesError.value = ''; referencesPartial.value = false; referencesLoading.value = true;
+  panel.value = 'references'; panelOpen.value = true;
+  try {
+    const result = await api<{ matches: ReferenceMatch[]; files: number; skipped: number; limited: boolean }>(`/api/sftp/${encodeURIComponent(host.id)}/search?session=${encodeURIComponent(sessionId)}`, { method: 'POST', body: JSON.stringify({ root: props.rootPath, query: requestWord, regex: false, caseSensitive: true }), signal });
+    if (signal.aborted || referenceWord.value !== requestWord) return;
+    referenceItems.value = result.matches.filter(item => item.text.slice(item.start, item.end) === requestWord);
+    referencesPartial.value = result.limited;
+  } catch (error) { if (!signal.aborted) referencesError.value = message(error); }
+  finally { if (!signal.aborted) referencesLoading.value = false; }
+}
+function openReference(item: ReferenceMatch) { void openFile(item.path, undefined, { line: item.line, column: item.column }); }
+function closeReferences() { referenceWord.value = ''; referenceItems.value = []; panel.value = 'outline'; }
+async function navigateSymbol(action: 'definition' | 'references', word: string) {
+  if (!validSymbolWord(word) || !activeDocument.value) return;
+  if (action === 'references') { void findReferences(word); return; }
+  if (!projectSymbols.value.length) await loadProjectSymbols();
+  const target = bestDefinition(word, activeDocument.value.path, activeDocument.value.symbols, projectSymbols.value);
+  if (!target) { ElMessage.info(`没有找到“${word}”的定义`); return; }
+  await openFile(target.path, undefined, { line: target.line, column: target.column });
+}
+async function openImportAtCursor() {
+  const doc = activeDocument.value;
+  if (!doc) return;
+  const specifier = importAtOffset(doc.content, doc.language || codeLanguageId(doc.path), doc.path, editorRefs.get(doc.id)?.cursorOffset() || 0);
+  if (!specifier) { ElMessage.info('请将光标放在可解析的导入路径上'); return; }
+  if (!indexDone.value || !indexedFiles.value.length) await indexFiles();
+  const candidates = resolveImportCandidates(props.rootPath, doc.path, specifier.specifier, indexedFiles.value);
+  if (!candidates.length) { ElMessage.info(`未找到“${specifier.specifier}”对应的项目文件`); return; }
+  if (candidates.length === 1) { await openFile(candidates[0]!); return; }
+  panel.value = 'files'; panelOpen.value = true;
+  await fileTree.value?.reveal(candidates[0]!);
+  ElMessage.info(`找到 ${candidates.length} 个候选文件，已定位到第一个`);
+}
+const documentProblems = computed<CodeProblem[]>(() => documents.value.flatMap((doc): CodeProblem[] => {
+  if (doc.kind !== 'file') return [];
+  const items: CodeProblem[] = [];
+  if (doc.error) items.push({ id: `read:${doc.id}`, path: doc.path, line: 1, column: 1, severity: 'error', source: '读取', message: doc.error });
+  if (doc.saveError) items.push({ id: `save:${doc.id}`, path: doc.path, line: doc.line, column: doc.column, severity: 'error', source: '保存', message: doc.saveError });
+  if (doc.remoteMissing) items.push({ id: `missing:${doc.id}`, path: doc.path, line: doc.line, column: doc.column, severity: 'error', source: '远程文件', message: '远程文件已删除；编辑器中的修改仍保留，可恢复快照或另存新文件。' });
+  if (doc.conflict || doc.remoteChanged) items.push({ id: `conflict:${doc.id}`, path: doc.path, line: doc.line, column: doc.column, severity: 'warning', source: '保存', message: doc.conflict ? '远程版本已变化，保存被阻止；请比较或采用远程版本。' : '远程文件已在编辑期间更新，保存时会再次校验版本。' });
+  if (doc.metadataWarning) items.push({ id: `metadata:${doc.id}`, path: doc.path, line: 1, column: 1, severity: 'warning', source: '保存', message: doc.metadataWarning });
+  return items;
+}));
+const gitProblems = computed<CodeProblem[]>(() => {
+  const items: CodeProblem[] = conflicts.value.map((change, index) => ({ id: `git-conflict:${change.path}:${index}`, path: joinRemotePath(repository.value, change.path), line: 1, column: 1, severity: 'warning', source: 'Git', message: '文件存在合并冲突，需要在 Git 管理器中逐块或整文件处理。' }));
+  if (gitError.value) items.push({ id: 'git-status', path: repository.value || props.rootPath, line: 1, column: 1, severity: 'error', source: 'Git', message: gitError.value });
+  return items;
+});
+const problems = computed(() => sortProblems([
+  ...Object.values(editorProblems.value).flat(),
+  ...Object.values(analysisProblems.value).flat(),
+  ...reportedProblems.value,
+  ...documentProblems.value,
+  ...gitProblems.value,
+]));
+const problemCounts = computed(() => problems.value.reduce((result, problem) => { result[problem.severity]++; return result; }, { error: 0, warning: 0, info: 0 }));
+function replaceReportedProblems(match: (problem: CodeProblem) => boolean, additions: CodeProblem[] = []) {
+  reportedProblems.value = [...reportedProblems.value.filter(problem => !match(problem)), ...additions];
+}
+function reportProblem(source: ProblemSource, path: string, message: string, severity: ProblemSeverity = 'error', line = 1, column = 1, id = `${source}:${path}`) {
+  replaceReportedProblems(problem => problem.id === id, [{ id, path, line, column, severity, source, message }]);
+}
+function clearReportedSource(path: string, ...sources: ProblemSource[]) {
+  replaceReportedProblems(problem => problem.path === path && sources.includes(problem.source));
+}
+function clearFileProblems(path: string) {
+  editorProblems.value = { ...editorProblems.value, [path]: [] };
+  analysisProblems.value = { ...analysisProblems.value, [path]: [] };
+  replaceReportedProblems(problem => problem.path === path);
+}
+function editorDiagnosticsChanged(doc: FileDocument, diagnostics: import('../codeDiagnostics').EditorDiagnostic[]) {
+  editorProblems.value = { ...editorProblems.value, [doc.path]: diagnostics.map((item, index) => problemFromOffset(doc.content, doc.path, item.from, item.severity, item.message, item.source === 'JSON' ? 'JSON' : '语法', `editor:${doc.id}:${item.from}:${item.source}:${index}`, item.to)) };
+}
+function openProblem(problem: CodeProblem) {
+  panelOpen.value = true;
+  if (problem.source === 'Git' && /合并冲突/.test(problem.message)) {
+    const relative = relativeRemotePath(repository.value, problem.path);
+    const change = conflicts.value.find(item => item.path === relative);
+    void openGitManager('status', change);
+    return;
+  }
+  if (problem.from !== undefined) {
+    const restorePanel = panel.value, restoreOpen = panelOpen.value;
+    void openFile(problem.path, undefined, { line: problem.line, column: problem.column }).then(() => {
+      panel.value = restorePanel; panelOpen.value = restoreOpen;
+      nextTick(() => editorRefs.get(activeID.value)?.goToOffset(problem.from!, problem.to));
+    });
+    return;
+  }
+  void openFile(problem.path, undefined, { line: problem.line, column: problem.column });
+}
 const aiCommitLoading = ref(false);
+const aiCommitMetrics = ref<GitCommitMetrics>();
+let aiCommitController: AbortController | undefined;
+onBeforeUnmount(() => aiCommitController?.abort());
 const gitChangeView = ref<"list" | "tree">(remembered.gitView === "tree" ? "tree" : "list");
 const commitMessage = ref(remembered.commitMessage || "");
+const commitScope = ref<'all' | 'staged' | 'amend'>('staged');
 const gitRepositoryOpen = ref(true);
 const commitDropdown = ref<{ handleClose: () => void }>();
 const branchPopoverOpen = ref(false), branchLoading = ref(false), branchesLoaded = ref(false), branchError = ref("");
+const branchFilter = ref("");
+const recentWorkspaceBranches = ref<string[]>((() => { try { return JSON.parse(localStorage.getItem(`velin-recent-branches:${useAuthStore().user?.id || "local"}:${host.id}`) || "[]"); } catch { return []; } })());
+const branchMenu = ref<{ item: GitBranchInfo; x: number; y: number }>(), branchMenuElement = ref<HTMLElement>();
+function closeBranchMenu() { branchMenu.value = undefined; }
+function branchMenuKey(event: KeyboardEvent) { contextMenuKey(event, branchMenuElement.value, closeBranchMenu); }
 const workspaceBranches = ref<GitBranchInfo[]>([]);
+const workspaceRemotes = ref<GitRemote[]>([]);
+const workspaceBranchOverview = ref<GitBranchOverview>();
 const localBranches = computed(() => workspaceBranches.value.filter(item => !item.remote));
 const remoteBranches = computed(() => workspaceBranches.value.filter(item => item.remote));
+const normalizedBranchFilter = computed(() => branchFilter.value.trim().toLowerCase());
+const filteredLocalBranches = computed(() => {
+  const items = normalizedBranchFilter.value
+    ? localBranches.value.filter(item => item.current || item.name.toLowerCase().includes(normalizedBranchFilter.value))
+    : localBranches.value;
+  const order = new Map(recentWorkspaceBranches.value.map((name, index) => [name, index]));
+  return [...items].sort((left, right) => { if (left.current !== right.current) return left.current ? -1 : 1; const l = order.get(left.name), r = order.get(right.name); if (l !== undefined || r !== undefined) return l === undefined ? 1 : r === undefined ? -1 : l - r; return left.name.localeCompare(right.name); });
+});
+const filteredRemoteBranches = computed(() => {
+  const items = normalizedBranchFilter.value ? remoteBranches.value.filter(item => item.name.toLowerCase().includes(normalizedBranchFilter.value)) : remoteBranches.value;
+  const snapshot = new Map((workspaceBranchOverview.value?.remote || []).map(item => [item.name, item]));
+  return [...items].sort((left, right) => { const l = snapshot.get(left.name)?.default, r = snapshot.get(right.name)?.default; if (l !== r) return l ? -1 : 1; return left.name.localeCompare(right.name); });
+});
+const sidebarBranchGroups = computed(() => [
+  { key: "current", label: "当前分支", items: filteredLocalBranches.value.filter(item => item.current) },
+  { key: "recent", label: "最近使用", items: filteredLocalBranches.value.filter(item => !item.current && recentWorkspaceBranches.value.includes(item.name)) },
+  { key: "feature", label: "Feature 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && /^feature\//i.test(item.name)) },
+  { key: "release", label: "Release 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && /^release\//i.test(item.name)) },
+  { key: "other", label: "其他分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && !/^(feature|release)\//i.test(item.name)) },
+].filter(group => group.items.length));
 const fullGitRef = ref<{ confirmClose: () => Promise<boolean>; refresh: (silent?: boolean) => Promise<void>; saveCurrent: () => Promise<void>; selectTab: (tab: "status" | "history" | "branches") => void }>();
 const fullGitDirty = ref(false), fullGitBusy = ref(false);
 const gitTab = ref<"status" | "history" | "branches">("status");
@@ -119,30 +319,41 @@ function panelResizeKey(event: KeyboardEvent) {
   resizePanel(event.key === "Home" ? 180 : event.key === "End" ? panelMaximum() : panelWidth.value + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 50 : 10));
 }
 const quickOpen = ref(false);
+const quickOpenRecentOnly = ref(false);
 const quickQuery = ref("");
 const quickSelected = ref(0);
 const quickInput = ref<HTMLInputElement>();
+const quickDialog = ref<HTMLElement>();
+useDialogFocusTrap(() => quickOpen.value, () => quickDialog.value);
 const indexedFiles = ref<RemoteFileEntry[]>([]);
 const indexing = ref(false);
 const indexLimited = ref(false);
 const indexError = ref("");
 const indexDone = ref(false);
+const symbolScope = ref<'file' | 'project'>('file');
+const projectSymbols = ref<ProjectSymbolResult[]>([]);
+const projectSymbolsLoading = ref(false), projectSymbolsLimited = ref(false), projectSymbolsError = ref(''), projectSymbolQuery = ref('');
+let symbolController: AbortController | undefined;
 const editorRefs = new Map<string, InstanceType<typeof RemoteCodeEditor>>();
 let indexController: AbortController | undefined;
 let disposed = false;
 let gitRequest = 0;
 let gitRefreshInFlight: Promise<void> | undefined;
 let autoRefreshing = false;
+let autoRefreshQueued = false;
 let lastRemoteFetchAttempt = 0;
+let lastRemoteVersionCheck = 0;
 const REMOTE_FETCH_INTERVAL = 30_000;
 watch([gitBusy, fullGitBusy, fileMutationBusy], () => { gitRequest++; }, { flush: "sync" });
 const changes = computed(() => (gitStatus.value?.changes || []).filter(change => !isConflict(change)));
 const conflicts = computed(() => (gitStatus.value?.changes || []).filter(isConflict));
+const stagedChanges = computed(() => changes.value.filter(isStaged));
+const unstagedChanges = computed(() => changes.value.filter(hasUnstagedChanges));
+const commitCandidates = computed(() => commitScope.value === 'staged' ? stagedChanges.value : changes.value);
 const gitChangesByPath = computed(() => new Map((gitStatus.value?.changes || []).map(change => [joinRemotePath(repository.value, change.path), change])));
-const searchResults = computed(() => {
-  const query = (quickOpen.value ? quickQuery.value : treeFilter.value).toLowerCase().trim();
-  return indexedFiles.value.filter(file => !query || relativeRemotePath(props.rootPath, file.path).toLowerCase().includes(query)).slice(0, 80);
-});
+const recentFiles = ref<string[]>([]);
+try { const recent = JSON.parse(localStorage.getItem(`${stateKey}:recent-files`) || '[]'); if (Array.isArray(recent)) recentFiles.value = recent.filter(item => typeof item === 'string').slice(0, 100); } catch { /* Optional recent file list. */ }
+const searchResults = computed(() => rankQuickOpen(quickOpenRecentOnly.value ? indexedFiles.value.filter(entry => recentFiles.value.includes(entry.path)) : indexedFiles.value, quickOpen.value ? quickQuery.value : treeFilter.value, props.rootPath, recentFiles.value, 80));
 watch([quickQuery, searchResults], () => { quickSelected.value = 0; });
 function quickNavigate(event: KeyboardEvent) {
   if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
@@ -164,9 +375,37 @@ function setEditorRef(id: string, value: unknown) {
   if (value) editorRefs.set(id, value as InstanceType<typeof RemoteCodeEditor>);
   else editorRefs.delete(id);
 }
-function activateDocument(doc: Document) {
+function rememberRendered(doc: Document) {
+  renderedDocumentIDs.value = [doc.id, ...renderedDocumentIDs.value.filter(id => id !== doc.id)].slice(0, 6);
+}
+function activateDocument(doc: Document, recordNavigation = false) {
   activeID.value = doc.id;
+  rememberRendered(doc);
+  if (doc.kind === 'file' && !doc.loading && !doc.error) {
+    rememberRecent(doc.path);
+    if (recordNavigation && !navigatingHistory) recordNavigationPoint({ path: doc.path, line: doc.line, column: doc.column });
+  }
   nextTick(() => editorRefs.get(doc.id)?.focus());
+}
+function focusEditor() { if (activeDocument.value?.kind === 'file') editorRefs.get(activeID.value)?.focus(); else workspaceElement.value?.focus(); }
+function recordNavigationPoint(point: { path: string; line: number; column: number }) {
+  const current = navigationHistory.value[navigationIndex.value];
+  if (current?.path === point.path && current.line === point.line && current.column === point.column) return;
+  navigationHistory.value = [...navigationHistory.value.slice(0, navigationIndex.value + 1), point].slice(-100);
+  navigationIndex.value = navigationHistory.value.length - 1;
+}
+async function navigateHistory(direction: -1 | 1) {
+  const next = navigationIndex.value + direction;
+  const target = navigationHistory.value[next];
+  if (!target) return;
+  navigationIndex.value = next;
+  navigatingHistory = true;
+  try { await openFile(target.path, undefined, { line: target.line, column: target.column }, false); }
+  finally { navigatingHistory = false; }
+}
+function rememberRecent(path: string) {
+  recentFiles.value = [path, ...recentFiles.value.filter(item => item !== path)].slice(0, 100);
+  try { localStorage.setItem(`${stateKey}:recent-files`, JSON.stringify(recentFiles.value)); } catch { /* Optional recent file list. */ }
 }
 function invalidateIndex() { indexController?.abort(); indexDone.value = false; indexedFiles.value = []; }
 function refreshTree() { fileTree.value?.refresh(); invalidateIndex(); }
@@ -181,9 +420,15 @@ function deleteWarning(entry: RemoteFileEntry) {
 }
 function filesChanged(change: FileMutation) {
   if (change.kind === "rename" || change.kind === "move") {
-    for (const doc of documents.value) if (withinRemotePath(change.source, doc.path)) doc.path = change.destination! + doc.path.slice(change.source.length);
+    for (const doc of documents.value) {
+      if (!withinRemotePath(change.source, doc.path)) continue;
+      if (doc.kind === 'file') clearFileProblems(doc.path);
+      doc.path = change.destination! + doc.path.slice(change.source.length);
+    }
   } else if (change.kind === "delete") {
-    documents.value = documents.value.filter(doc => !withinRemotePath(change.source, doc.path));
+    const removed = documents.value.filter(doc => withinRemotePath(change.source, doc.path));
+    for (const doc of removed) if (doc.kind === 'file') clearFileProblems(doc.path);
+    documents.value = documents.value.filter(doc => !removed.includes(doc));
     if (!documents.value.some(doc => doc.id === activeID.value)) activeID.value = documents.value.at(-1)?.id || "";
   }
   if (diffPreview.value) {
@@ -198,61 +443,109 @@ function selectFile(entry: RemoteFileEntry) {
   if (entry.symlink) { ElMessage.info("符号链接请通过 SFTP 或终端处理"); return; }
   if (!entry.directory) void openFile(entry.path, entry.size);
 }
-async function openFile(path: string, size?: number, location?: { line: number; column: number }) {
+async function openFile(path: string, size?: number, location?: { line: number; column: number }, recordLocation = true) {
   if (fileMutationBusy.value) return;
+  if (!location && recordLocation && !navigatingHistory) {
+    const active = activeDocument.value;
+    if (active?.kind === "file" && active.path !== path) recordNavigationPoint({ path: active.path, line: active.line, column: active.column });
+  }
   if (window.innerWidth <= 640) panelOpen.value = false;
   const existing = documents.value.find(doc => doc.kind === "file" && doc.path === path);
-  if (existing) { activateDocument(existing); if (location) nextTick(() => editorRefs.get(existing.id)?.goTo(location.line, location.column)); return; }
-  if (size !== undefined && size > 2 * 1024 * 1024) { ElMessage.warning("文件超过 2 MiB 在线编辑上限"); return; }
-  const doc = reactive<FileDocument>({ id: `file:${++documentSequence}`, kind: "file", path, content: "", saved: "", version: "", loading: true, saving: false, error: "", conflict: false, line: 1, column: 1, scroll: 0 });
+  if (existing) {
+    activateDocument(existing);
+    if (location) {
+      existing.line = location.line; existing.column = location.column;
+      if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, ...location });
+      nextTick(() => editorRefs.get(existing.id)?.goTo(location.line, location.column));
+    } else if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, line: existing.line, column: existing.column });
+    return;
+  }
+  const large = size !== undefined && size > 2 * 1024 * 1024;
+  if (large) ElMessage.info("文件超过 2 MiB，将以只读方式预览前 2 MiB");
+  const doc = reactive<FileDocument>({ id: `file:${++documentSequence}`, kind: "file", path, content: "", saved: "", version: "", statVersion: undefined, loading: true, saving: false, error: "", conflict: false, remoteChanged: false, remoteMissing: false, readOnly: large, line: 1, column: 1, scroll: 0, symbols: [] });
   documents.value.push(doc);
   activateDocument(doc);
-  await loadDocument(doc);
-  if (location) { doc.line = location.line; doc.column = location.column; await nextTick(); editorRefs.get(doc.id)?.goTo(location.line, location.column); }
+  await loadDocument(doc, large);
+  if (location) { doc.line = location.line; doc.column = location.column; if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, ...location }); await nextTick(); editorRefs.get(doc.id)?.goTo(location.line, location.column); }
 }
-async function loadDocument(doc: FileDocument) {
+async function loadDocument(doc: FileDocument, allowOversize = false) {
   doc.loading = true; doc.error = ""; doc.saveError = "";
   try {
-    const text = await files.read(doc.path);
-    doc.content = text.content; doc.saved = text.content; doc.version = text.version; doc.conflict = false; doc.recovery = undefined; doc.indent ??= detectIndent(text.content);
-  } catch (error) { doc.error = message(error); }
+    const text = await files.read(doc.path, allowOversize);
+    doc.content = text.content; doc.saved = text.content; doc.version = text.version; doc.statVersion = text.statVersion; doc.conflict = false; doc.remoteChanged = false; doc.remoteMissing = false; doc.metadataWarning = undefined; doc.recovery = undefined; doc.indent ??= detectIndent(text.content); doc.readOnly = allowOversize || false;
+    rememberRecent(doc.path);
+  } catch (error) {
+    if (isRemoteFileMissing(error)) { doc.remoteMissing = true; doc.error = "远程文件已删除"; }
+    else doc.error = message(error);
+  }
   finally { doc.loading = false; }
 }
 async function reloadDocument(doc: FileDocument) {
+  if (doc.readOnly) {
+    try { await ElMessageBox.confirm('只读预览会重新读取远程文件的最新前 2 MiB。', '重新加载只读预览', { confirmButtonText: '重新加载', cancelButtonText: '取消', closeOnClickModal: false }); } catch { return; }
+    await loadDocument(doc, true); return;
+  }
   if (isDirty(doc)) {
     try { await ElMessageBox.confirm("重新加载会放弃该文件尚未保存的修改。", "重新加载文件", { confirmButtonText: "重新加载", cancelButtonText: "取消", type: "warning", closeOnClickModal: false }); }
     catch { return; }
   }
-  await loadDocument(doc);
+  if (isDirty(doc) && !doc.readOnly) await addWorkspaceSnapshot(stateKey, doc.path, doc.content, doc.version, '重新加载前').catch(() => undefined);
+  await loadDocument(doc, Boolean(doc.readOnly));
 }
 async function saveDocument(doc: FileDocument): Promise<boolean> {
+  if (doc.readOnly) { ElMessage.warning("只读预览不能保存，请通过终端或 SFTP 处理超大文件"); return false; }
   if (fileMutationBusy.value) { ElMessage.info("文件操作正在进行，请稍后保存"); return false; }
-  if (doc.loading || doc.saving || doc.error || !isDirty(doc)) return !isDirty(doc);
-  const content = doc.content;
-  const empty = !content && Boolean(doc.saved);
-  if (empty) {
-    try { await ElMessageBox.confirm("保存后远程文件将变为 0 字节，确认清空？", "保存空文件", { confirmButtonText: "确认清空", cancelButtonText: "取消", type: "warning" }); }
-    catch { return false; }
-  }
-  doc.saving = true; doc.saveError = "";
-  try {
-    const result = await files.save(doc.path, content, doc.version, empty);
-    doc.saved = content; doc.version = result.version; doc.conflict = false; doc.savedAt = Date.now();
-    if (repository.value) void refreshGit(false);
-    return true;
-  } catch (error) {
-    doc.saveError = message(error);
-    if (error instanceof ApiError && error.status === 409) {
-      doc.conflict = true;
-      ElMessage.warning("远程文件已变化，未覆盖。请比较远程版本后重新加载或合并。");
-    } else ElMessage.error(message(error));
-    return false;
-  } finally { doc.saving = false; }
+  if (doc.loading || doc.error || doc.remoteMissing) return false;
+  const running = activeSaves.get(doc.id);
+  if (running) { await running; return isDirty(doc) ? saveDocument(doc) : true; }
+  if (!isDirty(doc) || doc.conflict) return !isDirty(doc);
+  const task: Promise<boolean> = (async () => {
+    doc.saving = true; doc.saveError = "";
+    try {
+      while (isDirty(doc) && !doc.conflict && !doc.remoteMissing) {
+        const content = doc.content, previous = doc.saved, version = doc.version;
+        const empty = !content && Boolean(previous);
+        if (empty) {
+          try { await ElMessageBox.confirm("保存后远程文件将变为 0 字节，确认清空？", "保存空文件", { confirmButtonText: "确认清空", cancelButtonText: "取消", type: "warning" }); }
+          catch { return false; }
+        }
+        const result = await files.save(doc.path, content, version, empty);
+        await addWorkspaceSnapshot(stateKey, doc.path, previous, version, '保存前版本').catch(() => undefined);
+        doc.saved = content; doc.version = result.version; doc.statVersion = result.statVersion; doc.conflict = false; doc.remoteChanged = false; doc.remoteMissing = false; doc.savedAt = Date.now(); doc.metadataWarning = result.metadataWarning;
+        if (result.metadataWarning) ElMessage.warning({ message: result.metadataWarning, duration: 7000 });
+      }
+      if (repository.value) void refreshGit(false);
+      return !isDirty(doc);
+    } catch (error) {
+      if (isRemoteFileMissing(error)) {
+        doc.remoteMissing = true; doc.saveError = "远程文件已删除，修改仍保留在编辑器中";
+        ElMessage.warning("远程文件已删除，可将当前内容另存为新文件或恢复历史快照");
+      } else {
+        doc.saveError = message(error);
+        if (error instanceof ApiError && error.status === 409) {
+          doc.conflict = true;
+          ElMessage.warning("远程文件已变化，未覆盖。请比较远程版本后重新加载或合并。");
+        } else if (!isRemoteFileMissing(error)) ElMessage.error(message(error));
+      }
+      return false;
+    } finally { doc.saving = false; activeSaves.delete(doc.id); }
+  })();
+  activeSaves.set(doc.id, task);
+  return task;
 }
 async function saveAll() {
   if (fullGitDirty.value) { await fullGitRef.value?.saveCurrent(); if (fullGitDirty.value) return false; }
-  for (const doc of [...dirtyDocuments.value]) if (!(await saveDocument(doc))) return false;
-  return true;
+  const queue = [...dirtyDocuments.value];
+  let failed = false, cursor = 0;
+  const worker = async () => {
+    while (!failed) {
+      const index = cursor++;
+      if (index >= queue.length) return;
+      if (!(await saveDocument(queue[index]!))) failed = true;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+  return !failed && !dirtyDocuments.value.length;
 }
 async function confirmDocumentClose(doc: Document) {
   if (doc.kind === "file" && doc.saving) return false;
@@ -268,8 +561,74 @@ async function confirmDocumentClose(doc: Document) {
 async function closeDocument(doc: Document) {
   if (!(await confirmDocumentClose(doc))) return;
   const index = documents.value.indexOf(doc);
+  if (doc.kind === 'file') clearFileProblems(doc.path);
   documents.value.splice(index, 1);
+  renderedDocumentIDs.value = renderedDocumentIDs.value.filter(id => id !== doc.id);
+  recentlyClosed.value = [{ path: doc.path, line: doc.line, column: doc.column }, ...recentlyClosed.value].slice(0, 20);
   if (activeID.value === doc.id) activeID.value = documents.value[Math.min(index, documents.value.length - 1)]?.id || "";
+}
+async function closeDocuments(targets: Document[]) {
+  for (const doc of [...targets]) await closeDocument(doc);
+}
+async function closeOtherDocuments(doc: Document) {
+  await closeDocuments(documents.value.filter(item => item.id !== doc.id && !pinnedDocuments.value.includes(item.path)));
+  activateDocument(doc);
+}
+async function closeDocumentsToRight(doc: Document) {
+  const index = documents.value.findIndex(item => item.id === doc.id);
+  if (index < 0) return;
+  await closeDocuments(documents.value.slice(index + 1).filter(item => !pinnedDocuments.value.includes(item.path)));
+  activateDocument(doc);
+}
+function togglePinned(doc: Document) {
+  pinnedDocuments.value = pinnedDocuments.value.includes(doc.path) ? pinnedDocuments.value.filter(path => path !== doc.path) : [...pinnedDocuments.value, doc.path];
+  tabMenu.value = undefined;
+}
+function toggleMarkdownPreview(doc: Document) {
+  if (doc.kind !== 'file' || (doc.language || codeLanguageId(doc.path)) !== 'markdown') return;
+  doc.markdownPreview = !doc.markdownPreview;
+  schedulePersist();
+  nextTick(() => doc.markdownPreview ? undefined : editorRefs.get(doc.id)?.focus());
+}
+async function showTabMenu(event: MouseEvent, doc: Document) {
+  event.preventDefault();
+  tabMenu.value = { doc, x: event.clientX, y: event.clientY };
+  await nextTick();
+  if (tabMenu.value && tabMenuElement.value) {
+    const position = contextMenuPosition(tabMenu.value, tabMenuElement.value);
+    tabMenu.value = { ...tabMenu.value, ...position };
+    tabMenuElement.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }
+}
+async function runTabMenu(action: 'close' | 'others' | 'left' | 'right' | 'all' | 'pin' | 'copy-path' | 'copy-relative' | 'reopen' | 'reload' | 'reveal') {
+  const target = tabMenu.value?.doc;
+  tabMenu.value = undefined;
+  if (!target) return;
+  if (action === 'close') await closeDocument(target);
+  else if (action === 'others') await closeOtherDocuments(target);
+  else if (action === 'left') {
+    const index = documents.value.findIndex(item => item.id === target.id);
+    await closeDocuments(documents.value.slice(0, index).filter(item => !pinnedDocuments.value.includes(item.path)));
+    activateDocument(target);
+  }
+  else if (action === 'right') await closeDocumentsToRight(target);
+  else if (action === 'all') await closeDocuments(documents.value.filter(doc => !pinnedDocuments.value.includes(doc.path)));
+  else if (action === 'pin') togglePinned(target);
+  else if (action === 'copy-path' || action === 'copy-relative') {
+    try { await navigator.clipboard.writeText(action === 'copy-path' ? target.path : relativeRemotePath(props.rootPath, target.path)); ElMessage.success('路径已复制'); }
+    catch { ElMessage.error('复制失败，请检查浏览器剪贴板权限'); }
+  } else if (action === 'reopen') reopenClosedDocument();
+  else if (action === 'reload') await reloadDocument(target);
+  else if (action === 'reveal') { panel.value = 'files'; panelOpen.value = true; await fileTree.value?.reveal(target.path); }
+}
+function cycleDocument(direction: number) {
+  if (documents.value.length < 2) return;
+  const index = documents.value.findIndex(doc => doc.id === activeID.value);
+  activateDocument(documents.value[(index + direction + documents.value.length) % documents.value.length]!);
+}
+function reopenClosedDocument() {
+  const entry = recentlyClosed.value.shift();
+  if (entry) void openFile(entry.path, undefined, { line: entry.line, column: entry.column });
 }
 async function confirmClose() {
   if (fileMutationBusy.value) { ElMessage.info("文件操作正在进行，请稍后关闭"); return false; }
@@ -331,11 +690,20 @@ async function refreshGit(connect = true, silent = false, fetchRemote = false): 
   gitRefreshInFlight = task;
   try { await task; } finally { gitRefreshInFlight = undefined; }
 }
-async function gitOperation(key: string, operation: () => Promise<unknown>, success: string) {
+async function gitOperation(key: string, operation: () => Promise<unknown>, success: string, confirmed = false) {
   if (gitLoading.value && gitRefreshInFlight) await gitRefreshInFlight;
   if (props.locked || disposed) return;
   if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) { ElMessage.info("请等待当前操作完成后重试"); return; }
   if (fullGitDirty.value) { ElMessage.warning("请先保存或关闭正在编辑的合并文件"); return; }
+  if (!confirmed && key.endsWith('-all')) {
+    const count = key === 'stage-all' ? unstagedChanges.value.length : stagedChanges.value.length;
+    if (count > 1) {
+      const action = key === 'stage-all' ? '暂存' : '取消暂存';
+      try {
+        await ElMessageBox.confirm(`将${action} ${count} 个文件。未跟踪目录会保留其内部路径，部分操作后的回滚需要在终端使用 git 命令。`, `${action}多个文件`, { confirmButtonText: `${action}全部`, cancelButtonText: '取消', closeOnClickModal: false });
+      } catch { return; }
+    }
+  }
   gitBusy.value = key; gitProgress.value = ""; gitOperationError.value = "";
   try {
     const result = await operation();
@@ -347,6 +715,50 @@ async function gitOperation(key: string, operation: () => Promise<unknown>, succ
     await gitChanged();
   }
   finally { gitBusy.value = ""; gitProgress.value = ""; }
+}
+function wait(milliseconds: number) {
+  return new Promise<void>(resolve => window.setTimeout(resolve, milliseconds));
+}
+async function runGitTask(action: string, input: Record<string, unknown> = {}, progress = ""): Promise<string> {
+  if (!repository.value) throw new Error("当前目录不是 Git 仓库");
+  gitProgress.value = progress || operationLabel(action);
+  let task: GitTask = await git.task(repository.value, action, input);
+  while (["queued", "running", "cancel_requested"].includes(task.status)) {
+    if (task.progress) gitProgress.value = task.progress;
+    await wait(task.status === "queued" ? 350 : task.status === "cancel_requested" ? 1_000 : 650);
+    if (disposed || props.locked) throw new Error("编辑器已关闭；Git 任务会继续在后台执行，可在 Git 管理的任务记录中查看");
+    task = await git.taskStatus(task.id);
+  }
+  if (task.status === "failed") throw new Error(task.error || task.output || `${operationLabel(action)}失败`);
+  if (task.status === "unknown") throw new Error(task.error || "Git 操作状态未知，请刷新仓库后确认结果");
+  if (task.status === "canceled") throw new Error("Git 操作已取消，尚未执行");
+  return task.output || "";
+}
+async function setChangeStaged(change: GitChange, staged: boolean) {
+  if (!repository.value) return;
+  await gitOperation(staged ? `stage:${change.path}` : `unstage:${change.path}`, async () => {
+    if (staged) return git.stage(repository.value, change.path);
+    const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+    return git.unstageFallback(repository.value, change.path, capabilities?.capabilities.restore !== false);
+  }, staged ? `已暂存 ${change.path}` : `已取消暂存 ${change.path}`);
+}
+async function toggleChangeGroup(staged: boolean, confirmed = false) {
+  if (!repository.value) return;
+  const count = staged ? stagedChanges.value.length : unstagedChanges.value.length;
+  if (!count) return;
+  const affected = staged ? stagedChanges.value : unstagedChanges.value;
+  if (affected.length > 1 && !confirmed) {
+    const paths = affected.slice(0, 8).map(change => change.path).join('\n');
+    try {
+      await ElMessageBox.confirm(`即将${staged ? '取消暂存' : '暂存'} ${count} 个文件：\n${paths}${count > 8 ? `\n…另有 ${count - 8} 个文件` : ''}`, staged ? '批量取消暂存' : '批量暂存', { confirmButtonText: staged ? '取消暂存全部' : '暂存全部', cancelButtonText: '取消', closeOnClickModal: false });
+      confirmed = true;
+    } catch { return; }
+  }
+  await gitOperation(staged ? "unstage-all" : "stage-all", async () => {
+    if (!staged) return git.stage(repository.value);
+    const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+    return git.unstageFallback(repository.value, undefined, capabilities?.capabilities.restore !== false);
+  }, staged ? `已取消暂存 ${count} 个文件` : `已暂存 ${count} 个文件`, confirmed);
 }
 async function gitChanged() {
     await refreshGit(false);
@@ -360,29 +772,77 @@ async function gitChanged() {
     }
 }
 async function refreshCleanFiles() {
-  await Promise.all(documents.value.filter((doc): doc is FileDocument => doc.kind === "file" && !isDirty(doc) && !doc.loading && !doc.saving && !doc.recovery).map(async doc => {
-    try {
-      const path = doc.path;
-      const text = await files.read(path);
-      if (doc.path === path && !isDirty(doc) && !doc.saving && text.version !== doc.version) {
-        doc.content = text.content; doc.saved = text.content; doc.version = text.version; doc.conflict = false;
-      }
-    } catch { /* Deleted files remain visible until explicitly reloaded. */ }
-  }));
+  const candidates = documents.value.filter((doc): doc is FileDocument => doc.kind === "file" && !isDirty(doc) && !doc.loading && !doc.saving && !doc.recovery);
+  for (let start = 0; start < candidates.length; start += 200) {
+    const batch = candidates.slice(start, start + 200);
+    const response = await files.versions(batch.map(doc => doc.path), sessionId);
+    const byPath = new Map(response.files.map(item => [item.path, item]));
+    for (const doc of batch) {
+      const latest = byPath.get(doc.path);
+      if (!latest || latest.error) continue;
+      if (!latest.exists) { doc.remoteMissing = true; continue; }
+      doc.remoteMissing = false;
+      if (!latest.version || latest.version === doc.statVersion) continue;
+      try {
+        const text = await files.read(doc.path, Boolean(doc.readOnly));
+        if (!isDirty(doc) && !doc.saving) {
+          doc.content = text.content; doc.saved = text.content; doc.version = text.version; doc.statVersion = text.statVersion || latest.version; doc.conflict = false; doc.remoteMissing = false;
+        }
+      } catch (error) { if (isRemoteFileMissing(error) && !isDirty(doc)) doc.remoteMissing = true; }
+    }
+  }
+  remoteCheckLabel.value = `远程检查 ${new Date().toLocaleTimeString()}`;
+}
+async function checkRemoteChanges(force = false) {
+  if (!force && Date.now() - lastRemoteVersionCheck < 5_000) return;
+  lastRemoteVersionCheck = Date.now();
+  const candidates = documents.value.filter((doc): doc is FileDocument => doc.kind === 'file' && !doc.loading && !doc.saving && isDirty(doc) && !doc.conflict);
+  for (let start = 0; start < candidates.length; start += 200) {
+    const batch = candidates.slice(start, start + 200);
+    const response = await files.versions(batch.map(doc => doc.path), sessionId);
+    const byPath = new Map(response.files.map(item => [item.path, item]));
+    for (const doc of batch) {
+      const latest = byPath.get(doc.path);
+      if (!latest || latest.error) continue;
+      if (!latest.exists) { doc.remoteMissing = true; continue; }
+      doc.remoteMissing = false;
+      if (latest.version && doc.statVersion && latest.version !== doc.statVersion) doc.remoteChanged = true;
+    }
+  }
+}
+function adoptRemote(doc: FileDocument) {
+  void files.read(doc.path, Boolean(doc.readOnly)).then(remote => {
+    doc.content = remote.content; doc.saved = remote.content; doc.version = remote.version; doc.statVersion = remote.statVersion; doc.conflict = false; doc.remoteChanged = false; doc.recovery = undefined;
+  }).catch(error => ElMessage.error(message(error)));
+}
+function projectChanged(path?: string) {
+  invalidateIndex();
+  fileTree.value?.refresh();
+  for (const doc of documents.value.filter((item): item is FileDocument => item.kind === 'file' && (!path || item.path === path))) {
+    if (!isDirty(doc)) void reloadDocumentSilently(doc); else doc.remoteChanged = true;
+  }
+  if (repository.value) void refreshGit(false);
+}
+async function reloadDocumentSilently(doc: FileDocument) {
+  try { const remote = await files.read(doc.path, Boolean(doc.readOnly)); doc.content = remote.content; doc.saved = remote.content; doc.version = remote.version; doc.statVersion = remote.statVersion; doc.conflict = false; doc.remoteChanged = false; doc.remoteMissing = false; }
+  catch (error) { if (isRemoteFileMissing(error)) doc.remoteMissing = true; }
 }
 type CommitAction = "commit" | "amend" | "push" | "sync";
 async function commit(action: CommitAction = "commit") {
+  if (gitLoading.value && gitRefreshInFlight) await gitRefreshInFlight;
+  if (props.locked || disposed) return;
   const text = commitMessage.value.trim();
   if (!text) return ElMessage.warning("请输入提交说明");
   if (conflicts.value.length) return ElMessage.warning("请先处理冲突");
-  if (action !== "amend" && !changes.value.length) return ElMessage.warning("没有可提交的更改");
+  if (action !== "amend" && !commitCandidates.value.length) return ElMessage.warning(commitScope.value === 'staged' ? "暂存区没有可提交的更改" : "没有可提交的更改");
   if (action === "sync" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再同步代码");
   const success = action === "amend" ? "上次提交已修改" : action === "push" ? "提交已创建并推送" : action === "sync" ? "提交已创建并同步" : "提交已创建";
   let pulledLatest = false;
   await gitOperation(`commit-${action}`, async () => {
     if (gitStatus.value?.tracking) {
       gitProgress.value = "正在检查远程是否有更新…";
-      await git.fetch(repository.value, gitStatus.value.tracking);
+      const remote = gitStatus.value.tracking.split("/", 1)[0];
+      await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程是否有更新…");
       lastRemoteFetchAttempt = Date.now();
       const current = await git.status(repository.value);
       updateGitStatus(current);
@@ -398,18 +858,17 @@ async function commit(action: CommitAction = "commit") {
           ElMessage.warning("请先保存或关闭未保存的文件，再拉取远程更新");
           return false;
         }
-        await git.pull(repository.value);
+        await runGitTask("pull", {}, "正在拉取最新代码…");
         pulledLatest = true;
         return false;
       }
     }
-    if (changes.value.length) { gitProgress.value = "正在准备全部更改…"; await git.stage(repository.value); }
     gitProgress.value = "正在创建提交…";
-    await git.commit(repository.value, text, action === "amend");
+    await runGitTask("commit", { message: text, amend: action === "amend", stagedOnly: commitScope.value === "staged" }, "正在创建提交…");
     commitMessage.value = "";
     try {
-      if (action === "sync") { gitProgress.value = "提交已创建，正在拉取…"; await git.pull(repository.value); }
-      if (action === "push" || action === "sync") { gitProgress.value = "提交已创建，正在推送…"; await git.push(repository.value); }
+      if (action === "sync") { gitProgress.value = "提交已创建，正在拉取…"; await runGitTask("pull", {}, "提交已创建，正在拉取…"); }
+      if (action === "push" || action === "sync") { gitProgress.value = "提交已创建，正在推送…"; await runGitTask("push", {}, "提交已创建，正在推送…"); }
     } catch (error) { throw new Error(`提交已创建，后续同步未完成。请刷新状态后使用推送或拉取继续，无需重复提交。\n${message(error)}`); }
   }, success);
   if (pulledLatest) ElMessage.success("已拉取最新代码，请检查变更后重新提交");
@@ -427,11 +886,12 @@ async function sync(direction: "pull" | "push") {
   if (direction === "pull" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再拉取更新");
   await gitOperation(direction, async () => {
     if (direction === "pull" && gitStatus.value?.tracking) {
-      await git.fetch(repository.value, gitStatus.value.tracking);
+      const remote = gitStatus.value.tracking.split("/", 1)[0];
+      await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程更新…");
       lastRemoteFetchAttempt = Date.now();
       updateGitStatus(await git.status(repository.value));
     }
-    await git[direction](repository.value);
+    await runGitTask(direction, {}, direction === "pull" ? "正在拉取更新…" : "正在推送提交…");
   }, direction === "pull" ? "已拉取更新" : "已推送提交");
 }
 function toggleGitChangeView() {
@@ -440,13 +900,30 @@ function toggleGitChangeView() {
 async function loadBranches() {
   if (!repository.value || branchLoading.value) return;
   branchLoading.value = true; branchError.value = "";
-  try { workspaceBranches.value = await git.branches(repository.value); branchesLoaded.value = true; }
+  try {
+    const [branches, remotes, overview] = await Promise.all([git.branches(repository.value), git.remotes(repository.value), git.branchOverview(repository.value).catch(() => undefined)]);
+    workspaceBranches.value = branches;
+    workspaceRemotes.value = remotes;
+    workspaceBranchOverview.value = overview;
+    branchesLoaded.value = true;
+  }
   catch (error) { branchError.value = message(error); }
   finally { branchLoading.value = false; }
+}
+async function branchMergePreview(item: GitBranchInfo) {
+  if (!repository.value) throw new Error("当前目录不是 Git 仓库");
+  const snapshot = await git.branchOverview(repository.value, undefined, item.name);
+  workspaceBranchOverview.value = snapshot;
+  if (!snapshot.preview) throw new Error("无法读取来源分支相对当前分支的差异");
+  return snapshot.preview;
 }
 async function toggleBranchPopover() {
   if (branchPopoverOpen.value) { branchPopoverOpen.value = false; return; }
   await loadBranches();
+  if (!branchesLoaded.value && branchError.value) {
+    ElMessage.error(branchError.value);
+    return;
+  }
   branchPopoverOpen.value = true;
 }
 async function switchWorkspaceBranch(item: GitBranchInfo) {
@@ -459,12 +936,94 @@ async function switchWorkspaceBranch(item: GitBranchInfo) {
   branchPopoverOpen.value = false;
   await gitOperation(
     "switch-branch",
-    () => item.remote && !existing
-      ? git.switchRemoteBranch(repository.value, item.name)
-      : git.switchBranch(repository.value, existing?.name || item.name),
+    async () => {
+      const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+      const fallback = capabilities?.capabilities.switch === false;
+      await runGitTask(fallback ? "checkout" : "switch", item.remote && !existing ? { branch: item.name, track: true } : { branch: existing?.name || item.name }, `正在切换到 ${existing?.name || localName}…`);
+    },
     `已切换到 ${existing?.name || localName}`,
   );
+  rememberWorkspaceBranch(existing?.name || localName);
   await loadBranches();
+}
+function rememberWorkspaceBranch(name: string) {
+  const next = [name, ...recentWorkspaceBranches.value.filter(item => item !== name)].slice(0, 8);
+  recentWorkspaceBranches.value = next;
+  try { localStorage.setItem(`velin-recent-branches:${useAuthStore().user?.id || "local"}:${host.id}`, JSON.stringify(next)); } catch { /* Optional preference. */ }
+}
+function branchOverviewFor(name: string, remote = false) {
+  return (remote ? workspaceBranchOverview.value?.remote : workspaceBranchOverview.value?.local)?.find(item => item.name === name);
+}
+async function createWorkspaceBranch(item?: GitBranchInfo) {
+  const source = item?.name || gitStatus.value?.branch || "HEAD";
+  let name: string;
+  try {
+    const result = await ElMessageBox.prompt(`将基于“${source}”创建并切换到新分支。`, "新建分支", { confirmButtonText: "创建并切换", cancelButtonText: "取消", inputPlaceholder: "例如 feature/search", inputValidator: value => Boolean(value?.trim()) || "请输入分支名称", closeOnClickModal: false });
+    name = result.value.trim();
+  } catch { return; }
+  branchPopoverOpen.value = false;
+  await gitOperation("create-branch", () => runGitTask("create-branch", { branch: name, from: source }, `正在从 ${source} 创建 ${name}…`), `已从 ${source} 创建并切换到 ${name}`);
+  rememberWorkspaceBranch(name);
+  await loadBranches();
+}
+async function showBranchMenu(event: MouseEvent, item: GitBranchInfo) {
+  event.preventDefault(); event.stopPropagation();
+  closeTabMenu();
+  branchMenu.value = { item, x: event.clientX, y: event.clientY };
+  await nextTick();
+  if (branchMenu.value && branchMenuElement.value) {
+    const position = contextMenuPosition(branchMenu.value, branchMenuElement.value);
+    branchMenu.value = { ...branchMenu.value, ...position };
+    branchMenuElement.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }
+}
+async function runBranchMenu(action: 'switch' | 'create' | 'merge' | 'delete') {
+  const item = branchMenu.value?.item;
+  branchMenu.value = undefined;
+  if (!item) return;
+  if (action === 'switch') { await switchWorkspaceBranch(item); return; }
+  if (action === 'create') { await createWorkspaceBranch(item); return; }
+  branchPopoverOpen.value = false;
+  if (dirtyDocuments.value.length) { ElMessage.warning('请先保存或关闭未保存的文件，再执行分支操作'); return; }
+  if (action === 'merge') {
+    const current = gitStatus.value?.branch;
+    if (!current || item.current) return;
+    if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) { ElMessage.info('请等待当前操作完成后重试'); return; }
+    if (item.remote) {
+      await ElMessage.warning("远程跟踪分支不能直接作为本地分支合并。请先切换或创建对应的本地分支后再合并。");
+      return;
+    }
+    let preview;
+    try { preview = await branchMergePreview(item); }
+    catch (error) { ElMessage.error(error instanceof Error ? error.message : "无法读取分支差异"); return; }
+    const details = preview.commits.slice(0, 6).map(commit => `• ${commit.hash} ${commit.subject}`).join("\n") || "";
+    try {
+      await ElMessageBox.confirm(`将“${item.name}”合并到“${current}”。\n来源领先 ${preview.ahead} 个提交，来源落后 ${preview.behind} 个提交。${preview.ahead === 0 ? "\n当前分支已包含来源分支，没有新的提交。" : ""}${details ? `\n\n${details}` : ""}`, '合并分支预览', { confirmButtonText: '合并', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false });
+    } catch { return; }
+    await gitOperation('merge-branch', () => runGitTask('merge', { branch: item.name }, `正在合并 ${item.name} 到 ${current}…`), `已将 ${item.name} 合并到 ${current}`);
+    return;
+  }
+  if (item.remote) {
+    const parts = gitRemoteBranchParts(item.name, workspaceRemotes.value);
+    if (!parts) { ElMessage.error('无法识别该远程分支所属的远程仓库，请刷新分支后重试'); return; }
+    const { remote: remoteName, branch: remoteBranch } = parts;
+    try {
+      await ElMessageBox.confirm(`从远程仓库“${remoteName}”永久删除分支“${remoteBranch}”？此操作会删除远端引用。`, '删除远程分支', { confirmButtonText: '删除远程分支', cancelButtonText: '取消', type: 'error', closeOnClickModal: false });
+    } catch { return; }
+    await gitOperation('delete-remote-branch', async () => { await runGitTask('push', { remote: remoteName, branch: remoteBranch, delete: true }, `正在删除远程分支 ${item.name}…`); }, '远程分支已删除');
+    await loadBranches();
+    return;
+  }
+  if (item.current) { ElMessage.warning('当前分支不能删除'); return; }
+  try {
+    await ElMessageBox.confirm(`删除本地分支“${item.name}”？只允许删除已合并提交；未合并分支会被 Git 拒绝并保留。`, '删除本地分支', { confirmButtonText: '删除分支', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false });
+  } catch { return; }
+  await gitOperation('delete-branch', () => runGitTask('delete-branch', { branch: item.name }, `正在删除 ${item.name}…`), `已删除 ${item.name}`);
+  await loadBranches();
+}
+async function branchMenuAction(action: 'switch' | 'create' | 'merge' | 'delete') {
+  await runBranchMenu(action);
+  closeBranchMenu();
 }
 async function beforeFullGitOperation() {
   if (gitBusy.value || fileMutationBusy.value) return false;
@@ -483,14 +1042,73 @@ async function generateCommitMessage() {
   if (conflicts.value.length) { ElMessage.warning("请先处理合并冲突，再生成提交说明"); return; }
   if (!changes.value.length) { ElMessage.warning("没有可分析的代码变更"); return; }
   aiCommitLoading.value = true; gitBusy.value = "ai-commit";
+  const controller = new AbortController();
+  aiCommitController = controller; aiCommitMetrics.value = undefined;
   try {
     if (!(await git.connect()).aiConfigured) { ElMessage.warning("请先在设置中配置 AI 模型"); return; }
-    const result = await git.generateCommitMessage(repository.value, gitStatus.value?.branch || "HEAD");
+    controller.signal.throwIfAborted();
+    const result = await git.generateCommitMessage(repository.value, controller.signal);
+    controller.signal.throwIfAborted();
     commitMessage.value = result.message;
+    aiCommitMetrics.value = result.metrics;
     ElMessage.success("已生成提交说明，可编辑后提交");
-  } catch (error) { ElMessage.error(message(error)); }
-  finally { aiCommitLoading.value = false; gitBusy.value = ""; }
+  } catch (error) { if (!controller.signal.aborted) ElMessage.error(message(error)); }
+  finally { aiCommitController = undefined; aiCommitLoading.value = false; gitBusy.value = ""; }
 }
+async function loadProjectSymbols(force = false) {
+  if (projectSymbolsLoading.value) return;
+  if (!force && projectSymbolResult && !repository.value) return;
+  symbolController?.abort();
+  symbolController = new AbortController();
+  const signal = symbolController.signal;
+  projectSymbolsLoading.value = true; projectSymbolsError.value = ""; projectSymbolsLimited.value = false;
+  try {
+    if (!repository.value) {
+      if (!indexDone.value || !indexedFiles.value.length) await indexFiles();
+      if (signal.aborted) return;
+      const candidates = indexedFiles.value.filter(entry => {
+      const language = codeLanguageId(entry.path);
+      return language !== "plaintext" && !["yaml", "toml", "properties"].includes(language);
+      }).slice(0, 250);
+      projectSymbolsLimited.value = indexedFiles.value.length > candidates.length;
+      const results: ProjectSymbolResult[] = [];
+      let cursor = 0;
+      const worker = async () => {
+        while (!signal.aborted) {
+          const index = cursor++;
+          if (index >= candidates.length) return;
+          const entry = candidates[index]!;
+          try {
+            const text = await files.read(entry.path);
+            if (text.truncated || text.content.length > 256 * 1024) { projectSymbolsLimited.value = true; return; }
+            const symbols = extractCodeSymbols(text.content, codeLanguageId(entry.path));
+            results.push(...symbols.slice(0, 120).map(symbol => ({ ...symbol, path: entry.path })));
+          } catch { /* A removed or unreadable file does not stop project symbols. */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, candidates.length) }, worker));
+      if (signal.aborted) return;
+      projectSymbolResult = results.sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line).slice(0, 3000);
+      projectSymbolsLimited.value ||= results.length > projectSymbolResult.length;
+      projectSymbols.value = projectSymbolResult;
+      return;
+    }
+    const query = projectSymbolQuery.value.trim();
+    const response = await api<{ root: string; version: string; symbols: ProjectSymbolResult[]; limited: boolean; total: number }>(`/api/sftp/${encodeURIComponent(host.id)}/symbols?${new URLSearchParams({ root: repository.value, session: sessionId, query, ...(force ? { refresh: '1' } : {}) })}`, { signal });
+    if (signal.aborted) return;
+    projectSymbolResult = response.symbols;
+    projectSymbolVersion = response.version;
+    projectSymbolsLimited.value = response.limited;
+    projectSymbols.value = response.symbols;
+  } catch (error) {
+    if (!signal.aborted) projectSymbolsError.value = message(error);
+  } finally { if (symbolController?.signal === signal) { projectSymbolsLoading.value = false; symbolController = undefined; } }
+}
+function selectSymbolScope(scope: 'file' | 'project') {
+  symbolScope.value = scope;
+  if (scope === 'project') void loadProjectSymbols();
+}
+function openProjectSymbol(symbol: ProjectSymbolResult) { void openFile(symbol.path, undefined, { line: symbol.line, column: symbol.column }); }
 const diffRequests = new WeakMap<DiffDocument, number>();
 async function loadDiff(doc: DiffDocument, force = false) {
   if (!doc.change || !doc.group) return;
@@ -567,13 +1185,27 @@ async function indexFiles(force = false) {
   indexController = new AbortController();
   const signal = indexController.signal;
   indexing.value = true; indexError.value = ""; indexLimited.value = false;
+  indexProgress.value = { directories: 0, files: 0, mode: force ? "正在重新建立索引" : "正在读取 Git 文件清单", ignored: ".git、node_modules、build、dist、缓存目录" };
   indexedFiles.value = [];
-  const queue = [props.rootPath];
-  const ignored = new Set([".git", "node_modules", "vendor", ".venv", "__pycache__", "dist", "build", ".next", "target"]);
-  let visited = 0;
   try {
+    try {
+      const listing = await git.files(props.rootPath, 20000, signal);
+      if (signal.aborted) return;
+      indexedFiles.value = listing.files.map(path => ({ name: fileName(path), path: joinRemotePath(props.rootPath, path), size: 0, mode: "100644", directory: false, symlink: false, modifiedAt: "" }));
+      indexLimited.value = listing.limited;
+      indexProgress.value = { ...indexProgress.value, files: listing.files.length, mode: listing.limited ? "Git 文件数量达到上限" : "Git 索引已完成" };
+      indexDone.value = true;
+      return;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!(error instanceof ApiError && error.body.code === "not_git_repository")) indexError.value = "Git 索引不可用，正在改用目录扫描";
+    }
+    const queue = [props.rootPath];
+    const ignored = new Set([".git", "node_modules", "vendor", ".venv", "__pycache__", "dist", "build", ".next", "target"]);
+    let visited = 0;
     while (queue.length && visited < 150 && indexedFiles.value.length < 5000 && !signal.aborted) {
       const batch = queue.splice(0, Math.min(4, 150 - visited)); visited += batch.length;
+      indexProgress.value = { ...indexProgress.value, directories: visited, files: indexedFiles.value.length, mode: "正在扫描当前目录" };
       const listings = await Promise.allSettled(batch.map(path => files.list(path, signal)));
       for (const listing of listings) {
         if (signal.aborted) return;
@@ -586,9 +1218,12 @@ async function indexFiles(force = false) {
         }
       }
     }
+    indexProgress.value = { ...indexProgress.value, directories: visited, files: indexedFiles.value.length, mode: queue.length ? "扫描达到上限，已有结果仍可搜索" : "目录索引已完成" };
     indexLimited.value ||= queue.length > 0;
     indexDone.value = true;
-  } finally { indexing.value = false; }
+  } finally {
+    if (!signal.aborted) indexing.value = false;
+  }
 }
 const hunkAllowed = computed(() => { const change = diffPreview.value?.change; return !!change && !change.originalPath && !isConflict(change) && !["R", "C"].includes(change.index) && !["R", "C"].includes(change.worktree); });
 async function applyHunk(hunk: CodeHunk, action: "stage" | "unstage" | "discard") {
@@ -603,12 +1238,12 @@ async function applyHunk(hunk: CodeHunk, action: "stage" | "unstage" | "discard"
     // Never apply coordinates to a changed source snapshot.
     if (action === "unstage") {
       const head = await git.blob(repository.value, doc.change!.originalPath || doc.path, "HEAD");
-      if (head.content !== doc.left || head.exists !== doc.leftExists) throw new Error("提交版本已变化，请刷新对比后重试");
+      if (head.content !== doc.left || head.exists !== doc.leftExists) throw new Error(`第 ${hunk.index + 1}/${hunk.total} 块无法取消暂存：提交版本已变化，请刷新对比后重试`);
       const content = replaceCodeHunk(doc.left, doc.right, hunk, true);
       await git.editIndex(repository.value, doc.path, doc.right, !!doc.rightExists, content, !doc.leftExists && content === "");
     } else {
       const current = doc.rightExists ? await files.read(path) : undefined;
-      if ((current?.content || "") !== doc.right || (doc.version && current?.version !== doc.version)) throw new Error("远程文件已变化，请刷新对比后重试");
+      if ((current?.content || "") !== doc.right || (doc.version && current?.version !== doc.version)) throw new Error(`第 ${hunk.index + 1}/${hunk.total} 块无法${action === 'stage' ? '暂存' : '丢弃'}：远程文件已变化，请刷新对比后重试`);
       if (action === "stage") {
         const content = replaceCodeHunk(doc.left, doc.right, hunk);
         await git.editIndex(repository.value, doc.path, doc.left, !!doc.leftExists, content, !doc.rightExists && content === "");
@@ -616,13 +1251,14 @@ async function applyHunk(hunk: CodeHunk, action: "stage" | "unstage" | "discard"
         const base = doc.group === "changes"
           ? await git.blob(repository.value, doc.change!.originalPath || doc.path, "HEAD")
           : await git.blob(repository.value, doc.path, "0");
-        if (base.content !== doc.left || base.exists !== doc.leftExists) throw new Error(`${doc.group === "changes" ? "提交" : "暂存"}版本已变化，请刷新对比后重试`);
+        if (base.content !== doc.left || base.exists !== doc.leftExists) throw new Error(`第 ${hunk.index + 1}/${hunk.total} 块无法丢弃：${doc.group === "changes" ? "提交" : "暂存"}版本已变化，请刷新对比后重试`);
         const content = replaceCodeHunk(doc.left, doc.right, hunk, true);
         if (!current) await files.upload(path, new Blob([content], { type: "text/plain; charset=utf-8" }));
         else await files.save(path, content, current.version, !content);
       }
     }
-  }, action === "stage" ? "已暂存选中修改块" : action === "unstage" ? "已取消暂存选中修改块" : "已丢弃选中修改块");
+  }, action === "stage" ? `已暂存文件“${doc.path}”第 ${hunk.index + 1}/${hunk.total} 块` : action === "unstage" ? `已取消暂存文件“${doc.path}”第 ${hunk.index + 1}/${hunk.total} 块` : `已丢弃文件“${doc.path}”第 ${hunk.index + 1}/${hunk.total} 块`);
+  if (gitOperationError.value) reportProblem('Git', path, `${action === 'stage' ? '暂存' : action === 'unstage' ? '取消暂存' : '丢弃'}第 ${hunk.index + 1}/${hunk.total} 块失败：${gitOperationError.value}`, 'error', 1, 1, `git-hunk:${doc.path}:${hunk.index}:${action}`);
 }
 function recoverDrafts() {
   for (const doc of recoveryDocuments.value) {
@@ -633,6 +1269,29 @@ function recoverDrafts() {
   }
   persistWorkspace();
 }
+async function saveMissingAsNew(doc: FileDocument) {
+  const destination = await ElMessageBox.prompt("远程文件已不存在。请输入新的远程文件路径。", "另存为新文件", {
+    confirmButtonText: "另存为", cancelButtonText: "取消", inputValue: doc.path, inputPattern: /^\/.*\/[^/]+$/, inputErrorMessage: "请输入以 / 开头且包含文件名的绝对路径",
+  }).catch(() => undefined);
+  if (!destination) return;
+  const path = destination.value.trim();
+  if (path === doc.path) { ElMessage.warning("新路径不能与原路径相同"); return; }
+  const content = doc.content;
+  try {
+    await files.create(path);
+    await files.upload(path, new Blob([content], { type: "text/plain; charset=utf-8" }));
+    ElMessage.success("当前内容已另存为新文件");
+    doc.path = path; doc.saved = content; doc.conflict = false; doc.remoteChanged = false; doc.remoteMissing = false; doc.saveError = "";
+    await loadDocument(doc);
+    invalidateIndex(); fileTree.value?.refresh();
+  } catch (error) { ElMessage.error(message(error)); }
+}
+async function restoreMissingHistory() {
+  const doc = activeDocument.value;
+  if (!doc?.remoteMissing) return;
+  historyOpen.value = true;
+  await refreshStorageUsage();
+}
 async function discardDrafts() {
   try { await ElMessageBox.confirm(`丢弃 ${recoveryDocuments.value.length} 份本地草稿？远程文件保持原样。`, "丢弃恢复草稿", { confirmButtonText: "丢弃草稿", cancelButtonText: "取消", closeOnClickModal: false }); } catch { return; }
   for (const doc of recoveryDocuments.value) doc.recovery = undefined;
@@ -640,29 +1299,56 @@ async function discardDrafts() {
 }
 function persistWorkspace() {
   if (restoring.value) return;
+  const drafts: StoredWorkspaceDraft[] = documents.value.filter((doc): doc is FileDocument => doc.kind === 'file' && (isDirty(doc) || Boolean(doc.recovery))).map(doc => ({
+    workspace: stateKey, path: doc.path,
+    draft: doc.recovery?.draft ?? doc.content,
+    saved: doc.recovery?.saved ?? doc.saved,
+    version: doc.recovery?.version ?? doc.version,
+    updatedAt: Date.now(),
+  }));
+  void saveWorkspaceDrafts(stateKey, drafts).then(() => { if (storageError.value === 'IndexedDB 草稿备份失败，请保存远程文件。') storageError.value = ''; }).catch(() => { storageError.value = 'IndexedDB 草稿备份失败，请保存远程文件。'; });
   try {
-    saveWorkspaceState(stateKey, { documents: documents.value.map(doc => ({ path: doc.path, line: doc.line, column: doc.column, scroll: doc.scroll, language: doc.language, indent: doc.indent, ...(doc.recovery ? { draft: doc.recovery.draft, saved: doc.recovery.saved, version: doc.recovery.version } : isDirty(doc) ? { draft: doc.content, saved: doc.saved, version: doc.version } : {}) })), activePath: activeDocument.value?.path || "", panel: panel.value, panelOpen: panelOpen.value, width: panelWidth.value, gitView: gitChangeView.value, expanded: expandedPaths.value, terminalOpen: terminalOpen.value, terminalHeight: terminalBounds.value.height, terminalBounds: terminalBounds.value, commitMessage: commitMessage.value });
-    storageError.value = "";
-  } catch { storageError.value = "浏览器存储空间不足，草稿尚未备份，请保存远程文件。"; }
+    saveWorkspaceState(stateKey, { documents: documents.value.map(doc => ({ path: doc.path, line: doc.line, column: doc.column, scroll: doc.scroll, language: doc.language, indent: doc.indent, markdownPreview: doc.markdownPreview })), activePath: activeDocument.value?.path || "", panel: panel.value, panelOpen: panelOpen.value, width: panelWidth.value, gitView: gitChangeView.value, expanded: expandedPaths.value, terminalOpen: terminalOpen.value, terminalHeight: terminalBounds.value.height, terminalBounds: terminalBounds.value, commitMessage: commitMessage.value });
+  } catch { storageError.value = "浏览器工作区元数据存储空间不足；草稿备份仍在尝试写入 IndexedDB。"; }
 }
 function schedulePersist() { window.clearTimeout(persistenceTimer); if (!restoring.value) persistenceTimer = window.setTimeout(persistWorkspace, 400); }
 async function restoreWorkspace() {
   try {
+    const indexedDrafts = await listWorkspaceDrafts(stateKey).catch(() => []);
+    const legacyDrafts: StoredWorkspaceDraft[] = [];
     for (const saved of remembered.documents || []) {
       if (!withinRemotePath(props.rootPath, saved.path)) continue;
       await openFile(saved.path);
       const doc = documents.value.find(doc => doc.path === saved.path);
       if (!doc) continue;
-      doc.line = saved.line || 1; doc.column = saved.column || 1; doc.scroll = saved.scroll || 0; doc.language = saved.language; doc.indent = saved.indent || doc.indent;
-      if (typeof saved.draft === "string") doc.recovery = saved;
+      doc.line = saved.line || 1; doc.column = saved.column || 1; doc.scroll = saved.scroll || 0; doc.language = saved.language; doc.indent = saved.indent || doc.indent; doc.markdownPreview = saved.markdownPreview;
+      if (typeof saved.draft === "string") { doc.recovery = saved; legacyDrafts.push({ workspace: stateKey, path: saved.path, draft: saved.draft, saved: saved.saved || '', version: saved.version || '', updatedAt: Date.now() }); }
+      const indexed = indexedDrafts.find(draft => draft.path === saved.path);
+      const recovered = indexed || legacyDrafts.find(draft => draft.path === saved.path);
+      if (recovered) doc.recovery = { path: recovered.path, line: saved.line || 1, column: saved.column || 1, scroll: saved.scroll || 0, draft: recovered.draft, saved: recovered.saved, version: recovered.version };
       await nextTick(); editorRefs.get(doc.id)?.restorePosition(doc.line, doc.column, doc.scroll);
     }
     const active = documents.value.find(doc => doc.path === remembered.activePath);
     if (active) activateDocument(active);
+    if (legacyDrafts.length) {
+      const merged = new Map(indexedDrafts.map(draft => [draft.path, draft]));
+      for (const draft of legacyDrafts) merged.set(draft.path, draft);
+      saveWorkspaceDrafts(stateKey, [...merged.values()]).then(() => { if (!restoring.value) persistWorkspace(); }).catch(() => { storageError.value = '旧草稿迁移到 IndexedDB 失败，请先保存远程文件。'; });
+    }
   } finally { restoring.value = false; }
 }
 async function autoRefresh() {
-  if (autoRefreshing || disposed || !props.visible || props.locked || document.visibilityState === "hidden" || gitBusy.value || gitLoading.value || fullGitBusy.value || fullGitDirty.value || fileMutationBusy.value) return;
+  if (autoRefreshing) { autoRefreshQueued = true; return; }
+  if (gitLoading.value) {
+    autoRefreshQueued = true;
+    window.setTimeout(() => {
+      if (!autoRefreshQueued) return;
+      autoRefreshQueued = false;
+      void autoRefresh();
+    }, 100);
+    return;
+  }
+  if (disposed || !props.visible || props.locked || document.visibilityState === "hidden" || gitBusy.value || fullGitBusy.value || fullGitDirty.value || fileMutationBusy.value) return;
   autoRefreshing = true;
   try {
   const previous = JSON.stringify(gitStatus.value);
@@ -670,6 +1356,7 @@ async function autoRefresh() {
   if (repository.value || panel.value === "git") await refreshGit(false, true, fetchRemote);
   if (disposed || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
   await refreshCleanFiles();
+  await checkRemoteChanges();
   if (previous !== JSON.stringify(gitStatus.value)) {
     fileTree.value?.refresh();
     const doc = diffPreview.value;
@@ -679,20 +1366,154 @@ async function autoRefresh() {
     }
     if (gitDialogOpen.value) void fullGitRef.value?.refresh(true);
   }
-  } finally { autoRefreshing = false; }
+  } finally {
+    autoRefreshing = false;
+    if (autoRefreshQueued && !disposed && props.visible && !props.locked) {
+      autoRefreshQueued = false;
+      window.setTimeout(() => { void autoRefresh(); }, 0);
+    }
+  }
 }
 function toggleTerminal() { terminalOpen.value = !terminalOpen.value; }
-function showQuickOpen() {
-  quickOpen.value = true; quickQuery.value = "";
+function showQuickOpen(recentOnly = false) {
+  if (recentOnly && !recentFiles.value.length) { ElMessage.info('还没有最近打开的文件'); return; }
+  quickOpen.value = true; quickOpenRecentOnly.value = recentOnly; quickQuery.value = "";
   void indexFiles();
   nextTick(() => quickInput.value?.focus());
 }
+async function updateEditorSettings(settings: EditorSettings) {
+  editorSettings.value = settings;
+  try { saveEditorSettings(settings); } catch { ElMessage.warning('无法保存编辑器偏好'); }
+  if (settings.autoSave) {
+    for (const doc of documents.value) scheduleAutoSave(doc);
+  } else {
+    for (const timer of autoSaveTimers.values()) window.clearTimeout(timer);
+    autoSaveTimers.clear();
+  }
+  await refreshStorageUsage();
+}
+function scheduleAutoSave(doc: Document) {
+  const timer = autoSaveTimers.get(doc.id); if (timer) window.clearTimeout(timer);
+  if (!editorSettings.value.autoSave || doc.kind !== 'file' || !isDirty(doc) || doc.loading || doc.readOnly || doc.conflict || doc.remoteMissing) return;
+  autoSaveTimers.set(doc.id, window.setTimeout(() => { autoSaveTimers.delete(doc.id); if (editorSettings.value.autoSave && isDirty(doc)) void saveDocument(doc); }, 1500));
+}
+function onEditorChange(doc: FileDocument, content: string) {
+  doc.content = content;
+  if (doc.remoteChanged && content === doc.saved) doc.remoteChanged = false;
+  scheduleAutoSave(doc);
+}
+async function refreshStorageUsage() {
+  try { editorUsage.value = await workspaceStorageUsage(stateKey); } catch { editorUsage.value = undefined; }
+}
+async function clearSnapshots() {
+  try { await ElMessageBox.confirm('清理当前项目的所有本地文件快照？未保存草稿不受影响。', '清理文件快照', { confirmButtonText: '清理快照', cancelButtonText: '取消', type: 'warning' }); } catch { return; }
+  await clearWorkspaceSnapshots(stateKey); await refreshStorageUsage(); ElMessage.success('已清理当前项目的文件快照');
+}
+async function formatActive() {
+  const doc = activeDocument.value;
+  if (!doc || doc.loading || doc.readOnly) { ElMessage.warning('当前文件不能格式化'); return; }
+  const targetLanguage = doc.language || codeLanguageId(doc.path);
+  const state = formatterState(targetLanguage, doc.indent);
+  if (!formatterAvailable(targetLanguage)) {
+    const problem: CodeProblem = { id: `format:${doc.id}`, path: doc.path, line: doc.line, column: doc.column, severity: 'warning', source: '格式化', message: state.reason || '当前文件类型暂不支持安全格式化' };
+    replaceReportedProblems(item => item.id === problem.id, [problem]);
+    ElMessage.warning(problem.message); return;
+  }
+  formatBusy.value = true;
+  try {
+    const editor = editorRefs.get(doc.id), range = editor?.selectedRange(), selected = editor?.selectedText() || '';
+    const source = selected || doc.content;
+    const formatted = await formatCode(source, doc.path, targetLanguage, doc.indent);
+    if (formatted === source) { ElMessage.info('内容已经格式化'); return; }
+    const requestLanguage = languageForFormat(targetLanguage);
+    formatContext.value = { documentID: doc.id, path: doc.path, version: doc.version, originalContent: doc.content, from: range?.from || 0, to: range?.to || doc.content.length, selected, formatterName: state.displayName, parser: requestLanguage, scope: selected ? 'selection' : 'file' };
+    formatBefore.value = source; formatAfter.value = formatted; formatOpen.value = true;
+  } catch (error) {
+    const detail = message(error);
+    reportProblem('格式化', doc.path, detail, 'error', doc.line, doc.column);
+    ElMessage.error(detail);
+  }
+  finally { formatBusy.value = false; }
+}
+function languageForFormat(language: CodeLanguageId) { return language === 'typescript' ? 'typescript' : language === 'javascript' ? 'babel-ts' : language === 'xml' ? 'html' : language === 'sass' ? 'scss' : language; }
+function applyFormat() {
+  const doc = activeDocument.value; if (!doc) return;
+  if (doc.readOnly) { formatOpen.value = false; ElMessage.warning('只读预览不能应用格式化结果'); return; }
+  const context = formatContext.value, editor = editorRefs.get(doc.id);
+  if (!context || context.documentID !== doc.id || context.path !== doc.path || context.version !== doc.version || context.originalContent !== doc.content) {
+    formatOpen.value = false;
+    reportProblem('格式化', doc.path, '文件或内容已在预览后变化，未应用格式化结果。', 'warning', doc.line, doc.column);
+    ElMessage.warning('文件或内容已在预览后变化，请重新格式化'); return;
+  }
+  const currentRange = editor?.selectedRange();
+  const currentSelection = editor?.selectionText() || '';
+  if (context.scope === 'selection' && (!currentRange || currentRange.from !== context.from || currentRange.to !== context.to || currentSelection !== context.selected)) {
+    formatOpen.value = false;
+    reportProblem('格式化', doc.path, '选区已在预览后变化，未应用格式化结果。', 'warning', doc.line, doc.column);
+    ElMessage.warning('选区已变化，请重新选择并格式化'); return;
+  }
+  const applied = editor?.applyRange({ from: context.from, to: context.to }, formatAfter.value) || false;
+  if (!applied) { reportProblem('格式化', doc.path, '编辑器状态已变化，未应用格式化结果。', 'warning', doc.line, doc.column); ElMessage.warning('编辑器状态已变化，请重新格式化'); return; }
+  clearReportedSource(doc.path, '格式化');
+  formatOpen.value = false; formatContext.value = undefined; ElMessage.success('格式化结果已应用到未保存内容');
+}
+function openHistory() { if (activeDocument.value && !activeDocument.value.readOnly) { historyOpen.value = true; void refreshStorageUsage(); } }
+function restoreHistory(content: string, _version: string) {
+  const doc = activeDocument.value; if (!doc) return;
+  doc.content = content; doc.conflict = false; doc.remoteChanged = true; historyOpen.value = false;
+  ElMessage.success('历史版本已恢复到未保存缓冲区，保存时会继续检查远程版本');
+}
+function openOutlineSymbol(symbol: CodeSymbol) { const doc = activeDocument.value; if (doc) editorRefs.get(doc.id)?.goTo(symbol.line, symbol.column); }
+function openBreadcrumb(segment: string) {
+  const doc = activeDocument.value;
+  if (!doc) return;
+  const root = props.rootPath.replace(/\/$/, '');
+  const relative = relativeRemotePath(props.rootPath, doc.path).split('/');
+  const position = relative.indexOf(segment);
+  if (position >= 0 && position < relative.length - 1) {
+    panel.value = 'files'; panelOpen.value = true;
+    void fileTree.value?.reveal(`${root}/${relative.slice(0, position + 1).join('/')}`);
+  } else if (segment === relative.at(-1)) void openFile(doc.path);
+  else if (currentSymbol.value) openOutlineSymbol(currentSymbol.value);
+}
+const paletteItems = computed<PaletteItem[]>(() => [
+  { id: 'editor-save', group: '编辑器', title: '保存当前文件', hint: 'Ctrl+S', run: () => activeDocument.value && void saveDocument(activeDocument.value) },
+  { id: 'editor-save-all', group: '编辑器', title: '保存全部', hint: 'Ctrl+Shift+S', run: () => void saveAll() },
+  { id: 'editor-format', group: '编辑器', title: '格式化当前文件或选区', hint: 'Ctrl+Alt+L', run: () => void formatActive() },
+  { id: 'editor-outline', group: '编辑器', title: '显示文件大纲', hint: 'Ctrl+F12', run: () => showPanel('outline') },
+  { id: 'editor-history', group: '编辑器', title: '查看当前文件历史', run: openHistory },
+  { id: 'editor-search', group: '编辑器', title: '项目全文搜索', hint: 'Ctrl+Shift+F', run: () => showPanel('search') },
+  { id: 'editor-quick-open', group: '编辑器', title: '快速打开文件', hint: 'Ctrl+Shift+N', run: () => showQuickOpen() },
+  { id: 'editor-quick-recent', group: '编辑器', title: '最近打开的文件', hint: 'Ctrl+E', run: () => showQuickOpen(true) },
+  { id: 'editor-git', group: '编辑器', title: '源代码管理', hint: 'Alt+9', run: () => showPanel('git') },
+  { id: 'editor-terminal', group: '编辑器', title: terminalOpen.value ? '关闭悬浮终端' : '打开悬浮终端', hint: 'Ctrl+`', run: toggleTerminal },
+  { id: 'editor-analyze', group: '编辑器', title: 'AI 分析当前文件', run: () => activeDocument.value && analyzeFile(activeDocument.value) },
+  { id: 'editor-problems', group: '编辑器', title: '显示问题面板', hint: 'Alt+6', run: () => showPanel('problems') },
+  { id: 'editor-definition', group: '编辑器', title: '转到光标处定义', hint: 'Ctrl+B', run: () => activeDocument.value && void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
+  { id: 'editor-import', group: '编辑器', title: '打开光标处导入', run: () => void openImportAtCursor() },
+  { id: 'editor-references', group: '编辑器', title: '查找光标处引用', hint: 'Shift+F12', run: () => activeDocument.value && void findReferences(editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
+  { id: 'editor-reopen', group: '编辑器', title: '重新打开刚关闭的文件', hint: 'Ctrl+Shift+T', run: reopenClosedDocument },
+]);
 function openSearchResult(entry: RemoteFileEntry) { quickOpen.value = false; void openFile(entry.path, entry.size); }
 function showPanel(next: typeof panel.value) {
   panelOpen.value = panel.value === next ? !panelOpen.value : true;
   panel.value = next;
   if (next === "git" && !gitStatus.value && !gitLoading.value) void refreshGit(true, false, true);
   if (next === "search") nextTick(() => projectSearch.value?.focus());
+  if (next === "outline") void refreshStorageUsage();
+  if (next === "problems" && !problems.value.length) ElMessage.info('当前没有发现可定位的问题');
+}
+function stepProblem(direction: -1 | 1) {
+  if (!problems.value.length) { ElMessage.info('当前没有发现可定位的问题'); return; }
+  const path = activeDocument.value?.kind === 'file' ? activeDocument.value.path : '';
+  const line = activeDocument.value?.kind === 'file' ? activeDocument.value.line : 0;
+  const ordered = problems.value;
+  let index = -1;
+  if (direction > 0) index = ordered.findIndex(problem => problem.path === path && problem.line > line);
+  else for (let i = ordered.length - 1; i >= 0; i--) { const problem = ordered[i]!; if (problem.path === path && problem.line < line) { index = i; break; } }
+  if (index < 0) index = direction > 0 ? 0 : ordered.length - 1;
+  const problem = ordered[index];
+  if (problem) openProblem(problem);
 }
 function handleKeyboard(event: KeyboardEvent) {
   const target = event.target;
@@ -703,12 +1524,50 @@ function handleKeyboard(event: KeyboardEvent) {
     event.preventDefault(); event.stopPropagation();
     if (event.shiftKey) void saveAll();
     else if (activeDocument.value?.kind === "file") void saveDocument(activeDocument.value);
-  } else if (mod && event.shiftKey && ["KeyE", "KeyG"].includes(event.code)) {
-    event.preventDefault(); event.stopPropagation(); panelOpen.value = true; panel.value = event.code === "KeyE" ? "files" : "git"; if (panel.value === "git" && !gitStatus.value) void refreshGit(true, false, true);
+  } else if (event.shiftKey && event.altKey && event.code === 'KeyF') {
+    event.preventDefault(); event.stopPropagation(); void formatActive();
+  } else if (mod && event.altKey && !event.shiftKey && event.code === 'KeyL') {
+    event.preventDefault(); event.stopPropagation(); void formatActive();
+  } else if (mod && event.shiftKey && event.code === 'KeyP') {
+    event.preventDefault(); event.stopPropagation(); commandPaletteOpen.value = true;
+  } else if (mod && event.shiftKey && !event.altKey && event.code === 'KeyA') {
+    event.preventDefault(); event.stopPropagation(); commandPaletteOpen.value = true;
+  } else if (mod && event.shiftKey && !event.altKey && event.code === 'KeyN') {
+    event.preventDefault(); event.stopPropagation(); showQuickOpen();
+  } else if (mod && !event.shiftKey && !event.altKey && event.code === 'KeyE') {
+    event.preventDefault(); event.stopPropagation(); showQuickOpen(true);
+  } else if (mod && !event.shiftKey && !event.altKey && event.code === 'KeyB') {
+    event.preventDefault(); event.stopPropagation(); if (activeDocument.value) void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '');
+  } else if (mod && event.altKey && event.code === 'ArrowLeft') {
+    event.preventDefault(); event.stopPropagation(); void navigateHistory(-1);
+  } else if (mod && event.altKey && event.code === 'ArrowRight') {
+    event.preventDefault(); event.stopPropagation(); void navigateHistory(1);
+  } else if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.code === 'F12') {
+    event.preventDefault(); event.stopPropagation(); showPanel('outline');
+  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit1') {
+    event.preventDefault(); event.stopPropagation(); showPanel('files');
+  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit6') {
+    event.preventDefault(); event.stopPropagation(); showPanel('problems');
+  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit9') {
+    event.preventDefault(); event.stopPropagation(); showPanel('git');
+  } else if (event.code === 'F8' && !mod && !event.altKey) {
+    event.preventDefault(); event.stopPropagation(); stepProblem(event.shiftKey ? -1 : 1);
+  } else if (mod && event.code === 'Tab') {
+    event.preventDefault(); event.stopPropagation(); cycleDocument(event.shiftKey ? -1 : 1);
+  } else if (mod && event.shiftKey && event.code === 'KeyT') {
+    event.preventDefault(); event.stopPropagation(); reopenClosedDocument();
+  } else if (mod && event.shiftKey && event.code === 'KeyV' && activeDocument.value && markdownDocument.value) {
+    event.preventDefault(); event.stopPropagation(); toggleMarkdownPreview(activeDocument.value);
+  } else if (mod && event.shiftKey && event.code === 'KeyG') {
+    event.preventDefault(); event.stopPropagation(); panelOpen.value = true; panel.value = "git"; if (!gitStatus.value) void refreshGit(true, false, true);
   } else if (mod && event.shiftKey && event.code === "KeyF") {
     event.preventDefault(); event.stopPropagation(); panel.value = "search"; panelOpen.value = true; nextTick(() => projectSearch.value?.focus());
   } else if (mod && event.code === "Backquote") {
     event.preventDefault(); event.stopPropagation(); toggleTerminal();
+  } else if (event.altKey && !mod && event.code === "ArrowLeft") {
+    event.preventDefault(); event.stopPropagation(); void navigateHistory(-1);
+  } else if (event.altKey && !mod && event.code === "ArrowRight") {
+    event.preventDefault(); event.stopPropagation(); void navigateHistory(1);
   } else if (mod && !event.shiftKey && !event.altKey && event.code === "KeyP") {
     event.preventDefault(); event.stopPropagation(); showQuickOpen();
   } else if (mod && !event.shiftKey && !event.altKey && event.code === "KeyW") {
@@ -716,21 +1575,71 @@ function handleKeyboard(event: KeyboardEvent) {
     if (activeDocument.value) void closeDocument(activeDocument.value);
   } else if (event.key === "Escape" && quickOpen.value) {
     event.preventDefault(); event.stopPropagation(); quickOpen.value = false;
-    if (activeDocument.value) activateDocument(activeDocument.value);
+    focusEditor();
   }
+}
+let fontSizePersistTimer: number | undefined, fontSizeToastTimer: number | undefined, lastFontZoomAt = 0;
+const fontSizeToast = ref('');
+function persistEditorFontZoom() {
+  if (!fontSizePersistTimer) return;
+  window.clearTimeout(fontSizePersistTimer); fontSizePersistTimer = undefined;
+  try { saveEditorSettings(editorSettings.value); } catch { ElMessage.warning('无法保存编辑器偏好'); }
+}
+function updateZoomSetting(area: 'editor' | 'tree', direction: -1 | 1) {
+  const key = area === 'tree' ? 'treeFontSize' : 'fontSize' as const;
+  const maximum = area === 'tree' ? 20 : 24;
+  const current = editorSettings.value[key];
+  const next = Math.max(10, Math.min(maximum, current + direction));
+  if (next === current) return;
+  editorSettings.value = { ...editorSettings.value, [key]: next };
+  fontSizeToast.value = `${area === 'tree' ? '目录' : '代码'}字号 ${next}px`;
+  window.clearTimeout(fontSizeToastTimer);
+  fontSizeToastTimer = window.setTimeout(() => { fontSizeToast.value = ''; }, 900);
+  window.clearTimeout(fontSizePersistTimer);
+  fontSizePersistTimer = window.setTimeout(persistEditorFontZoom, 180);
+}
+function handleWorkspaceWheel(event: WheelEvent) {
+  if (!event.ctrlKey || event.shiftKey || event.altKey || props.locked || !props.visible || !event.deltaY) return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const tree = target.closest('.code-file-panel-host');
+  const editorArea = target.closest('.code-editor-area');
+  if (!tree && !editorArea) return;
+  event.preventDefault(); event.stopPropagation();
+  const now = performance.now();
+  if (now - lastFontZoomAt < 70) return;
+  lastFontZoomAt = now;
+  updateZoomSetting(tree ? 'tree' : 'editor', event.deltaY < 0 ? 1 : -1);
 }
 function beforeUnload(event: BeforeUnloadEvent) {
   persistWorkspace();
+  persistEditorFontZoom();
   if (dirtyDocuments.value.length || fullGitDirty.value) { event.preventDefault(); event.returnValue = ""; }
 }
+function scheduleAutoRefresh() {
+  if (autoRefreshTimer) window.clearInterval(autoRefreshTimer);
+  autoRefreshTimer = window.setInterval(autoRefresh, document.visibilityState === "hidden" ? 60_000 : 8_000);
+}
+function updateKeyboardInset() {
+  const viewport = window.visualViewport;
+  if (!viewport || window.innerWidth > 640) { keyboardInset.value = 0; return; }
+  keyboardInset.value = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+}
 watch(() => dirtyDocuments.value.length > 0 || fullGitDirty.value, dirty => emit("dirty", dirty));
-watch(() => props.locked, locked => { if (locked) { quickOpen.value = false; gitDialogOpen.value = false; diffOpen.value = false; analysisOpen.value = false; indexController?.abort(); } });
+watch(() => props.locked, locked => { if (locked) { quickOpen.value = false; gitDialogOpen.value = false; diffOpen.value = false; analysisOpen.value = false; indexController?.abort(); symbolController?.abort(); } });
 onMounted(() => {
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("pagehide", persistWorkspace);
   window.addEventListener("focus", autoRefresh);
   document.addEventListener("visibilitychange", autoRefresh);
-  autoRefreshTimer = window.setInterval(autoRefresh, 5000);
+  window.addEventListener("pointerdown", closeTabMenu);
+  window.addEventListener("pointerdown", closeBranchMenu);
+  workspaceElement.value?.addEventListener('wheel', handleWorkspaceWheel, { capture: true, passive: false });
+  window.visualViewport?.addEventListener('resize', updateKeyboardInset);
+  window.visualViewport?.addEventListener('scroll', updateKeyboardInset);
+  updateKeyboardInset();
+  scheduleAutoRefresh();
+  document.addEventListener('visibilitychange', scheduleAutoRefresh);
   void restoreWorkspace();
   workspaceObserver = new ResizeObserver(() => { if (window.innerWidth > 640) resizePanel(panelWidth.value, false); });
   if (workspaceElement.value) workspaceObserver.observe(workspaceElement.value);
@@ -740,16 +1649,19 @@ onMounted(() => {
 watch([documents, activeID, panel, panelOpen, panelWidth, gitChangeView, expandedPaths, terminalOpen, terminalBounds, commitMessage], schedulePersist, { deep: true });
 watch(() => props.visible, visible => { if (visible) void autoRefresh(); });
 watch([terminalOpen, dockElement, terminalResizing, () => props.visible, () => props.locked], () => { emit("dock", terminalOpen.value && props.visible && !props.locked ? dockElement.value : undefined, terminalResizing.value); }, { flush: "post" });
-onBeforeUnmount(() => { persistWorkspace(); window.clearTimeout(persistenceTimer); window.clearInterval(autoRefreshTimer); emit("dock", undefined, false); window.removeEventListener("pagehide", persistWorkspace); window.removeEventListener("focus", autoRefresh); document.removeEventListener("visibilitychange", autoRefresh); stopPanelDrag(); workspaceObserver?.disconnect(); disposed = true; gitRequest++; indexController?.abort(); window.removeEventListener("beforeunload", beforeUnload); });
+onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clearTimeout(persistenceTimer); window.clearTimeout(fontSizeToastTimer); window.clearInterval(autoRefreshTimer); emit("dock", undefined, false); window.removeEventListener("pagehide", persistWorkspace); window.removeEventListener("focus", autoRefresh); document.removeEventListener("visibilitychange", autoRefresh); document.removeEventListener("visibilitychange", scheduleAutoRefresh); window.removeEventListener("pointerdown", closeTabMenu); window.removeEventListener("pointerdown", closeBranchMenu); workspaceElement.value?.removeEventListener('wheel', handleWorkspaceWheel, true); window.visualViewport?.removeEventListener('resize', updateKeyboardInset); window.visualViewport?.removeEventListener('scroll', updateKeyboardInset); referenceController?.abort(); stopPanelDrag(); workspaceObserver?.disconnect(); disposed = true; gitRequest++; indexController?.abort(); symbolController?.abort(); window.removeEventListener("beforeunload", beforeUnload); });
 </script>
 
 <template>
-  <section ref="workspaceElement" class="code-workspace" :style="{ '--code-sidebar-width': `${panelWidth}px` }" aria-label="代码编辑器" tabindex="-1" @keydown.capture="handleKeyboard">
+  <section ref="workspaceElement" class="code-workspace" :class="`editor-theme-${editorSettings.colorTheme}`" :data-editor-theme="editorSettings.colorTheme" :style="{ ...editorAppearanceStyle, '--code-sidebar-width': `${panelWidth}px`, '--code-keyboard-inset': `${keyboardInset}px` }" aria-label="代码编辑器" tabindex="-1" @keydown.capture="handleKeyboard">
+    <div v-if="fontSizeToast" class="editor-size-toast" role="status" aria-live="polite">{{ fontSizeToast }}</div>
     <header class="code-project-bar">
       <div class="code-project-identity"><CodeXml :size="16" /><strong>{{ rootName }}</strong><span>{{ host.name }}</span><small :title="rootPath">{{ rootPath }}</small></div>
       <div class="code-project-actions">
         <button title="SFTP 文件管理" aria-label="SFTP 文件管理" @click="emit('files', rootPath)"><FolderOpen :size="16" /></button>
-        <button title="快速打开文件 (Ctrl+P)" aria-label="快速打开文件" @click="showQuickOpen"><Search :size="15" /><kbd>Ctrl P</kbd></button>
+        <button title="快速打开文件 (Ctrl+Shift+N)" aria-label="快速打开文件" @click="showQuickOpen()"><Search :size="15" /><kbd>Ctrl Shift N</kbd></button>
+        <button title="最近打开的文件 (Ctrl+E)" aria-label="最近打开的文件" @click="showQuickOpen(true)"><History :size="15" /></button>
+        <button title="命令面板 (Ctrl+Shift+A)" aria-label="命令面板" @click="commandPaletteOpen = true"><Settings2 :size="15" /></button>
         <button title="保存全部 (Ctrl+Shift+S)" aria-label="保存全部" :disabled="!dirtyDocuments.length && !fullGitDirty" @click="saveAll"><Save :size="15" /></button>
         <button title="切换悬浮终端 (Ctrl+`)" aria-label="切换悬浮终端" :aria-pressed="terminalOpen" @click="toggleTerminal"><TerminalSquare :size="16" /></button>
         <button title="返回终端" aria-label="返回终端" @click="emit('terminal')"><TerminalSquare :size="16" /></button>
@@ -759,32 +1671,41 @@ onBeforeUnmount(() => { persistWorkspace(); window.clearTimeout(persistenceTimer
     <div v-if="storageError" class="code-inline-error">{{ storageError }}</div>
     <div class="code-workbench-body">
       <nav class="code-activity-bar" aria-label="编辑器侧栏">
-        <button :class="{ active: panel === 'files' && panelOpen }" title="文件" aria-label="文件" @click="showPanel('files')"><Files :size="20" /></button>
+        <button :class="{ active: panel === 'files' && panelOpen }" title="资源管理器 (Alt+1)" aria-label="文件" @click="showPanel('files')"><Files :size="20" /></button>
         <button :class="{ active: panel === 'search' && panelOpen }" title="项目全文搜索 (Ctrl+Shift+F)" aria-label="项目全文搜索" @click="showPanel('search')"><Search :size="20" /></button>
-        <button :class="{ active: panel === 'git' && panelOpen }" title="源代码管理" aria-label="源代码管理" @click="showPanel('git')"><GitBranch :size="20" /><i v-if="gitStatus?.changes.length">{{ gitStatus.changes.length }}</i></button>
+        <button :class="{ active: panel === 'git' && panelOpen }" title="源代码管理 (Alt+9)" aria-label="源代码管理" @click="showPanel('git')"><GitBranch :size="20" /><i v-if="gitStatus?.changes.length">{{ gitStatus.changes.length }}</i></button>
+        <button :class="{ active: panel === 'outline' && panelOpen }" title="文件结构 (Ctrl+F12)" aria-label="文件大纲" @click="showPanel('outline')"><ListTree :size="20" /><i v-if="activeDocument?.symbols.length">{{ activeDocument.symbols.length }}</i></button>
+        <button :class="{ active: panel === 'problems' && panelOpen }" title="问题 (Alt+6)" aria-label="问题" @click="showPanel('problems')"><CircleAlert :size="20" /><i v-if="problems.length">{{ problems.length }}</i></button>
+        <button v-if="referenceWord" :class="{ active: panel === 'references' && panelOpen }" title="符号引用" aria-label="符号引用" @click="showPanel('references')"><Search :size="20" /></button>
       </nav>
       <aside v-show="panelOpen" class="code-side-panel">
-        <header class="code-panel-title"><strong>{{ panel === 'files' ? '资源管理器' : panel === 'search' ? '文件搜索' : '源代码管理' }}</strong>
+        <header class="code-panel-title"><strong>{{ panel === 'files' ? '资源管理器' : panel === 'search' ? '文件搜索' : panel === 'outline' ? '文件大纲' : panel === 'problems' ? '问题' : panel === 'references' ? '符号引用' : '源代码管理' }}</strong>
           <template v-if="panel === 'files'"><button aria-label="全部折叠目录" title="全部折叠目录" :disabled="treeLoading || !expandedPaths.length" @click="fileTree?.collapseAll()"><ChevronsDownUp :size="14" /></button><button aria-label="刷新目录" title="刷新目录" :disabled="treeLoading" @click="refreshTree"><RefreshCw :size="14" /></button></template>
           <template v-else-if="panel === 'git'"><button aria-label="刷新 Git" title="刷新 Git" :disabled="gitLoading || (!!gitBusy || fullGitBusy || fileMutationBusy)" @click="refreshGit(true, false, true)"><RefreshCw :size="14" /></button><button aria-label="拉取更新" :title="gitStatus?.tracking ? `从 ${gitStatus.tracking} 拉取更新` : '当前分支没有上游分支'" :disabled="!gitStatus?.tracking || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click="sync('pull')"><GitPullRequest :size="15" /></button><button aria-label="打开 Git 管理" title="打开 Git 管理" :disabled="fullGitBusy || fileMutationBusy" @click="openGitManager('status')"><Settings2 :size="15" /></button></template>
         </header>
         <div v-show="panel === 'files'" class="code-file-panel-host"><RemoteFileTree ref="fileTree" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :active-path="activeDocument?.path" :visible="visible && panelOpen && panel === 'files'" :locked="locked" :badge="badge" :before-mutation="beforeFileMutation" :delete-warning="deleteWarning" :expanded-paths="expandedPaths" @expanded="expandedPaths = $event" @open="selectFile" @changed="filesChanged" @loading="treeLoading = $event" @busy="fileMutationBusy = $event" /></div>
-        <CodeProjectSearch v-show="panel === 'search'" ref="projectSearch" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :locked="locked" @open="(path, line, column) => openFile(path, undefined, { line, column })" />
+        <CodeProjectSearch v-show="panel === 'search'" ref="projectSearch" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :state-key="stateKey" :locked="locked" @open="(path, line, column) => openFile(path, undefined, { line, column })" @changed="projectChanged" />
+        <CodeOutline v-show="panel === 'outline'" :symbols="symbolScope === 'file' ? activeDocument?.symbols || [] : projectSymbols" :line="activeDocument?.line || 1" :scope="symbolScope" :loading="projectSymbolsLoading" :limited="symbolScope === 'project' && projectSymbolsLimited" :error="projectSymbolsError" :query="projectSymbolQuery" @update:query="projectSymbolQuery = $event" @scope="selectSymbolScope" @refresh="loadProjectSymbols(true)" @open="symbolScope === 'file' ? openOutlineSymbol($event) : openProjectSymbol($event as ProjectSymbolResult)" />
+        <CodeProblems v-show="panel === 'problems'" :problems="renderedProblems" :current-path="activeDocument?.path" :root-path="rootPath" :syntax-label="activeDiagnosticCoverage ? `${activeDiagnosticCoverage.label} · ${activeDiagnosticCoverage.supported ? '语法检查已启用' : '未执行语法检查'}` : undefined" :syntax-detail="activeDiagnosticCoverage?.detail" :syntax-checked="activeDiagnosticCoverage?.supported" @open="openProblem" @clear-file="clearFileProblems" />
+        <CodeReferences v-show="panel === 'references'" :word="referenceWord" :items="referenceItems" :loading="referencesLoading" :error="referencesError" :partial="referencesPartial" @open="openReference" @definition="navigateSymbol('definition', referenceWord)" @refresh="findReferences(referenceWord)" @close="closeReferences" />
         <div v-show="panel === 'git'" class="code-git-panel" :aria-busy="gitLoading || (!!gitBusy || fullGitBusy || fileMutationBusy)">
           <div v-if="gitLoading && !gitStatus" class="code-panel-empty">正在读取仓库…</div>
           <div v-if="gitError" class="code-inline-error">{{ gitError }}<button :disabled="gitLoading" @click="refreshGit(true, false, true)">重新连接</button><button @click="openGitManager('status')">仓库设置 / 初始化</button></div>
           <template v-if="gitStatus">
-            <div class="code-scm-repository" :title="repository"><button :aria-label="gitRepositoryOpen ? '折叠仓库' : '展开仓库'" :aria-expanded="gitRepositoryOpen" @click="gitRepositoryOpen = !gitRepositoryOpen"><ChevronDown :size="14" :class="{ closed: !gitRepositoryOpen }" /></button><strong @click="gitRepositoryOpen = !gitRepositoryOpen">{{ gitStatus.branch || rootName }}</strong><span>{{ gitStatus.changes.length }}</span><small v-if="gitStatus.ahead || gitStatus.behind">↑{{ gitStatus.ahead }} ↓{{ gitStatus.behind }}</small></div>
+            <div class="code-scm-repository" :title="repository"><button :aria-label="gitRepositoryOpen ? '折叠仓库' : '展开仓库'" :aria-expanded="gitRepositoryOpen" @click="gitRepositoryOpen = !gitRepositoryOpen"><ChevronDown :size="14" :class="{ closed: !gitRepositoryOpen }" /></button><strong @click="gitRepositoryOpen = !gitRepositoryOpen">{{ gitStatus.branch || rootName }}</strong><span>{{ gitStatus.changes.length }}</span><small v-if="gitStatus.ahead || gitStatus.behind">↑{{ gitStatus.ahead }} ↓{{ gitStatus.behind }}</small><div class="code-scm-sync" role="group" aria-label="Git 同步"><button v-if="gitStatus.behind" aria-label="拉取 Git 更新" title="拉取最新代码" :disabled="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('pull')"><GitPullRequest :size="14" /><span>拉取 {{ gitStatus.behind }}</span></button><button v-if="gitStatus.ahead" aria-label="推送 Git 提交" title="推送提交" :disabled="!gitStatus.tracking || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('push')"><Upload :size="14" /><span>推送 {{ gitStatus.ahead }}</span></button><span v-if="gitStatus.tracking && !gitStatus.ahead && !gitStatus.behind" class="code-scm-synced"><Check :size="12" />已同步</span></div></div>
             <div v-if="gitRepositoryOpen" class="code-scm-repository-body">
             <div class="code-scm-fixed">
-            <div class="code-commit-composer"><textarea v-model="commitMessage" aria-label="提交说明" :placeholder="`消息 (Ctrl+Enter) 在“${gitStatus.branch}”上提交`" rows="2" :disabled="aiCommitLoading" @keydown.ctrl.enter.prevent="commit()" @keydown.meta.enter.prevent="commit()" /><button aria-label="AI 生成提交说明" :disabled="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :title="conflicts.length ? '请先处理合并冲突' : !changes.length ? '没有可分析的代码变更' : '根据全部代码变更生成提交说明'" @click="generateCommitMessage"><Sparkles :size="14" /><span>{{ aiCommitLoading ? '生成中' : 'AI' }}</span></button></div>
-            <div class="code-commit-actions"><button class="code-commit-button" :aria-label="gitStatus.behind ? '拉取最新代码' : '提交更改'" :title="gitStatus.behind ? `本地分支落后 ${gitStatus.behind} 个提交，点击拉取` : changes.length ? '暂存全部更改并提交' : '没有可提交的更改'" :disabled="(!gitStatus.behind && (!changes.length || !commitMessage.trim())) || !!conflicts.length || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading" @click="commitPrimary"><GitPullRequest v-if="gitStatus.behind" :size="14" /><Check v-else :size="14" />{{ gitBusy === 'pull' ? '正在拉取…' : gitBusy.startsWith('commit') ? '正在提交…' : gitStatus.behind ? '拉取最新代码' : '提交' }}</button><el-dropdown ref="commitDropdown" trigger="click" placement="bottom-end" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading" @command="commitMenuAction"><button class="code-commit-menu-button" aria-label="更多提交操作" title="更多提交操作" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading"><ChevronDown :size="14" /></button><template #dropdown><el-dropdown-menu class="code-commit-menu"><el-dropdown-item command="commit" :disabled="!changes.length">提交</el-dropdown-item><el-dropdown-item command="amend">提交(修改)</el-dropdown-item><el-dropdown-item command="push" :disabled="!changes.length" divided>提交和推送</el-dropdown-item><el-dropdown-item command="sync" :disabled="!changes.length">提交和同步</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
-            <OperationFeedback :pending="gitBusy ? gitProgress || operationLabel(gitBusy) : undefined" :error="gitOperationError" retry-label="刷新 Git 状态" @retry="refreshGit(true, false, true)" @dismiss="gitOperationError = ''" />
+            <div class="code-commit-scope" role="group" aria-label="提交范围"><button :aria-pressed="commitScope === 'staged'" title="只提交已暂存文件" @click="commitScope = 'staged'">暂存内容 {{ stagedChanges.length }}</button><button :aria-pressed="commitScope === 'all'" title="暂存并提交全部更改" @click="commitScope = 'all'">全部 {{ changes.length }}</button><button :aria-pressed="commitScope === 'amend'" title="修改上一次提交" @click="commitScope = 'amend'">修改上次提交</button></div>
+            <div class="code-commit-composer"><textarea v-model="commitMessage" aria-label="提交说明" :placeholder="`消息 (Ctrl+Enter) 在“${gitStatus.branch}”上${commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部更改'}`" rows="2" :disabled="aiCommitLoading" @keydown.ctrl.enter.prevent="commit()" @keydown.meta.enter.prevent="commit()" /><button aria-label="AI 生成提交说明" :disabled="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :title="conflicts.length ? '请先处理合并冲突' : !changes.length ? '没有可分析的代码变更' : '根据全部代码变更生成提交说明'" @click="generateCommitMessage"><Sparkles :size="14" /><span>{{ aiCommitLoading ? '生成中' : 'AI' }}</span></button></div>
+            <GitAIStatus :loading="aiCommitLoading" :metrics="aiCommitMetrics" @cancel="aiCommitController?.abort()" />
+            <OperationFeedback :pending="gitBusy && gitBusy !== 'ai-commit' ? gitProgress || operationLabel(gitBusy) : undefined" :error="gitOperationError" retry-label="刷新 Git 状态" @retry="refreshGit(true, false, true)" @dismiss="gitOperationError = ''" />
             <p v-if="dirtyDocuments.length" class="code-git-note">{{ dirtyDocuments.length }} 个文件尚未保存，Git 操作使用远程已保存的内容。</p>
-            <section v-if="conflicts.length" class="code-change-group"><header><strong>合并冲突</strong><span>{{ conflicts.length }}</span></header><button v-for="change in conflicts" :key="change.path" class="code-conflict-file" @click="openGitManager('status', change)"><FileDiff :size="14" />{{ change.path }}</button><button class="code-inline-link" @click="openGitManager('status')">处理合并冲突</button></section>
+            <div class="code-commit-actions"><button class="code-commit-button" :aria-label="gitStatus.behind ? '拉取最新代码' : commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部更改'" :title="gitStatus.behind ? `本地分支落后 ${gitStatus.behind} 个提交，请先从顶部拉取` : commitScope === 'staged' ? `提交 ${stagedChanges.length} 个已暂存文件` : commitScope === 'all' ? `暂存全部 ${changes.length} 个更改并提交` : `修改上次提交`" :disabled="(!commitCandidates.length || !commitMessage.trim()) || !!conflicts.length || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading || gitStatus.behind > 0" @click="commitPrimary"><Check :size="14" />{{ gitBusy.startsWith('commit') ? '正在提交…' : commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部' }}</button><el-dropdown ref="commitDropdown" trigger="click" placement="bottom-end" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading" @command="commitMenuAction"><button class="code-commit-menu-button" aria-label="更多提交操作" title="更多提交操作" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading"><ChevronDown :size="14" /></button><template #dropdown><el-dropdown-menu class="code-commit-menu"><el-dropdown-item command="commit" :disabled="!commitCandidates.length">提交{{ commitScope === 'staged' ? '暂存内容' : '全部' }}</el-dropdown-item><el-dropdown-item command="amend">提交(修改)</el-dropdown-item><el-dropdown-item command="push" :disabled="!commitCandidates.length" divided>提交和推送</el-dropdown-item><el-dropdown-item command="sync" :disabled="!commitCandidates.length">提交和同步</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
             </div>
             <div class="code-change-groups">
-            <CodeGitChanges :storage-key="`${stateKey}:git:changes`" group="changes" :changes="changes" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @compare="openDiff" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle-view="toggleGitChangeView" />
+            <section v-if="conflicts.length" class="code-conflict-focus"><header><span><CircleAlert :size="14" />合并冲突</span><small>{{ conflicts.length }} 个待处理</small></header><button v-for="change in conflicts" :key="change.path" class="code-conflict-file" @click="openGitManager('status', change)"><FileDiff :size="14" /><span>{{ change.path }}</span><ChevronRight :size="13" /></button><button class="code-inline-link" @click="openGitManager('status')">打开冲突专注模式</button></section>
+            <CodeGitChanges :storage-key="`${stateKey}:git:unstaged`" group="worktree" :changes="unstagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @compare="change => openDiff(change, 'worktree')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, true)" @toggle-all="toggleChangeGroup(false)" @toggle-view="toggleGitChangeView" />
+            <CodeGitChanges :storage-key="`${stateKey}:git:staged`" group="staged" :changes="stagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @compare="change => openDiff(change, 'staged')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, false)" @toggle-all="toggleChangeGroup(true)" @toggle-view="toggleGitChangeView" />
             </div>
             </div>
           </template>
@@ -793,26 +1714,71 @@ onBeforeUnmount(() => { persistWorkspace(); window.clearTimeout(persistenceTimer
       <div v-show="panelOpen" class="code-panel-separator" :class="{ resizing: resizingPanel }" role="separator" tabindex="0" aria-label="调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="panelWidth" :aria-valuemin="180" :aria-valuemax="panelMaximum()" @pointerdown="startPanelDrag" @keydown="panelResizeKey" @dblclick="resizePanel(260)" />
       <main class="code-editor-area">
         <nav class="code-document-tabs" aria-label="打开的文件">
-          <div v-for="doc in documents" :key="doc.id" class="code-document-tab" :class="{ active: activeID === doc.id }" :title="doc.path" @click="activateDocument(doc)"><File :size="14" /><span>{{ fileName(doc.path) }}</span><i v-if="isDirty(doc)" aria-label="未保存" /><button :aria-label="`关闭 ${fileName(doc.path)}`" @click.stop="closeDocument(doc)"><X :size="13" /></button></div>
+          <div v-for="doc in documents" :key="doc.id" class="code-document-tab" :class="{ active: activeID === doc.id, pinned: pinnedDocuments.includes(doc.path) }" :title="doc.path" @click="activateDocument(doc)" @contextmenu="showTabMenu($event, doc)">
+            <FileTypeIcon :path="doc.path" :size="14" />
+            <span class="code-tab-label">{{ fileName(doc.path) }}</span>
+            <span v-if="pinnedDocuments.includes(doc.path)" class="code-tab-pin" aria-label="已固定" title="已固定"><Pin :size="11" /></span>
+            <i v-if="isDirty(doc)" class="code-tab-dirty" aria-label="未保存" />
+            <button class="code-tab-close" :aria-label="`关闭 ${fileName(doc.path)}`" @click.stop="closeDocument(doc)"><X :size="13" /></button>
+          </div>
         </nav>
         <template v-if="activeDocument">
-          <div class="code-breadcrumb"><span :title="activeDocument.path">{{ relativeRemotePath(rootPath, activeDocument.path) }}</span><div><button title="分析当前文件的错误和潜在问题" aria-label="AI 分析当前文件" :disabled="activeDocument.loading || !!activeDocument.error" @click="analyzeFile(activeDocument)"><Sparkles :size="14" /><span class="code-analysis-label">AI 分析</span></button><button title="文件内查找" aria-label="文件内查找" @click="editorRefs.get(activeID)?.search()"><Search :size="14" /></button><button title="重新加载文件" aria-label="重新加载文件" :disabled="activeDocument.loading || activeDocument.saving || fileMutationBusy" @click="reloadDocument(activeDocument)"><RefreshCw :size="14" /></button><button :disabled="!isDirty(activeDocument) || activeDocument.saving || fileMutationBusy" aria-label="保存文件" @click="saveDocument(activeDocument)"><Save :size="14" />{{ activeDocument.saving ? '保存中' : '保存' }}</button></div></div>
-          <OperationFeedback v-if="activeDocument.saveError && !activeDocument.conflict" :error="activeDocument.saveError" hint="修改仍保留在编辑器中，请检查连接后重试保存。" retry-label="重试保存" @retry="saveDocument(activeDocument)" @dismiss="activeDocument.saveError = ''" />
-          <div v-if="activeDocument.conflict" class="code-conflict-banner"><span>远程版本已变化，当前修改尚未保存。</span><button @click="compareRemote(activeDocument)">比较远程版本</button><button @click="reloadDocument(activeDocument)">重新加载</button></div>
+          <div class="code-breadcrumb"><span :title="activeDocument.path"><button v-for="(segment, index) in relativeRemotePath(rootPath, activeDocument.path).split('/')" :key="`${segment}:${index}`" @click="openBreadcrumb(segment)">{{ segment }}</button><button v-if="currentSymbol" class="symbol" @click="currentSymbol && openOutlineSymbol(currentSymbol)">{{ currentSymbol.name }}</button></span><div><button v-if="markdownDocument" class="code-markdown-preview-toggle" :aria-label="markdownSplitVisible ? '关闭 Markdown 预览' : '打开 Markdown 预览'" :aria-pressed="markdownSplitVisible" :title="markdownSplitVisible ? '关闭预览 (Ctrl+Shift+V)' : '编辑与预览两栏 (Ctrl+Shift+V)'" @click="toggleMarkdownPreview(activeDocument)"><EyeOff v-if="markdownSplitVisible" :size="14" /><Eye v-else :size="14" /><span>预览</span></button><button title="格式化当前文件或选区，并先预览差异" aria-label="格式化当前文件或选区" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.saving || activeDocument.readOnly || fileMutationBusy" @click="formatActive"><WandSparkles :size="14" /></button><button title="查看自动保存的文件快照" aria-label="查看文件历史" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.readOnly" @click="openHistory"><History :size="14" /></button><button title="分析当前文件的错误和潜在问题" aria-label="AI 分析当前文件" :disabled="activeDocument.loading || !!activeDocument.error" @click="analyzeFile(activeDocument)"><Sparkles :size="14" /><span class="code-analysis-label">AI 分析</span></button><button title="文件内查找" aria-label="文件内查找" @click="editorRefs.get(activeID)?.search()"><Search :size="14" /></button><button title="重新加载文件" aria-label="重新加载文件" :disabled="activeDocument.loading || activeDocument.saving || fileMutationBusy" @click="reloadDocument(activeDocument)"><RefreshCw :size="14" /></button><button :disabled="activeDocument.readOnly || !isDirty(activeDocument) || activeDocument.saving || fileMutationBusy" aria-label="保存文件" @click="saveDocument(activeDocument)"><Save :size="14" />{{ activeDocument.saving ? '保存中' : '保存' }}</button></div></div>
+          <OperationFeedback v-if="activeDocument.saveError && !activeDocument.conflict && !activeDocument.remoteMissing" :error="activeDocument.saveError" hint="修改仍保留在编辑器中，请检查连接后重试保存。" retry-label="重试保存" @retry="saveDocument(activeDocument)" @dismiss="activeDocument.saveError = ''" />
+          <div v-if="activeDocument.remoteMissing" class="code-conflict-banner code-remote-missing"><span>远程文件已删除。当前缓冲区仍保留，可恢复本地历史快照或另存为新文件。</span><button @click="restoreMissingHistory">恢复历史快照</button><button @click="saveMissingAsNew(activeDocument)">另存为新文件</button><button @click="closeDocument(activeDocument)">关闭</button></div>
+          <div v-if="activeDocument.conflict || activeDocument.remoteChanged" class="code-conflict-banner"><span>{{ activeDocument.conflict ? '远程版本已变化，当前修改尚未保存。' : '远程文件在你编辑期间已更新，保存前会再次校验。' }}</span><button @click="compareRemote(activeDocument)">比较远程版本</button><button @click="adoptRemote(activeDocument)">采用远程版本</button><button @click="reloadDocument(activeDocument)">重新加载</button></div>
+          <div v-if="activeDocument.readOnly" class="code-conflict-banner"><span>这是超大文件的只读预览，最多显示前 2 MiB。可在终端或 SFTP 中处理完整文件。</span><button @click="openHistory">查看本地快照</button></div>
         </template>
-        <div v-if="!documents.length" class="code-editor-empty"><CodeXml :size="38" /><h2>{{ rootName }}</h2><p>从左侧选择文件，或查看 Git 更改</p><button @click="showQuickOpen">快速打开文件<kbd>Ctrl P</kbd></button><button @click="showPanel('git')">源代码管理<GitBranch :size="14" /></button></div>
-        <div v-for="doc in documents" v-show="doc.id === activeID" :key="doc.id" class="code-document-surface" v-loading="doc.loading">
+        <div v-if="!documents.length" class="code-editor-empty"><CodeXml :size="38" /><h2>{{ rootName }}</h2><p>从左侧选择文件，或查看 Git 更改</p><button @click="showQuickOpen()">快速打开文件<kbd>Ctrl Shift N</kbd></button><button @click="showPanel('git')">源代码管理<GitBranch :size="14" /></button></div>
+        <div v-for="doc in documents.filter(item => renderedDocumentIDs.includes(item.id) || item.id === activeID)" v-show="doc.id === activeID" :key="doc.id" class="code-document-surface" :class="{ 'is-markdown-split': doc.id === activeID && markdownSplitVisible }" v-loading="doc.loading">
           <div v-if="doc.error" class="code-document-error"><File :size="26" /><p>{{ doc.error }}</p><button @click="loadDocument(doc)">重新读取</button></div>
-          <RemoteCodeEditor v-else-if="!doc.loading" :ref="value => setEditorRef(doc.id, value)" :path="doc.path" :content="doc.content" :language-i-d="doc.language" :indent="doc.indent" :visible="visible && !locked && doc.id === activeID" :initial-line="doc.line" :initial-column="doc.column" :initial-scroll="doc.scroll" @save="saveDocument(doc)" @analyze="analyzeFile(doc)" @scroll="doc.scroll = $event" @change="doc.content = $event" @position="(line, column) => { doc.line = line; doc.column = column; }" />
+          <div v-else-if="!doc.loading" class="code-document-editor-pane"><RemoteCodeEditor :ref="value => setEditorRef(doc.id, value)" :path="doc.path" :content="doc.content" :saved-content="doc.saved" :language-i-d="doc.language" :indent="doc.indent" :settings="editorSettings" :visible="visible && !locked && doc.id === activeID" :initial-line="doc.line" :initial-column="doc.column" :initial-scroll="doc.scroll" :read-only="doc.readOnly" @save="saveDocument(doc)" @analyze="analyzeFile(doc)" @scroll="doc.scroll = $event" @change="onEditorChange(doc, $event)" @symbols="doc.symbols = $event" @diagnostics="editorDiagnosticsChanged(doc, $event)" @navigation="(action, word) => navigateSymbol(action, word)" @position="(line, column) => { doc.line = line; doc.column = column; }" /></div>
+          <MarkdownPreview v-if="!doc.loading && !doc.error && doc.id === activeID && markdownSplitVisible" :content="doc.content" :path="doc.path" split />
         </div>
         <FloatingTerminalPanel v-model="terminalOpen" v-model:bounds="terminalBounds" :host-name="host.name" :active="visible && !locked" @resizing="terminalResizing = $event"><div ref="dockElement" class="code-terminal-mount" /></FloatingTerminalPanel>
       </main>
     </div>
-    <footer class="code-status-bar"><el-popover v-model:visible="branchPopoverOpen" placement="top-start" trigger="manual" :width="250" popper-class="code-branch-popper"><template #reference><button aria-label="切换 Git 分支" :disabled="!repository || branchLoading" @click="toggleBranchPopover"><GitBranch :size="12" />{{ gitStatus?.branch || 'Git' }}<span v-if="gitStatus">{{ gitStatus.changes.length }} 个更改</span></button></template><section class="code-branch-picker" role="dialog" aria-label="切换分支"><header><strong>切换分支</strong><button aria-label="刷新分支" title="刷新分支" :disabled="branchLoading" @click="loadBranches"><RefreshCw :size="13" /></button></header><p v-if="branchError" class="error">{{ branchError }}<button :disabled="branchLoading" @click="loadBranches">重试</button></p><p v-else-if="branchLoading && !branchesLoaded">正在读取分支…</p><div v-else class="code-branch-groups"><section class="code-branch-group" role="group" aria-label="本地分支"><h4><span>本地分支</span><small>{{ localBranches.length }}</small></h4><button v-for="item in localBranches" :key="item.name" :class="{ current: item.current }" :disabled="item.current || !!gitBusy" @click="switchWorkspaceBranch(item)"><GitBranch :size="13" /><span>{{ item.name }}</span><Check v-if="item.current" :size="13" /></button><p v-if="!localBranches.length" class="empty">暂无本地分支</p></section><section class="code-branch-group" role="group" aria-label="远程分支"><h4><span>远程分支</span><small>{{ remoteBranches.length }}</small></h4><button v-for="item in remoteBranches" :key="item.name" :disabled="!!gitBusy" @click="switchWorkspaceBranch(item)"><GitPullRequest :size="13" /><span>{{ item.name }}</span></button><p v-if="!remoteBranches.length" class="empty">暂无远程分支</p></section></div></section></el-popover><span class="code-status-host">{{ host.username }}@{{ host.address }}</span><span v-if="fileSaveStatus" class="code-save-status" :class="{ error: activeDocument?.saveError || activeDocument?.conflict, pending: activeDocument?.saving }" role="status" aria-live="polite" :title="activeDocument?.savedAt ? `上次保存 ${new Date(activeDocument.savedAt).toLocaleTimeString()}` : ''">{{ fileSaveStatus }}</span><EditorStatusControls v-if="activeDocument && !activeDocument.loading && !activeDocument.error" :path="activeDocument.path" :content="activeDocument.content" :line="activeDocument.line" :column="activeDocument.column" :language="activeDocument.language" :indent="activeDocument.indent || '4'" :disabled="activeDocument.saving || fileMutationBusy || locked" @language="activeDocument.language = $event" @indent="activeDocument.indent = $event" @ending="activeDocument.content = withLineEnding(activeDocument.content, $event)" @goto="editorRefs.get(activeID)?.promptGoTo()" /></footer>
-    <CodeDiffDialog v-if="diffPreview && !locked" v-model="diffOpen" :path="diffPreview.path" :state-key="`${stateKey}:${diffPreview.id}`" :preview="diffPreview.preview" :left="diffPreview.left" :right="diffPreview.right" :left-label="diffPreview.leftLabel" :right-label="diffPreview.rightLabel" :loading="diffPreview.loading" :error="diffPreview.error" :refreshable="!!diffPreview.group" :can-edit="!!diffPreview.group && diffPreview.change?.worktree !== 'D' && !(diffPreview.change?.index === 'D' && diffPreview.change?.worktree === ' ')" :group="diffPreview.group" :hunk-allowed="hunkAllowed" :busy="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :hunk-hint="!hunkAllowed && diffPreview.group ? '重命名、复制及冲突文件请按文件操作' : undefined" @apply-hunk="applyHunk" @refresh="loadDiff(diffPreview)" @load="loadDiff(diffPreview, true)" @edit="editComparedFile" />
+    <footer class="code-status-bar"><div class="code-status-nav" role="group" aria-label="项目导航"><button aria-label="后退到上一个位置" title="后退 (Alt+←)" :disabled="!canNavigateBack" @click="navigateHistory(-1)"><ArrowLeft :size="12" /></button><button aria-label="前进到下一个位置" title="前进 (Alt+→)" :disabled="!canNavigateForward" @click="navigateHistory(1)"><ArrowRight :size="12" /></button></div><el-popover v-model:visible="branchPopoverOpen" placement="top-start" trigger="manual" :width="290" popper-class="code-branch-popper"><template #reference><button aria-label="切换 Git 分支" :disabled="!repository || branchLoading" @click="toggleBranchPopover"><GitBranch :size="12" />{{ gitStatus?.branch || 'Git' }}<span v-if="gitStatus">{{ gitStatus.changes.length }} 个更改</span></button></template><section class="code-branch-picker" role="dialog" aria-label="切换分支"><header><strong>切换分支</strong><button class="code-branch-picker-new" aria-label="新建分支" title="从当前分支新建" :disabled="!repository || !!gitBusy" @click="createWorkspaceBranch()"><CirclePlus :size="13" />新建</button><button aria-label="刷新分支" title="刷新分支" :disabled="branchLoading" @click="loadBranches"><RefreshCw :size="13" /></button></header><label class="code-branch-search"><Search :size="12" /><input v-model="branchFilter" aria-label="筛选分支" placeholder="筛选本地和远程分支" /><span>{{ filteredLocalBranches.length + filteredRemoteBranches.length }}</span></label><p v-if="branchError" class="error">{{ branchError }}<button :disabled="branchLoading" @click="loadBranches">重试</button></p><p v-else-if="branchLoading && !branchesLoaded">正在读取分支…</p><div v-else class="code-branch-groups"><section v-for="group in sidebarBranchGroups" :key="group.key" class="code-branch-group" role="group" :aria-label="group.label"><h4><span>{{ group.label }}</span><small>{{ group.items.length }}</small></h4><button v-for="item in group.items" :key="item.name" :class="{ current: item.current, recent: recentWorkspaceBranches.includes(item.name) }" :disabled="!!gitBusy" :title="item.current ? '当前分支；右键可从此分支新建' : '单击切换，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitBranch :size="13" /><span>{{ item.name }}</span><em v-if="item.current">当前</em><Check v-else-if="recentWorkspaceBranches.includes(item.name)" :size="12" /></button><p v-if="!group.items.length" class="empty">没有匹配分支</p></section><section class="code-branch-group" role="group" aria-label="远程分支"><h4><span>远程分支</span><small>{{ filteredRemoteBranches.length }}</small></h4><button v-for="item in filteredRemoteBranches" :key="item.name" :disabled="!!gitBusy" :title="'单击创建/切换本地分支，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitPullRequest :size="13" /><span>{{ item.name }}</span><em v-if="branchOverviewFor(item.name, true)?.default" class="default">默认</em></button><p v-if="!filteredRemoteBranches.length" class="empty">暂无匹配的远程分支</p></section></div></section></el-popover><span v-if="failedSaveCount" class="code-save-status error" role="status" :title="`${failedSaveCount} 个文件需要处理保存冲突或远程缺失`">{{ failedSaveCount }} 个文件待处理</span><span class="code-status-host">{{ host.username }}@{{ host.address }}</span><span v-if="fileSaveStatus" class="code-save-status" :class="{ error: activeDocument?.saveError || activeDocument?.conflict || activeDocument?.remoteChanged || activeDocument?.remoteMissing, pending: activeDocument?.saving }" role="status" aria-live="polite" :title="activeDocument?.savedAt ? `上次保存 ${new Date(activeDocument.savedAt).toLocaleTimeString()}` : ''">{{ fileSaveStatus }}</span><span v-if="activeDocument?.metadataWarning" class="code-save-status warning" :title="activeDocument.metadataWarning">权限/时间未完整保留</span><span v-if="remoteCheckLabel" class="code-remote-check">{{ remoteCheckLabel }}</span><EditorStatusControls v-if="activeDocument && !activeDocument.loading && !activeDocument.error" :path="activeDocument.path" :content="activeDocument.content" :line="activeDocument.line" :column="activeDocument.column" :language="activeDocument.language" :indent="activeDocument.indent || '4'" :disabled="activeDocument.saving || fileMutationBusy || locked" @language="activeDocument.language = $event" @indent="activeDocument.indent = $event" @ending="activeDocument.content = withLineEnding(activeDocument.content, $event)" @goto="editorRefs.get(activeID)?.promptGoTo()" /><button title="切换文件大纲 (Alt+O)" aria-label="切换文件大纲" @click="showPanel('outline')"><ListTree :size="12" />大纲</button><EditorPreferencesPopover :settings="editorSettings" :usage="editorUsage" :disabled="locked" @change="updateEditorSettings" @clear-snapshots="clearSnapshots" /></footer>
+    <nav v-if="activeDocument" class="code-mobile-actions" aria-label="编辑器移动操作"><button aria-label="保存文件" :disabled="activeDocument.readOnly || !isDirty(activeDocument) || activeDocument.saving" @click="saveDocument(activeDocument)"><Save :size="15" />保存</button><button aria-label="查找文件" @click="editorRefs.get(activeID)?.search()"><Search :size="15" />查找</button><button aria-label="格式化当前文件或选区" :disabled="activeDocument.readOnly" @click="formatActive"><WandSparkles :size="15" />格式化</button><button aria-label="文件大纲" @click="showPanel('outline')"><ListTree :size="15" />大纲</button><button aria-label="AI 分析当前文件" @click="analyzeFile(activeDocument)"><Sparkles :size="15" />分析</button><button aria-label="查看问题" @click="showPanel('problems')"><CircleAlert :size="15" />问题<i v-if="problems.length" class="code-mobile-problem-count">{{ problems.length }}</i></button></nav>
+    <Teleport to="body">
+      <nav v-if="branchMenu" ref="branchMenuElement" class="code-tab-context-menu code-branch-context-menu" role="menu" :aria-label="`分支操作 · ${branchMenu.item.name}`" :style="{ left: `${branchMenu.x}px`, top: `${branchMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="branchMenuKey">
+        <header class="code-tab-menu-heading">
+          <GitBranch :size="16" />
+          <span><strong>{{ branchMenu.item.name }}</strong><small>{{ branchMenu.item.remote ? '远程分支' : branchMenu.item.current ? '当前分支' : '本地分支' }} · {{ branchMenu.item.hash }}</small></span>
+        </header>
+                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('switch')"><GitBranch :size="14" /><span>切换到此分支</span></button>
+                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('create')"><CirclePlus :size="14" /><span>从此分支新建…</span></button>
+                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('merge')"><GitMerge :size="14" /><span>合并到当前分支…</span></button>
+        <hr />
+                <button role="menuitem" class="danger" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('delete')"><Trash2 :size="14" /><span>{{ branchMenu.item.remote ? '删除远程分支…' : '删除本地分支…' }}</span></button>
+      </nav>
+      <nav v-if="tabMenu" ref="tabMenuElement" class="code-tab-context-menu" role="menu" aria-label="文件标签页操作" :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="tabMenuKey">
+        <header class="code-tab-menu-heading">
+          <FileTypeIcon :path="tabMenu.doc.path" :size="16" />
+          <span><strong>{{ fileName(tabMenu.doc.path) }}</strong><small>{{ relativeRemotePath(props.rootPath, tabMenu.doc.path) }}</small></span>
+        </header>
+        <button role="menuitem" @click="runTabMenu('close')"><X :size="14" /><span>关闭</span><kbd>Ctrl W</kbd></button>
+        <button role="menuitem" :disabled="!documents.some(doc => doc.id !== tabMenu?.doc.id && !pinnedDocuments.includes(doc.path))" @click="runTabMenu('others')"><Files :size="14" /><span>关闭其他未固定标签页</span></button>
+        <button role="menuitem" :disabled="!documents.slice(0, Math.max(0, documents.findIndex(doc => doc.id === tabMenu?.doc.id))).some(doc => !pinnedDocuments.includes(doc.path))" @click="runTabMenu('left')"><Columns2 :size="14" /><span>关闭左侧标签页</span></button>
+        <button role="menuitem" :disabled="!documents.slice(documents.findIndex(doc => doc.id === tabMenu?.doc.id) + 1).some(doc => !pinnedDocuments.includes(doc.path))" @click="runTabMenu('right')"><Columns2 :size="14" /><span>关闭右侧标签页</span></button>
+        <button role="menuitem" :disabled="!documents.some(doc => !pinnedDocuments.includes(doc.path))" @click="runTabMenu('all')"><ChevronsDownUp :size="14" /><span>关闭全部未固定标签页</span></button>
+        <hr />
+        <button role="menuitem" @click="runTabMenu('pin')"><PinOff v-if="pinnedDocuments.includes(tabMenu.doc.path)" :size="14" /><Pin v-else :size="14" /><span>{{ pinnedDocuments.includes(tabMenu.doc.path) ? '取消固定' : '固定标签页' }}</span></button>
+        <button role="menuitem" @click="runTabMenu('copy-path')"><Copy :size="14" /><span>复制路径</span></button>
+        <button role="menuitem" @click="runTabMenu('copy-relative')"><Copy :size="14" /><span>复制相对路径</span></button>
+        <hr />
+        <button role="menuitem" :disabled="!recentlyClosed.length" @click="runTabMenu('reopen')"><History :size="14" /><span>重新打开刚关闭的文件</span><kbd>Ctrl Shift T</kbd></button>
+        <button role="menuitem" :disabled="tabMenu.doc.loading || tabMenu.doc.saving || fileMutationBusy" @click="runTabMenu('reload')"><RefreshCw :size="14" /><span>重新加载当前文件</span></button>
+        <button role="menuitem" @click="runTabMenu('reveal')"><FolderTree :size="14" /><span>在资源管理器中定位</span></button>
+      </nav>
+    </Teleport>
+<CodeDiffDialog v-if="diffPreview && !locked" v-model="diffOpen" :path="diffPreview.path" :state-key="`${stateKey}:${diffPreview.id}`" :preview="diffPreview.preview" :left="diffPreview.left" :right="diffPreview.right" :left-label="diffPreview.leftLabel" :right-label="diffPreview.rightLabel" :loading="diffPreview.loading" :error="diffPreview.error" :refreshable="!!diffPreview.group" :can-edit="!!diffPreview.group && diffPreview.change?.worktree !== 'D' && !(diffPreview.change?.index === 'D' && diffPreview.change?.worktree === ' ')" :group="diffPreview.group" :hunk-allowed="hunkAllowed" :busy="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :hunk-hint="!hunkAllowed && diffPreview.group ? '重命名、复制及冲突文件请按文件操作' : undefined" @apply-hunk="applyHunk" @refresh="loadDiff(diffPreview)" @load="loadDiff(diffPreview, true)" @edit="editComparedFile" />
     <GitDialog v-if="!locked" ref="fullGitRef" v-model="gitDialogOpen" :host="host" :session-id="sessionId" :initial-path="repository || rootPath" :initial-tab="gitTab" :initial-conflict="gitConflict" :before-operation="beforeFullGitOperation" @changed="gitChanged" @dirty="fullGitDirty = $event" @busy="fullGitBusy = $event" />
-    <CodeFileAnalysis v-if="analysisDocument && !locked" v-model="analysisOpen" :path="analysisDocument.path" :content="analysisDocument.content" :dirty="isDirty(analysisDocument)" @locate="locateAnalysis" />
-    <div v-if="quickOpen" class="code-quick-overlay" @click.self="quickOpen = false"><section class="code-quick-open" role="dialog" aria-label="快速打开文件" aria-modal="true"><header><Search :size="16" /><input ref="quickInput" v-model="quickQuery" role="combobox" aria-label="快速搜索文件" aria-controls="code-quick-results" aria-expanded="true" :aria-activedescendant="searchResults.length ? `code-quick-result-${quickSelected}` : undefined" placeholder="按文件名或路径查找" @keydown="quickNavigate" /><button aria-label="关闭快速打开" @click="quickOpen = false"><X :size="15" /></button></header><div class="code-quick-heading"><span>文件</span><span>所在目录</span></div><div id="code-quick-results" class="code-search-results" role="listbox" aria-label="文件搜索结果"><button v-for="(entry, index) in searchResults" :id="`code-quick-result-${index}`" :key="entry.path" class="code-quick-result" :class="{ active: quickSelected === index }" role="option" :aria-selected="quickSelected === index" :title="relativeRemotePath(rootPath, entry.path)" @pointermove="quickSelected = index" @click="openSearchResult(entry)"><File :size="14" /><span>{{ fileName(entry.path) }}</span><small>{{ directoryLabel(entry.path) }}</small></button><p v-if="!searchResults.length" class="code-panel-empty">{{ indexing ? '正在查找文件…' : '没有匹配的文件' }}</p></div><footer><span>{{ indexing ? '正在索引目录…' : `${indexedFiles.length} 个文件` }}{{ indexLimited ? ' · 已达索引上限' : '' }}<span v-if="indexError"> · {{ indexError }}</span></span><span>↑ ↓ 选择 · Enter 打开 · Esc 关闭</span></footer></section></div>
+    <CodeFileAnalysis v-if="analysisDocument && !locked" v-model="analysisOpen" :path="analysisDocument.path" :content="analysisDocument.content" :dirty="isDirty(analysisDocument)" @locate="locateAnalysis" @diagnostics="(path, content, diagnostics, summary) => receiveAnalysis(analysisDocument!, content, diagnostics, summary)" />
+    <CodeFormatPreviewDialog v-if="!locked" v-model="formatOpen" :path="activeDocument?.path || ''" :before="formatBefore" :after="formatAfter" :busy="formatBusy" :formatter-name="formatContext?.formatterName" :parser="formatContext?.parser" :scope="formatContext?.scope" @apply="applyFormat" />
+    <CodeHistoryDialog v-if="activeDocument && !locked" v-model="historyOpen" :workspace="stateKey" :path="activeDocument.path" :current="activeDocument.content" :locked="locked" @restore="restoreHistory" />
+    <CommandPalette v-if="!locked" v-model="commandPaletteOpen" :items="paletteItems" />
+    <div v-if="quickOpen" class="code-quick-overlay" @click.self="quickOpen = false"><section ref="quickDialog" class="code-quick-open" role="dialog" :aria-label="quickOpenRecentOnly ? '最近打开的文件' : '快速打开文件'" aria-modal="true" tabindex="-1"><header><History v-if="quickOpenRecentOnly" :size="16" /><Search v-else :size="16" /><input ref="quickInput" v-model="quickQuery" role="combobox" :aria-label="quickOpenRecentOnly ? '搜索最近打开的文件' : '快速搜索文件'" aria-controls="code-quick-results" aria-expanded="true" :aria-activedescendant="searchResults.length ? `code-quick-result-${quickSelected}` : undefined" :placeholder="quickOpenRecentOnly ? '最近打开的文件；输入可继续筛选' : '按文件名或路径查找'" @keydown="quickNavigate" /><button aria-label="关闭快速打开" @click="quickOpen = false"><X :size="15" /></button></header><div class="code-quick-heading"><span>文件</span><span>所在目录</span></div><div id="code-quick-results" class="code-search-results" role="listbox" aria-label="文件搜索结果"><button v-for="(entry, index) in searchResults" :id="`code-quick-result-${index}`" :key="entry.path" class="code-quick-result" :class="{ active: quickSelected === index }" role="option" :aria-selected="quickSelected === index" :title="relativeRemotePath(rootPath, entry.path)" @pointermove="quickSelected = index" @click="openSearchResult(entry)"><FileTypeIcon :path="entry.path" :size="14" /><span>{{ fileName(entry.path) }}</span><small>{{ directoryLabel(entry.path) }}</small></button><p v-if="!searchResults.length" class="code-panel-empty">{{ indexing ? '正在查找文件…' : '没有匹配的文件' }}</p></div><footer><div class="code-index-summary" role="status" aria-live="polite"><span>{{ indexing ? `${indexProgress.mode} · ${indexProgress.directories} 个目录 · ${indexProgress.files} 个文件` : `${indexedFiles.length} 个文件 · ${indexProgress.mode}` }}{{ indexLimited ? ' · 已达到索引上限，已有结果仍可使用' : '' }}<span v-if="indexError"> · {{ indexError }}</span></span><small>排除 {{ indexProgress.ignored }}<button type="button" :disabled="indexing" @click="indexFiles(true)">重建索引</button></small></div><span>↑ ↓ 选择 · Enter 打开 · Esc 关闭</span></footer></section></div>
   </section>
 </template>
 

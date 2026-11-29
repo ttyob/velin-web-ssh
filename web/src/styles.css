@@ -2971,6 +2971,10 @@ button {
   --accent-surface: #5b8cff14;
   --accent-border: #5b8cff70;
   --accent-shadow: #5b8cff38;
+  --editor-selection: #5b8cff73;
+  --editor-selection-inactive: #5b8cff52;
+  --editor-selection-ink: #dce7ff;
+  --editor-active-line: color-mix(in srgb, #5b8cff 11%, var(--surface-2));
 }
 .brand-mark {
   border-color: var(--accent-border);

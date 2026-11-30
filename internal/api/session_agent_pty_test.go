@@ -80,7 +80,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		if _, writeErr := terminalFile.Write([]byte(upload + "\r")); writeErr != nil {
 			t.Fatal(writeErr)
 		}
-		waitForProtocolCommand(t, &mu, &raw, upload, 5*time.Second)
+		waitForProtocolFile(t, path, 5*time.Second)
 		if _, writeErr := terminalFile.Write([]byte(source + "\r")); writeErr != nil {
 			t.Fatal(writeErr)
 		}
@@ -136,20 +136,16 @@ func waitProtocolText(t *testing.T, mu *sync.Mutex, value *strings.Builder, subs
 	t.Fatalf("%q not found in %q", substring, captured)
 }
 
-func waitForProtocolCommand(t *testing.T, mu *sync.Mutex, value *strings.Builder, command string, timeout time.Duration) {
+func waitForProtocolFile(t *testing.T, path string, timeout time.Duration) {
 	t.Helper()
-	needle := "# "
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		mu.Lock()
-		found := strings.Contains(value.String(), needle)
-		mu.Unlock()
-		if found {
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	waitProtocolText(t, mu, value, command, timeout)
+	t.Fatalf("temporary protocol file was not created: %s", path)
 }
 
 func randomProtocolHex(t *testing.T, size int) string {

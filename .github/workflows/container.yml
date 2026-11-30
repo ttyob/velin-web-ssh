@@ -34,6 +34,7 @@ jobs:
           go test -count=1 -timeout=15m -json ./... | tee backend-tests.json
           test_status=${PIPESTATUS[0]}
           set -e
+          : > backend-test-summary.txt
           if (( test_status != 0 )); then
             while IFS=$'\t' read -r package test_name; do
               echo "::error title=Go test failed::package=${package} test=${test_name}"
@@ -43,7 +44,7 @@ jobs:
               echo '```text'
               jq -rj 'select(.Action == "output") | .Output' backend-tests.json | tail -n 120
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY" backend-test-summary.txt
           fi
           exit "$test_status"
       - name: Upload backend test report
@@ -51,7 +52,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: backend-test-report-${{ github.run_id }}
-          path: backend-tests.json
+          path: |
+            backend-tests.json
+            backend-test-summary.txt
           if-no-files-found: error
           retention-days: 7
       - name: Vet backend

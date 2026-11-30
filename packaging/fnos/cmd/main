@@ -30,6 +30,7 @@ start() {
   mkdir -p "$RUN_ROOT" "$LOG_ROOT" "$RDP_DRIVE_ROOT" "$DATA_ROOT/data" \
     "$GUACD_HOME/.config" "$GUACD_HOME/.cache"
   load_config
+  embed_origins="$(normalized_embed_origins "${VELIN_EMBED_ORIGINS:-}")"
 
   if [ -f "$GUACD_PID" ] && pid_alive "$(cat "$GUACD_PID")"; then
     :
@@ -63,7 +64,7 @@ start() {
       VELIN_ADDR="${VELIN_ADDR:-0.0.0.0:8377}" \
       VELIN_DATA_DIR="$DATA_ROOT/data" \
       VELIN_WEB_DIST="$APP_ROOT/web/dist" \
-      VELIN_EMBED_ORIGINS="${VELIN_EMBED_ORIGINS:-*}" \
+      VELIN_EMBED_ORIGINS="$embed_origins" \
       VELIN_HOST_PORT_ADDR="${VELIN_HOST_PORT_ADDR:-127.0.0.1}" \
       VELIN_GUACD_ADDR="${VELIN_GUACD_ADDR:-127.0.0.1:4822}" \
       VELIN_DESKTOP_PROXY_ADDR="${VELIN_DESKTOP_PROXY_ADDR:-127.0.0.1}" \

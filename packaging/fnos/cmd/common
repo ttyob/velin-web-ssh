@@ -21,6 +21,12 @@ quote_env() {
   printf "'%s'" "$escaped"
 }
 
+normalized_embed_origins() {
+  value="${1:-}"
+  [ -n "$value" ] || value='*'
+  printf '%s' "$value"
+}
+
 write_config() {
   mkdir -p "$DATA_ROOT"
   umask 077
@@ -30,7 +36,7 @@ write_config() {
   ai_base_url="${wizard_ai_base_url:-${VELIN_AI_BASE_URL:-}}"
   ai_model="${wizard_ai_model:-${VELIN_AI_MODEL:-}}"
   ai_api_key="${wizard_ai_api_key:-${VELIN_AI_API_KEY:-}}"
-  embed_origins="${wizard_embed_origins:-${VELIN_EMBED_ORIGINS:-}}"
+  embed_origins="$(normalized_embed_origins "${wizard_embed_origins:-${VELIN_EMBED_ORIGINS:-}}")"
   {
     printf 'VELIN_ADMIN_USER=%s\n' "$(quote_env "$admin_user")"
     printf 'VELIN_ADMIN_PASSWORD=%s\n' "$(quote_env "$admin_password")"

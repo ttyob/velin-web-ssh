@@ -27,6 +27,10 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 	directory := t.TempDir()
 	protocolDirectory := t.TempDir()
 	command := exec.Command("bash", "--noprofile", "--norc", "-i")
+	// The protocol relies on interactive readline echo. Minimal CI images may
+	// inherit LANG=C, where bash runs in single-byte mode and suppresses that
+	// echo, so give the fixture the same UTF-8 locale used by the application.
+	command.Env = append(os.Environ(), "LC_ALL=C.UTF-8")
 	terminalFile, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)

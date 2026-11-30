@@ -71,6 +71,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status", marker, line, shellQuote(formattedOutput))
 		data := base64.StdEncoding.EncodeToString([]byte(script))
 		upload := fmt.Sprintf("printf %%s %s | base64 -d > %s", shellQuote(data), shellQuote(path))
+		wantScript := []byte(script)
 
 		mu.Lock()
 		redactor = terminal.NewAgentOutputFilter(terminal.NewAgentCommandProtocol(redactorSource, line, begin, end, "__"+marker+"_DONE__"))
@@ -80,7 +81,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		if _, writeErr := terminalFile.Write([]byte(upload + "\r")); writeErr != nil {
 			t.Fatal(writeErr)
 		}
-		waitForProtocolFile(t, path, 5*time.Second)
+		waitForProtocolFile(t, path, wantScript, 5*time.Second)
 		if _, writeErr := terminalFile.Write([]byte(source + "\r")); writeErr != nil {
 			t.Fatal(writeErr)
 		}
@@ -136,11 +137,11 @@ func waitProtocolText(t *testing.T, mu *sync.Mutex, value *strings.Builder, subs
 	t.Fatalf("%q not found in %q", substring, captured)
 }
 
-func waitForProtocolFile(t *testing.T, path string, timeout time.Duration) {
+func waitForProtocolFile(t *testing.T, path string, want []byte, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+		if got, err := os.ReadFile(path); err == nil && string(got) == string(want) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

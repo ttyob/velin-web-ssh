@@ -52,7 +52,7 @@ import {
 import type { GitBranchOverview, GitBranchOverviewBranch } from "../remoteGit";
 import type { AgentStatus, Host } from "../types";
 import OperationFeedback from "./OperationFeedback.vue";
-import { operationLabel } from "../operationFeedback";
+import { gitTaskFailureDetail, operationLabel } from "../operationFeedback";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "../stores/auth";
 import GitSurface from "./GitSurface.vue";
@@ -404,7 +404,7 @@ function pollTask(taskID: string) {
       } else if (task.status === "canceled") {
         ElMessage.info("Git 任务已取消，未执行远端操作");
       } else {
-        operationError.value = friendlyTaskError(task.error || task.output);
+        operationError.value = friendlyTaskError(gitTaskFailureDetail(task.error, task.output));
       }
       await refresh(true);
       if (conflicts.value.length && (["merge", "rebase", "cherry-pick", "revert", "switch", "checkout"].includes(task.action) || /conflict|conflicts|合并冲突/i.test(`${task.error || ""} ${task.output || ""}`))) {
@@ -1384,7 +1384,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
         <div class="git-task-row-main"><div class="git-task-title"><strong>{{ taskLabel[task.action] || task.action }}</strong><span>{{ taskStatusLabel[task.status] }}<template v-if="task.remoteState === 'unknown'"> · 远端状态未知</template></span></div><small>{{ new Date(task.createdAt).toLocaleString() }} · {{ taskPhaseLabel(task) }}</small><div class="git-task-timeline" aria-label="任务时间线"><span>排队 <time>{{ new Date(task.createdAt).toLocaleTimeString() }}</time></span><span v-if="task.startedAt">执行 <time>{{ new Date(task.startedAt).toLocaleTimeString() }}</time></span><span v-if="task.finishedAt">完成 <time>{{ new Date(task.finishedAt).toLocaleTimeString() }}</time></span><strong>耗时 {{ taskElapsed(task) }}</strong></div><p v-if="task.recommendation" class="git-task-recommendation">{{ task.recommendation }}</p></div>
         <el-button v-if="['queued','running','cancel_requested'].includes(task.status)" text size="small" :icon="Play" @click="restoreTask(task)">继续查看</el-button>
         <el-button v-else-if="task.status === 'unknown' || task.status === 'failed'" text size="small" :icon="Search" :loading="taskVerificationLoading === task.id" @click="verifyTaskState(task)">检查状态</el-button>
-        <el-button v-else-if="task.output || task.error" text size="small" @click="ElMessage.info((task.error || task.output || '').slice(-1200))">查看摘要</el-button>
+        <el-button v-else-if="task.output || task.error" text size="small" @click="ElMessage.info(gitTaskFailureDetail(task.error, task.output).slice(-1200))">查看摘要</el-button>
       </article>
       <div v-if="!taskHistory.length && !taskHistoryLoading" class="git-empty"><History :size="24" />还没有 Git 后台任务记录</div>
       <section v-if="taskVerification && taskVerification.taskID !== activeTask?.id" class="git-task-verification" aria-live="polite"><header><strong>只读检查结果</strong><button type="button" @click="taskVerification = undefined">关闭</button></header><dl><div><dt>分支</dt><dd>{{ taskVerification.branch || '未知' }}</dd></div><div><dt>本地 HEAD</dt><dd>{{ taskVerification.localHead || '未知' }}</dd></div><div><dt>上游提交</dt><dd>{{ taskVerification.upstreamHead || '无上游' }}</dd></div></dl><pre>{{ taskVerification.status }}</pre><p>{{ taskVerification.verification }}</p></section>

@@ -6,9 +6,19 @@ export function operationLabel(key: string): string {
 }
 export function operationHint(error: string): string {
   if (/conflict|冲突|unmerged|resolve.*index/i.test(error)) return '请处理冲突后继续；当前文件和提交说明已保留。';
+  if (/would be overwritten|overwritten by (?:merge|checkout|pull)|local changes to the following files/i.test(error)) return '远端更新会影响本地修改；请先提交或暂存相关文件，再重新拉取。';
+  if (/no tracking information|no upstream|not currently on a branch/i.test(error)) return '当前分支没有可拉取的上游；请先选择远程分支并建立跟踪关系。';
+  if (/not possible to fast-forward|cannot fast-forward|non-fast-forward/i.test(error)) return '本地与远端已经分叉，无法直接快进；请执行合并或变基，再处理可能出现的冲突。';
   if (/non-fast-forward|fetch first|diverg|落后/i.test(error)) return '远程分支已有更新，请先获取远程状态并检查变更。';
-  if (/authentication|permission denied|publickey|权限|认证|credential/i.test(error)) return '请检查主机凭据、仓库地址和访问权限，然后重试。';
-  if (/overwritten|local changes|would be removed/i.test(error)) return '请先提交或备份本地修改，再执行此操作。';
+  if (/authentication|permission denied|publickey|permission to .* denied|权限|认证|credential|could not read username/i.test(error)) return '请检查主机凭据、Git 远程认证、仓库地址和访问权限，然后重试。';
   if (/timed? ?out|network|connect|连接|超时|502|503|504|resolve host/i.test(error)) return '请检查主机与网络连接；可以重新连接并读取当前状态。';
   return '请查看错误详情，刷新状态后再操作；当前内容已保留。';
+}
+export function gitTaskFailureDetail(error?: string, output?: string) {
+  const reason = (error || '').trim();
+  const details = (output || '').trim();
+  if (!reason) return details;
+  if (!details || /^process exited with status \d+$/i.test(reason) || details.includes(reason)) return reason;
+  if (reason.includes(details)) return reason;
+  return `${reason}\n${details}`;
 }

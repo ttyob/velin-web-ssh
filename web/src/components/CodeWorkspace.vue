@@ -7,7 +7,7 @@ import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
 import { contextMenuKey, contextMenuPosition } from "../contextMenu";
 import EditorStatusControls from "./EditorStatusControls.vue";
-import { operationLabel } from "../operationFeedback";
+import { gitTaskFailureDetail, operationLabel } from "../operationFeedback";
 import { detectIndent, loadEditorSettings, saveEditorSettings, withLineEnding, type EditorIndent, type EditorSettings } from "../editorPreferences";
 import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
 import { diagnosticCoverage } from "../codeDiagnostics";
@@ -729,7 +729,7 @@ async function runGitTask(action: string, input: Record<string, unknown> = {}, p
     if (disposed || props.locked) throw new Error("编辑器已关闭；Git 任务会继续在后台执行，可在 Git 管理的任务记录中查看");
     task = await git.taskStatus(task.id);
   }
-  if (task.status === "failed") throw new Error(task.error || task.output || `${operationLabel(action)}失败`);
+  if (task.status === "failed") throw new Error(gitTaskFailureDetail(task.error, task.output) || `${operationLabel(action)}失败`);
   if (task.status === "unknown") throw new Error(task.error || "Git 操作状态未知，请刷新仓库后确认结果");
   if (task.status === "canceled") throw new Error("Git 操作已取消，尚未执行");
   return task.output || "";

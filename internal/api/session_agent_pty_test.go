@@ -138,7 +138,7 @@ func waitProtocolText(t *testing.T, mu *sync.Mutex, value *strings.Builder, subs
 
 func waitForProtocolCommand(t *testing.T, mu *sync.Mutex, value *strings.Builder, command string, timeout time.Duration) {
 	t.Helper()
-	needle := "bash-5.2# "
+	needle := "# "
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		mu.Lock()

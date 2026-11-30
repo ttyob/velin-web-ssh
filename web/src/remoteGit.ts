@@ -126,7 +126,7 @@ export function createRemoteGit(hostID: string) {
       const remote = upstream?.split("/", 1)[0];
       return command(root, `fetch --quiet${remote ? ` ${shellQuote(remote)}` : ""}`);
     },
-    pull: (root: string) => command(root, "pull --ff-only"),
+    pull: (root: string) => command(root, "pull --no-rebase"),
     push: (root: string) => command(root, "push"),
     task: (root: string, action: string, input: Record<string, unknown> = {}) => api<GitTask>(`/api/hosts/${encodeURIComponent(hostID)}/agent/git-task`, {
       method: "POST", body: json({ repository: root, action, ...input }),

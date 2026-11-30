@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -52,6 +53,7 @@ func TestGitTaskCommands(t *testing.T) {
 		{"merge no editor", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature"}, []string{"merge --no-edit -- 'feature'", "GIT_EDITOR=true"}, nil},
 		{"merge no fast forward", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "no-ff"}, []string{"merge --no-ff --no-edit -- 'feature'"}, nil},
 		{"merge fast forward only", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "ff-only"}, []string{"merge --ff-only --no-edit -- 'feature'"}, nil},
+		{"pull permits merge", gitTaskInput{Repository: "/repo", Action: "pull"}, []string{"git -C '/repo' pull --no-rebase"}, []string{"--ff-only"}},
 		{"create branch from current", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "feature/new"}, []string{"switch -c 'feature/new' -- 'HEAD'"}, nil},
 		{"create branch from source", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "hotfix/new", From: "release/1.2"}, []string{"switch -c 'hotfix/new' -- 'release/1.2'"}, nil},
 		{"rename local branch", gitTaskInput{Repository: "/repo", Action: "rename-branch", Branch: "feature/old", NewBranch: "feature/new"}, []string{"branch -m 'feature/old' 'feature/new'"}, nil},
@@ -208,6 +210,17 @@ func TestGitFetchReuseKeySeparatesRemotes(t *testing.T) {
 	upstream := repoKey + "\x00upstream"
 	if origin == upstream {
 		t.Fatal("fetch cache keys for different remotes must differ")
+	}
+}
+
+func TestGitTaskFailureMessageKeepsRemoteDetails(t *testing.T) {
+	err := errors.New("Process exited with status 128")
+	if got := gitTaskFailureMessage("\n", err); got != err.Error() {
+		t.Fatalf("empty output message = %q", got)
+	}
+	detail := "error: Your local changes to the following files would be overwritten by merge:\n\tconfig/queue.php"
+	if got := gitTaskFailureMessage("\n"+detail+"\n", err); got != detail {
+		t.Fatalf("remote detail = %q", got)
 	}
 }
 

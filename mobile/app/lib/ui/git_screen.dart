@@ -145,6 +145,17 @@ class GitTask {
     output: value['output'] as String? ?? '',
     error: value['error'] as String? ?? '',
   );
+  String get failureDetail {
+    final reason = error.trim(), details = output.trim();
+    if (reason.isEmpty) return details;
+    if (details.isEmpty ||
+        RegExp(r'^Process exited with status \d+$', caseSensitive: false).hasMatch(reason) ||
+        details.contains(reason) ||
+        reason.contains(details)) {
+      return reason;
+    }
+    return '$reason\n$details';
+  }
 }
 
 class GitScreen extends StatefulWidget {
@@ -495,7 +506,8 @@ class _GitScreenState extends State<GitScreen> {
       commit.clear();
       await _refresh(force: true);
     } else if (task != null && task!.status != 'succeeded') {
-      _notice(task!.error.isNotEmpty ? task!.error : 'Git 操作未完成');
+      final detail = task!.failureDetail;
+      _notice(detail.isNotEmpty ? detail : 'Git 操作未完成');
     }
   }
 

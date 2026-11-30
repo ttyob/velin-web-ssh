@@ -187,7 +187,7 @@ func (m *gitTaskManager) run(parent context.Context, userID, hostID, repoKey str
 	finished := time.Now().UTC()
 	status, message := "succeeded", ""
 	if err != nil {
-		status, message = "failed", err.Error()
+		status, message = "failed", gitTaskFailureMessage(output, err)
 		if errors.Is(parent.Err(), context.Canceled) {
 			status, remoteState = "unknown", "取消请求已发送，但远端进程最终状态未知；请刷新仓库状态后再操作。"
 		}
@@ -205,6 +205,16 @@ func (m *gitTaskManager) run(parent context.Context, userID, hostID, repoKey str
 		}
 		m.fetchMu.Unlock()
 	}
+}
+
+// gitTaskFailureMessage keeps Git's explanation instead of showing only the
+// SSH wrapper's exit status. The raw output remains available to task history.
+func gitTaskFailureMessage(output string, err error) string {
+	detail := strings.TrimSpace(output)
+	if detail == "" {
+		return err.Error()
+	}
+	return detail
 }
 
 func gitTaskRepoKey(userID, hostID, repository string) string {
@@ -508,7 +518,7 @@ func (m *gitTaskManager) command(input gitTaskInput) (string, error) {
 		}
 		return prefix + "fetch --prune " + shellQuote(input.Remote), nil
 	case "pull":
-		return prefix + "pull --ff-only", nil
+		return prefix + "pull --no-rebase", nil
 	case "push":
 		if input.Branch != "" && !gitBranchPattern.MatchString(input.Branch) {
 			return "", errors.New("分支名称无效")

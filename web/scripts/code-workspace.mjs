@@ -1265,6 +1265,11 @@ try {
   await page.getByRole('dialog', { name: '中止合并', exact: true }).getByRole('button', { name: '中止合并', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.git-dialog .git-conflicts'))
   assert.equal(git('ls-files', '-u').trim(), '', 'aborting the pull merge clears the unmerged index')
+  // Restore the fixture's upstream alignment so later commit/polling scenarios
+  // are not blocked by the deliberate divergence used for this conflict.
+  git('push', '--force', 'origin', 'HEAD:workspace-feature')
+  git('fetch', 'origin')
+  assert.equal(git('rev-list', '--left-right', '--count', 'HEAD...origin/workspace-feature').trim(), '0\t0')
   await fullGit.getByRole('button', { name: 'Close this dialog', exact: true }).click()
   await fullGit.waitFor({ state: 'hidden' })
   console.log('editor submit keeps the pending message; pull merges clean divergence and automatically opens the manual resolver for conflicts')

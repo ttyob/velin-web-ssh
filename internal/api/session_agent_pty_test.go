@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		t.Skip("bash is unavailable")
 	}
 	directory := t.TempDir()
+	protocolDirectory := t.TempDir()
 	command := exec.Command("bash", "--noprofile", "--norc", "-i")
 	terminalFile, err := pty.Start(command)
 	if err != nil {
@@ -64,7 +66,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		token := randomProtocolHex(t, 24)
 		marker := "VELIN_AGENT_" + token
 		begin, end := "__"+marker+"_BEGIN__", "__"+marker+"_END__"
-		path := "/tmp/.velin-agent-" + token + ".sh"
+		path := filepath.Join(protocolDirectory, ".velin-agent-"+token+".sh")
 		formattedOutput := fmt.Sprintf("%s:%%s\n; printf '__%s_DONE__\\n'", end, marker)
 		source := fmt.Sprintf("source %s; __velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status; rm -f -- %s", shellQuote(path), shellQuote(formattedOutput), shellQuote(path))
 		redactorSource := "source " + shellQuote(path)
@@ -89,7 +91,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 		mu.Lock()
 		defer mu.Unlock()
-		if text := visible.String(); strings.Contains(text, "base64 -d") || strings.Contains(text, "source /tmp/.velin-agent-") || strings.Contains(text, marker) {
+		if text := visible.String(); strings.Contains(text, "base64 -d") || strings.Contains(text, "source "+shellQuote(path)) || strings.Contains(text, marker) {
 			t.Fatalf("protocol leaked: %q", text)
 		}
 		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {

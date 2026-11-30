@@ -39,11 +39,16 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
   void _schedule() {
     timer?.cancel();
     if (!autoRefresh) return;
-    timer = Timer.periodic(const Duration(seconds: 10), (_) => _refresh(silent: true));
+    timer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _refresh(silent: true),
+    );
   }
 
   Future<void> _ensureConnected() async {
-    final status = await widget.api.request('/api/hosts/${widget.host.id}/agent');
+    final status = await widget.api.request(
+      '/api/hosts/${widget.host.id}/agent',
+    );
     if (status is Map && status['state'] != 'connected') {
       await widget.api.request(
         '/api/hosts/${widget.host.id}/agent/connect',
@@ -126,7 +131,8 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
     }).toList();
     return NativeToolSurface(
       title: '主机监控',
-      subtitle: '${widget.host.name} · ${widget.host.username}@${widget.host.address}',
+      subtitle:
+          '${widget.host.name} · ${widget.host.username}@${widget.host.address}',
       icon: Icons.monitor_heart_outlined,
       refreshing: loading,
       onRefresh: _refresh,
@@ -137,7 +143,11 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
             setState(() => autoRefresh = !autoRefresh);
             _schedule();
           },
-          icon: Icon(autoRefresh ? Icons.pause_circle_outline : Icons.play_circle_outline),
+          icon: Icon(
+            autoRefresh
+                ? Icons.pause_circle_outline
+                : Icons.play_circle_outline,
+          ),
         ),
       ],
       child: ListView(
@@ -161,7 +171,9 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
                           children: [
                             Text(
                               '${system['hostname'] ?? widget.host.name}',
-                              style: const TextStyle(fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                             Text(
                               '${system['os'] ?? ''} ${system['arch'] ?? ''} · ${system['kernel'] ?? ''}',
@@ -175,14 +187,30 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      _metric('运行时长', _uptime(snapshot?['uptimeSeconds'] as num?), Icons.schedule_rounded),
-                      _metric('负载', '${snapshot?['load1'] ?? '--'} / ${snapshot?['load5'] ?? '--'} / ${snapshot?['load15'] ?? '--'}', Icons.speed_rounded),
+                      _metric(
+                        '运行时长',
+                        _uptime(snapshot?['uptimeSeconds'] as num?),
+                        Icons.schedule_rounded,
+                      ),
+                      _metric(
+                        '负载',
+                        '${snapshot?['load1'] ?? '--'} / ${snapshot?['load5'] ?? '--'} / ${snapshot?['load15'] ?? '--'}',
+                        Icons.speed_rounded,
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  _progress('内存', memory['usedPercent'] as num?, '${_bytes(memory['usedBytes'] as num?)} / ${_bytes(memory['totalBytes'] as num?)}'),
+                  _progress(
+                    '内存',
+                    memory['usedPercent'] as num?,
+                    '${_bytes(memory['usedBytes'] as num?)} / ${_bytes(memory['totalBytes'] as num?)}',
+                  ),
                   for (final disk in disks)
-                    _progress('磁盘 ${disk['path'] ?? ''}', disk['usedPercent'] as num?, '${_bytes(disk['usedBytes'] as num?)} / ${_bytes(disk['totalBytes'] as num?)}'),
+                    _progress(
+                      '磁盘 ${disk['path'] ?? ''}',
+                      disk['usedPercent'] as num?,
+                      '${_bytes(disk['usedBytes'] as num?)} / ${_bytes(disk['totalBytes'] as num?)}',
+                    ),
                 ],
               ),
             ),
@@ -198,9 +226,18 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
             ),
           ),
           if (loading && processes.isEmpty)
-            const Center(child: Padding(padding: EdgeInsets.all(30), child: CircularProgressIndicator(strokeWidth: 2)))
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(30),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
           else if (shown.isEmpty)
-            const NativeToolEmpty(icon: Icons.memory_outlined, title: '没有进程', detail: '当前筛选没有结果，或主机进程列表不可用。')
+            const NativeToolEmpty(
+              icon: Icons.memory_outlined,
+              title: '没有进程',
+              detail: '当前筛选没有结果，或主机进程列表不可用。',
+            )
           else
             for (final process in shown.take(300))
               Card(
@@ -213,13 +250,30 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
                     children: [
                       Row(
                         children: [
-                          Text('PID ${process['pid']}', style: const TextStyle(fontFamily: V.mono, fontSize: 12)),
+                          Text(
+                            'PID ${process['pid']}',
+                            style: const TextStyle(
+                              fontFamily: V.mono,
+                              fontSize: 12,
+                            ),
+                          ),
                           const Spacer(),
-                          Text('${process['user']} · ${_bytes(process['memoryBytes'] as num?)}', style: TextStyle(color: V.muted, fontSize: 10)),
+                          Text(
+                            '${process['user']} · ${_bytes(process['memoryBytes'] as num?)}',
+                            style: TextStyle(color: V.muted, fontSize: 10),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 3),
-                      Text(process['command'] as String? ?? '', maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontFamily: V.mono, fontSize: 11)),
+                      Text(
+                        process['command'] as String? ?? '',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: V.mono,
+                          fontSize: 11,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -232,7 +286,11 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
   Widget _metric(String label, String value, IconData icon) => Expanded(
     child: Container(
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: V.bg, borderRadius: BorderRadius.circular(9), border: Border.all(color: V.line)),
+      decoration: BoxDecoration(
+        color: V.bg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: V.line),
+      ),
       child: Row(
         children: [
           Icon(icon, size: 18, color: V.sky),
@@ -242,7 +300,15 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(label, style: TextStyle(color: V.muted, fontSize: 10)),
-                Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ],
             ),
           ),
@@ -262,11 +328,18 @@ class _HostMonitorScreenState extends State<HostMonitorScreen> {
             children: [
               Text(label, style: TextStyle(color: V.muted, fontSize: 11)),
               const Spacer(),
-              Text('${value.toStringAsFixed(1)}% · $detail', style: TextStyle(color: V.muted, fontSize: 10)),
+              Text(
+                '${value.toStringAsFixed(1)}% · $detail',
+                style: TextStyle(color: V.muted, fontSize: 10),
+              ),
             ],
           ),
           const SizedBox(height: 5),
-          LinearProgressIndicator(value: value / 100, minHeight: 5, borderRadius: BorderRadius.circular(3)),
+          LinearProgressIndicator(
+            value: value / 100,
+            minHeight: 5,
+            borderRadius: BorderRadius.circular(3),
+          ),
         ],
       ),
     );

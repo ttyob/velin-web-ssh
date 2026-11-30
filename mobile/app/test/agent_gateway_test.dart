@@ -89,4 +89,110 @@ void main() {
       await server.close(force: true);
     }
   });
+
+  test(
+    'AI capability only accepts an explicitly available CLI response',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final subscription = server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/api/csrf') {
+          request.response.write('{"token":"csrf"}');
+        } else if (request.uri.path ==
+            '/api/sessions/session-a/ai-conversation') {
+          request.response.write(
+            '{"available":true,"cli":"codex","label":"OpenAI Codex","inputAvailable":true,"supportsFiles":true,"reasoningEfforts":[]}',
+          );
+        } else {
+          request.response.write('{}');
+        }
+        await request.response.close();
+      });
+      final api = RemoteApi(
+        Uri.parse('http://127.0.0.1:${server.port}/'),
+        'tester',
+      );
+      final gateway = AgentGateway(api, 'host-a', 'session-a');
+      try {
+        final capability = await gateway.conversationCapability();
+        expect(capability.available, isTrue);
+        expect(capability.cli, 'codex');
+        expect(capability.label, 'OpenAI Codex');
+        expect(capability.supportsFiles, isTrue);
+      } finally {
+        await gateway.close();
+        api.close();
+        await subscription.cancel();
+        await server.close(force: true);
+      }
+    },
+  );
+
+  test(
+    'ordinary shell capability remains unavailable despite a CLI-like name',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final subscription = server.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/api/csrf') {
+          request.response.write('{"token":"csrf"}');
+        } else if (request.uri.path ==
+            '/api/sessions/session-a/ai-conversation') {
+          request.response.write(
+            '{"available":false,"cli":"","reason":"当前前台进程不是受支持的 AI CLI","inputAvailable":false,"supportsFiles":false}',
+          );
+        } else {
+          request.response.write('{}');
+        }
+        await request.response.close();
+      });
+      final api = RemoteApi(
+        Uri.parse('http://127.0.0.1:${server.port}/'),
+        'tester',
+      );
+      final gateway = AgentGateway(api, 'host-a', 'session-a');
+      try {
+        final capability = await gateway.conversationCapability();
+        expect(capability.available, isFalse);
+        expect(capability.reason, contains('前台进程'));
+      } finally {
+        await gateway.close();
+        api.close();
+        await subscription.cancel();
+        await server.close(force: true);
+      }
+    },
+  );
+
+  test('model catalog exposes reasoning only when advertised', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final subscription = server.listen((request) async {
+      request.response.headers.contentType = ContentType.json;
+      if (request.uri.path == '/api/csrf') {
+        request.response.write('{"token":"csrf"}');
+      } else if (request.uri.path == '/api/agent/models') {
+        request.response.write(
+          '{"defaultModel":"plain","models":[{"id":"plain"},{"id":"reasoner","reasoningEfforts":["low","high"]}]}',
+        );
+      } else {
+        request.response.write('{}');
+      }
+      await request.response.close();
+    });
+    final api = RemoteApi(
+      Uri.parse('http://127.0.0.1:${server.port}/'),
+      'tester',
+    );
+    final gateway = AgentGateway(api, 'host-a', 'session-a');
+    try {
+      final catalog = await gateway.models();
+      expect(catalog.models.first.reasoningEfforts, isEmpty);
+      expect(catalog.models.last.reasoningEfforts, ['low', 'high']);
+    } finally {
+      await gateway.close();
+      api.close();
+      await subscription.cancel();
+      await server.close(force: true);
+    }
+  });
 }

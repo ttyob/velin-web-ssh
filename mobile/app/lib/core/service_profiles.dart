@@ -82,8 +82,10 @@ class ServiceProfiles {
             .where(
               (k) =>
                   k.startsWith('mobile.draft.$scope.') ||
-                  k.startsWith('mobile.favorite.$scope.') ||
-                  k.startsWith('mobile.recent.$scope.'),
+                  k.startsWith('mobile.recent.$scope.') ||
+                  k == 'mobile.ai.binding.$scope' ||
+                  k == 'mobile.ai.binding-recent.$scope' ||
+                  k.startsWith('mobile.ai.chat.$scope.'),
             )
             .toList()) {
       await preferences.remove(entry);

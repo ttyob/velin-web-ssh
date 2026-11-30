@@ -72,11 +72,11 @@ func TestLoadRDPResizeMethod(t *testing.T) {
 }
 
 func TestParseOriginsRejectsWildcardsAndPaths(t *testing.T) {
-	origins, err := parseOrigins("https://nas.example.com, http://127.0.0.1:8080")
-	if err != nil || len(origins) != 2 {
+	origins, err := parseOrigins("https://nas.example.com, http://127.0.0.1:8080, *")
+	if err != nil || len(origins) != 3 || origins[2] != "*" {
 		t.Fatalf("origins=%v err=%v", origins, err)
 	}
-	for _, invalid := range []string{"*", "https://nas.example.com/path", "javascript:alert(1)"} {
+	for _, invalid := range []string{"https://nas.example.com/*", "https://nas.example.com/path", "javascript:alert(1)"} {
 		if _, err = parseOrigins(invalid); err == nil {
 			t.Fatalf("invalid origin %q was accepted", invalid)
 		}

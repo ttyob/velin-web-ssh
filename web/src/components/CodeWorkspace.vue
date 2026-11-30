@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitMerge, GitPullRequest, History, ListTree, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitMerge, GitPullRequest, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
 import FloatingTerminalPanel from "./FloatingTerminalPanel.vue";
 import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
@@ -9,6 +9,9 @@ import { contextMenuKey, contextMenuPosition } from "../contextMenu";
 import EditorStatusControls from "./EditorStatusControls.vue";
 import { gitTaskFailureDetail, gitTaskMayChangeWorktree, operationLabel } from "../operationFeedback";
 import { detectIndent, loadEditorSettings, saveEditorSettings, withLineEnding, type EditorIndent, type EditorSettings } from "../editorPreferences";
+import { editorShortcutAction, editorShortcutChordAction, editorShortcutPrefix, shortcutFor } from "../editorKeymap";
+import { isNetworkFailure, nextRefreshDelay, refreshStatusLabel } from "../editorRefresh";
+import { addWorkspaceFileIndex, loadWorkspaceFileIndex, markWorkspaceFileIndexStale } from "../workspaceStorage";
 import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
 import { diagnosticCoverage } from "../codeDiagnostics";
 import CodeProjectSearch from "./CodeProjectSearch.vue";
@@ -19,6 +22,7 @@ import { api, ApiError } from "../api";
 import { createRemoteFiles, fileName, isRemoteFileMissing, joinRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
 import { createRemoteGit, type GitTask } from "../remoteGit";
 import { gitRemoteBranchParts, hasUnstagedChanges, isStaged, type GitBranch as GitBranchInfo, type GitChange, type GitRemote, type GitStatus } from "../git";
+import { readRecentBranches, rememberRecentBranch, writeRecentBranches } from "../recentBranches";
 import type { GitBranchOverview } from "../remoteGit";
 import { codeLanguage } from "../codeLanguages";
 import type { Host } from "../types";
@@ -48,9 +52,9 @@ import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWor
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
-const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string }>();
+const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string; focusMode?: boolean }>();
 const { host, sessionId } = props;
-const emit = defineEmits<{ dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean] }>();
+const emit = defineEmits<{ dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean]; "focus-mode": [value: boolean] }>();
 const stateKey = workspaceStateKey(useAuthStore().user?.id || "local", props.host.id, props.rootPath);
 const remembered = loadWorkspaceState(stateKey);
 const restoring = ref(true), storageError = ref("");
@@ -61,6 +65,11 @@ const terminalBounds = ref<FloatingPanelBounds>(remembered.terminalBounds || { w
 const dockElement = ref<HTMLElement>();
 let persistenceTimer: number | undefined;
 let autoRefreshTimer: number | undefined;
+let shortcutChordTimer: number | undefined;
+let shortcutChordPrefix = '';
+let online = navigator.onLine;
+let refreshFailures = 0, lastEditorActivityAt = Date.now();
+const refreshNotice = ref("");
 const workspaceElement = ref<HTMLElement>();
 const keyboardInset = ref(0);
 const files = createRemoteFiles(props.host.id, props.sessionId);
@@ -256,7 +265,8 @@ const gitRepositoryOpen = ref(true);
 const commitDropdown = ref<{ handleClose: () => void }>();
 const branchPopoverOpen = ref(false), branchLoading = ref(false), branchesLoaded = ref(false), branchError = ref("");
 const branchFilter = ref("");
-const recentWorkspaceBranches = ref<string[]>((() => { try { return JSON.parse(localStorage.getItem(`velin-recent-branches:${useAuthStore().user?.id || "local"}:${host.id}`) || "[]"); } catch { return []; } })());
+const recentWorkspaceBranches = ref<string[]>([]);
+let recentWorkspaceRepository = "", lastRecordedWorkspaceBranch = "";
 const branchMenu = ref<{ item: GitBranchInfo; x: number; y: number }>(), branchMenuElement = ref<HTMLElement>();
 function closeBranchMenu() { branchMenu.value = undefined; }
 function branchMenuKey(event: KeyboardEvent) { contextMenuKey(event, branchMenuElement.value, closeBranchMenu); }
@@ -266,6 +276,7 @@ const workspaceBranchOverview = ref<GitBranchOverview>();
 const localBranches = computed(() => workspaceBranches.value.filter(item => !item.remote));
 const remoteBranches = computed(() => workspaceBranches.value.filter(item => item.remote));
 const normalizedBranchFilter = computed(() => branchFilter.value.trim().toLowerCase());
+const recentWorkspaceBranchNames = computed(() => new Set(recentWorkspaceBranches.value));
 const filteredLocalBranches = computed(() => {
   const items = normalizedBranchFilter.value
     ? localBranches.value.filter(item => item.current || item.name.toLowerCase().includes(normalizedBranchFilter.value))
@@ -279,11 +290,10 @@ const filteredRemoteBranches = computed(() => {
   return [...items].sort((left, right) => { const l = snapshot.get(left.name)?.default, r = snapshot.get(right.name)?.default; if (l !== r) return l ? -1 : 1; return left.name.localeCompare(right.name); });
 });
 const sidebarBranchGroups = computed(() => [
-  { key: "current", label: "当前分支", items: filteredLocalBranches.value.filter(item => item.current) },
-  { key: "recent", label: "最近使用", items: filteredLocalBranches.value.filter(item => !item.current && recentWorkspaceBranches.value.includes(item.name)) },
-  { key: "feature", label: "Feature 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && /^feature\//i.test(item.name)) },
-  { key: "release", label: "Release 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && /^release\//i.test(item.name)) },
-  { key: "other", label: "其他分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranches.value.includes(item.name) && !/^(feature|release)\//i.test(item.name)) },
+  { key: "recent", label: "最近使用", items: filteredLocalBranches.value.filter(item => item.current || recentWorkspaceBranchNames.value.has(item.name)) },
+  { key: "feature", label: "Feature 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranchNames.value.has(item.name) && /^feature\//i.test(item.name)) },
+  { key: "release", label: "Release 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranchNames.value.has(item.name) && /^release\//i.test(item.name)) },
+  { key: "other", label: "其他分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentWorkspaceBranchNames.value.has(item.name) && !/^(feature|release)\//i.test(item.name)) },
 ].filter(group => group.items.length));
 const fullGitRef = ref<{ confirmClose: () => Promise<boolean>; refresh: (silent?: boolean) => Promise<void>; saveCurrent: () => Promise<void>; selectTab: (tab: "status" | "history" | "branches") => void }>();
 const fullGitDirty = ref(false), fullGitBusy = ref(false);
@@ -348,6 +358,8 @@ const REMOTE_FETCH_INTERVAL = 30_000;
 watch([gitBusy, fullGitBusy, fileMutationBusy], () => { gitRequest++; }, { flush: "sync" });
 const changes = computed(() => (gitStatus.value?.changes || []).filter(change => !isConflict(change)));
 const conflicts = computed(() => (gitStatus.value?.changes || []).filter(isConflict));
+const informedGitignorePaths = ref<string[]>([]);
+const ignoredGitPaths = computed(() => new Set(informedGitignorePaths.value));
 const stagedChanges = computed(() => changes.value.filter(isStaged));
 const unstagedChanges = computed(() => changes.value.filter(hasUnstagedChanges));
 const commitCandidates = computed(() => commitScope.value === 'staged' ? stagedChanges.value : changes.value);
@@ -377,7 +389,10 @@ function setEditorRef(id: string, value: unknown) {
   else editorRefs.delete(id);
 }
 function rememberRendered(doc: Document) {
-  renderedDocumentIDs.value = [doc.id, ...renderedDocumentIDs.value.filter(id => id !== doc.id)].slice(0, 6);
+  const active = activeID.value;
+  const keep = new Set(documents.value.filter(item => item.id === active || item.id === doc.id || isDirty(item) || pinnedDocuments.value.includes(item.path)).map(item => item.id));
+  const ordered = [doc.id, ...renderedDocumentIDs.value.filter(id => id !== doc.id)];
+  renderedDocumentIDs.value = ordered.filter((id, index) => keep.has(id) || index < Math.max(4, editorSettings.value.retainedEditors));
 }
 function activateDocument(doc: Document, recordNavigation = false) {
   activeID.value = doc.id;
@@ -408,7 +423,7 @@ function rememberRecent(path: string) {
   recentFiles.value = [path, ...recentFiles.value.filter(item => item !== path)].slice(0, 100);
   try { localStorage.setItem(`${stateKey}:recent-files`, JSON.stringify(recentFiles.value)); } catch { /* Optional recent file list. */ }
 }
-function invalidateIndex() { indexController?.abort(); indexDone.value = false; indexedFiles.value = []; }
+function invalidateIndex() { indexController?.abort(); indexDone.value = false; if (indexedFiles.value.length) void markWorkspaceFileIndexStale(stateKey); }
 function refreshTree() { fileTree.value?.refresh(); invalidateIndex(); }
 async function beforeFileMutation(entry: RemoteFileEntry) {
   if (gitBusy.value || fullGitBusy.value || fullGitDirty.value) { ElMessage.warning("请先完成 Git 操作或保存合并文件"); return false; }
@@ -650,11 +665,13 @@ function focus() {
 async function refresh() { refreshTree(); await refreshCleanFiles(); if (repository.value || panel.value === "git") await refreshGit(true, false, true); }
 defineExpose({ confirmClose, focus, refresh });
 function updateGitStatus(status: GitStatus) {
+  loadRecentWorkspaceBranches(true);
   if (JSON.stringify(gitStatus.value) !== JSON.stringify(status)) {
     const previous = new Map(gitStatus.value?.changes.map(change => [change.path, change]));
     status.changes = status.changes.map(change => JSON.stringify(previous.get(change.path)) === JSON.stringify(change) ? previous.get(change.path)! : change);
     gitStatus.value = status;
   }
+  rememberWorkspaceBranch(status.branch);
 }
 async function refreshGit(connect = true, silent = false, fetchRemote = false): Promise<void> {
   if (props.locked || disposed) return;
@@ -709,6 +726,7 @@ async function gitOperation(key: string, operation: () => Promise<unknown>, succ
   try {
     const result = await operation();
     if (result !== false) ElMessage.success(success);
+    else return;
     await gitChanged();
     if (gitDialogOpen.value) await fullGitRef.value?.refresh();
   } catch (error) {
@@ -758,6 +776,58 @@ async function setChangeStaged(change: GitChange, staged: boolean) {
     const capabilities = await git.capabilities(repository.value).catch(() => undefined);
     return git.unstageFallback(repository.value, change.path, capabilities?.capabilities.restore !== false);
   }, staged ? `已暂存 ${change.path}` : `已取消暂存 ${change.path}`);
+}
+async function discardGitChange(change: GitChange) {
+  if (!repository.value || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
+  const absolutePath = joinRemotePath(repository.value, change.path);
+  if (dirtyDocuments.value.some(doc => doc.path === absolutePath)) {
+    ElMessage.warning("请先保存或关闭该文件的未保存内容，再放弃 Git 更改");
+    return;
+  }
+  // `status --porcelain` reports an untracked file as `??`, so `isStaged`
+  // would otherwise classify the index column as staged before the explicit
+  // untracked case below is reached.
+  const untracked = change.index === "?" && change.worktree === "?";
+  const staged = !untracked && isStaged(change);
+  const action = staged ? "从暂存区移回待暂存更改" : untracked ? "从磁盘删除未跟踪文件" : "撤销当前文件修改";
+  const detail = staged
+    ? "\n\n只取消暂存，工作区中的当前内容会保留；如确实不再需要，可随后对同一文件再次选择放弃更改。"
+    : untracked ? "\n\n文件和其中内容会永久删除，此操作无法在编辑器中撤销。" : "\n\n当前文件尚未暂存的修改会永久丢失。";
+  try {
+    await ElMessageBox.confirm(`“${change.path}”将${action}。${detail}`, "放弃 Git 更改", { confirmButtonText: "放弃更改", cancelButtonText: "取消", type: "warning", closeOnClickModal: false });
+  } catch { return; }
+  await gitOperation(`discard:${change.path}`, async () => {
+    if (staged) {
+      const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+      await git.unstageFallback(repository.value, change.path, capabilities?.capabilities.restore !== false);
+    } else if (untracked) {
+      await files.remove(absolutePath, false);
+    } else {
+      await git.discardPath(repository.value, change.path, change.originalPath);
+    }
+  }, staged ? `已将 ${change.path} 移回待暂存更改` : untracked ? `已删除未跟踪文件 ${change.path}` : `已撤销 ${change.path} 的修改`);
+  if (!gitOperationError.value) informedGitignorePaths.value = informedGitignorePaths.value.filter(path => path !== change.path);
+}
+async function addToGitignore(change: GitChange) {
+  if (!repository.value) return;
+  const ignorePath = joinRemotePath(repository.value, ".gitignore");
+  try {
+    try { await ElMessageBox.confirm(`将“${change.path}”加入仓库根目录的 .gitignore？已跟踪文件不会被 Git 自动忽略。`, "添加到 .gitignore", { confirmButtonText: "添加", cancelButtonText: "取消", closeOnClickModal: false }); } catch { return; }
+    await gitOperation(`ignore:${change.path}`, async () => {
+      const info = await files.info(ignorePath).catch(() => undefined);
+      let current = "", existingVersion = "";
+      if (info?.exists) {
+        const remote = await files.read(ignorePath);
+        current = remote.content; existingVersion = remote.version;
+      }
+      const lines = current.split(/\r?\n/);
+      if (lines.includes(change.path)) { ElMessage.info(`${change.path} 已在 .gitignore 中`); return false; }
+      const content = `${current}${current && !current.endsWith("\n") ? "\n" : ""}${change.path}\n`;
+      if (info?.exists) await files.save(ignorePath, content, existingVersion);
+      else await files.upload(ignorePath, new Blob([content], { type: "text/plain; charset=utf-8" }));
+    }, `已将 ${change.path} 添加到 .gitignore`);
+    if (!gitOperationError.value) informedGitignorePaths.value = [...new Set([...informedGitignorePaths.value, change.path])];
+  } catch (error) { ElMessage.error(message(error)); }
 }
 async function toggleChangeGroup(staged: boolean, confirmed = false) {
   if (!repository.value) return;
@@ -897,19 +967,65 @@ function commitPrimary() {
 }
 function commitMenuAction(action: CommitAction) { commitDropdown.value?.handleClose(); void commit(action); }
 async function sync(direction: "pull" | "push") {
+  let stashed = false, stashChangeCount = 0, restoreConflict = false;
+  let stashMessage = '';
   try {
-    await ElMessageBox.confirm(direction === "pull" ? `从“${gitStatus.value?.tracking || "上游分支"}”拉取最新代码。可快进时直接更新，已分叉时创建合并提交；如有冲突，将打开冲突文件手动处理。` : `推送分支“${gitStatus.value?.branch}”到上游？`, direction === "pull" ? "拉取更新" : "推送提交", { confirmButtonText: direction === "pull" ? "拉取最新代码" : "确认", cancelButtonText: "取消", closeOnClickModal: false });
+    const hasLocalChanges = Boolean(gitStatus.value?.changes.length);
+    await ElMessageBox.confirm(direction === "pull" ? `从“${gitStatus.value?.tracking || "上游分支"}”拉取最新代码。${hasLocalChanges ? '当前工作区有未提交修改，将先暂存、拉取，再自动恢复。' : '可快进时直接更新，已分叉时创建合并提交；如有冲突，将打开冲突文件手动处理。'}` : `推送分支“${gitStatus.value?.branch}”到上游？`, direction === "pull" ? "拉取更新" : "推送提交", { confirmButtonText: direction === "pull" ? "拉取最新代码" : "确认", cancelButtonText: "取消", closeOnClickModal: false });
   } catch { return; }
   if (direction === "pull" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再拉取更新");
   await gitOperation(direction, async () => {
-    if (direction === "pull" && gitStatus.value?.tracking) {
-      const remote = gitStatus.value.tracking.split("/", 1)[0];
-      await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程更新…");
-      lastRemoteFetchAttempt = Date.now();
-      updateGitStatus(await git.status(repository.value));
+    try {
+      if (direction === "pull" && gitStatus.value?.changes.length) {
+        stashChangeCount = gitStatus.value.changes.length;
+        gitProgress.value = "正在暂存工作区修改…";
+        stashMessage = `Velin 编辑器：拉取 ${gitStatus.value.tracking || gitStatus.value.branch} 前自动暂存 ${new Date().toISOString()}`;
+        await runGitTask("stash", { message: stashMessage }, "正在暂存工作区修改…");
+        stashed = true;
+        updateGitStatus(await git.status(repository.value));
+      }
+      if (direction === "pull" && gitStatus.value?.tracking) {
+        const remote = gitStatus.value.tracking.split("/", 1)[0];
+        await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程更新…");
+        lastRemoteFetchAttempt = Date.now();
+        updateGitStatus(await git.status(repository.value));
+      }
+      await runGitTask(direction, {}, direction === "pull" ? "正在拉取更新…" : "正在推送提交…");
+      if (direction === "pull" && stashed) {
+        gitProgress.value = "正在恢复暂存的工作区修改…";
+        try {
+          await runGitTask("stash-pop", {}, "正在恢复暂存的工作区修改…");
+          stashed = false;
+        } catch (popError) {
+          updateGitStatus(await git.status(repository.value));
+          // `git stash pop` keeps the stash entry when applying it conflicts.
+          // The change count tells us whether the conflict came from tracked
+          // files; the UI must keep the recovery entry visible either way.
+          if (gitStatus.value?.changes.length) pendingGitConflict = gitStatus.value.changes.find(isConflict);
+          // Keep the accurate message below from being rewrapped by the outer
+          // handler. The stash entry remains in Git because a conflicted pop
+          // never removes it from the stash list.
+          restoreConflict = true;
+          throw new Error(`拉取已完成，但恢复本地修改时发生冲突。Git Stash“${stashMessage}”仍保留，修改没有丢失；请在三栏合并中处理冲突。\n${message(popError)}`);
+        }
+      }
+    } catch (error) {
+      if (restoreConflict) throw error;
+      if (direction === "pull" && stashed) {
+        try {
+          updateGitStatus(await git.status(repository.value));
+          if (conflicts.value.length) {
+            pendingGitConflict = conflicts.value[0];
+            throw new Error(`拉取或恢复本地修改时产生 ${conflicts.value.length} 个冲突。修改仍保存在最近的 Git Stash“${stashMessage}”中，处理冲突后再决定是否恢复。\n${message(error)}`);
+          }
+        } catch (statusError) {
+          if (statusError instanceof Error && statusError.message.includes('修改仍保存在最近')) throw statusError;
+        }
+        throw new Error(`拉取未完成，本地修改已保存在最近的 Git Stash“${stashMessage}”中。请刷新状态后重试，或在终端使用 git stash list 查看。\n${message(error)}`);
+      }
+      throw error;
     }
-    await runGitTask(direction, {}, direction === "pull" ? "正在拉取更新…" : "正在推送提交…");
-  }, direction === "pull" ? "已拉取更新" : "已推送提交");
+  }, direction === "pull" ? stashChangeCount ? "已拉取更新并恢复本地修改" : "已拉取更新" : "已推送提交");
 }
 function toggleGitChangeView() {
   gitChangeView.value = gitChangeView.value === "tree" ? "list" : "tree";
@@ -923,6 +1039,8 @@ async function loadBranches() {
     workspaceRemotes.value = remotes;
     workspaceBranchOverview.value = overview;
     branchesLoaded.value = true;
+    const currentBranch = branches.find(item => item.current && !item.remote)?.name || gitStatus.value?.branch;
+    if (currentBranch) rememberWorkspaceBranch(currentBranch);
   }
   catch (error) { branchError.value = message(error); }
   finally { branchLoading.value = false; }
@@ -960,13 +1078,20 @@ async function switchWorkspaceBranch(item: GitBranchInfo) {
     },
     `已切换到 ${existing?.name || localName}`,
   );
-  rememberWorkspaceBranch(existing?.name || localName);
   await loadBranches();
 }
 function rememberWorkspaceBranch(name: string) {
-  const next = [name, ...recentWorkspaceBranches.value.filter(item => item !== name)].slice(0, 8);
-  recentWorkspaceBranches.value = next;
-  try { localStorage.setItem(`velin-recent-branches:${useAuthStore().user?.id || "local"}:${host.id}`, JSON.stringify(next)); } catch { /* Optional preference. */ }
+  if (!repository.value || name === "HEAD" || name.startsWith("(") || name === lastRecordedWorkspaceBranch) return;
+  lastRecordedWorkspaceBranch = name;
+  const next = rememberRecentBranch(recentWorkspaceBranches.value, name);
+  recentWorkspaceBranches.value = writeRecentBranches(localStorage, useAuthStore().user?.id || "local", host.id, repository.value, next);
+}
+function loadRecentWorkspaceBranches(force = false) {
+  if (!repository.value || (!force && recentWorkspaceRepository === repository.value)) return;
+  const repositoryChanged = recentWorkspaceRepository !== repository.value;
+  recentWorkspaceRepository = repository.value;
+  if (repositoryChanged) lastRecordedWorkspaceBranch = "";
+  recentWorkspaceBranches.value = readRecentBranches(localStorage, useAuthStore().user?.id || "local", host.id, repository.value);
 }
 function branchOverviewFor(name: string, remote = false) {
   return (remote ? workspaceBranchOverview.value?.remote : workspaceBranchOverview.value?.local)?.find(item => item.name === name);
@@ -980,7 +1105,6 @@ async function createWorkspaceBranch(item?: GitBranchInfo) {
   } catch { return; }
   branchPopoverOpen.value = false;
   await gitOperation("create-branch", () => runGitTask("create-branch", { branch: name, from: source }, `正在从 ${source} 创建 ${name}…`), `已从 ${source} 创建并切换到 ${name}`);
-  rememberWorkspaceBranch(name);
   await loadBranches();
 }
 async function showBranchMenu(event: MouseEvent, item: GitBranchInfo) {
@@ -1203,7 +1327,14 @@ async function indexFiles(force = false) {
   const signal = indexController.signal;
   indexing.value = true; indexError.value = ""; indexLimited.value = false;
   indexProgress.value = { directories: 0, files: 0, mode: force ? "正在重新建立索引" : "正在读取 Git 文件清单", ignored: ".git、node_modules、build、dist、缓存目录" };
-  indexedFiles.value = [];
+  const cached = force ? undefined : await loadWorkspaceFileIndex(stateKey).catch(() => undefined);
+  if (cached?.entries.length) {
+    indexedFiles.value = cached.entries;
+    indexLimited.value = cached.limited;
+    indexProgress.value = { ...indexProgress.value, files: cached.entries.length, mode: cached.stale ? "正在后台更新缓存索引" : "已从本地缓存恢复 Git 索引" };
+    indexDone.value = !cached.stale;
+    if (!cached.stale) { indexing.value = false; return; }
+  } else indexedFiles.value = [];
   try {
     try {
       const listing = await git.files(props.rootPath, 20000, signal);
@@ -1212,6 +1343,7 @@ async function indexFiles(force = false) {
       indexLimited.value = listing.limited;
       indexProgress.value = { ...indexProgress.value, files: listing.files.length, mode: listing.limited ? "Git 文件数量达到上限" : "Git 索引已完成" };
       indexDone.value = true;
+      void addWorkspaceFileIndex(stateKey, props.rootPath, indexedFiles.value.map(entry => ({ ...entry })), listing.limited);
       return;
     } catch (error) {
       if (signal.aborted) return;
@@ -1238,6 +1370,7 @@ async function indexFiles(force = false) {
     indexProgress.value = { ...indexProgress.value, directories: visited, files: indexedFiles.value.length, mode: queue.length ? "扫描达到上限，已有结果仍可搜索" : "目录索引已完成" };
     indexLimited.value ||= queue.length > 0;
     indexDone.value = true;
+    void addWorkspaceFileIndex(stateKey, props.rootPath, indexedFiles.value.map(entry => ({ ...entry })), indexLimited.value);
   } finally {
     if (!signal.aborted) indexing.value = false;
   }
@@ -1357,7 +1490,20 @@ async function restoreWorkspace() {
     }
   } finally { restoring.value = false; }
 }
+function scheduleNextRefresh() {
+  if (autoRefreshTimer) window.clearTimeout(autoRefreshTimer);
+  autoRefreshTimer = undefined;
+  if (disposed) return;
+  const delay = nextRefreshDelay({ online, visible: document.visibilityState !== 'hidden', failures: refreshFailures, idleMilliseconds: Date.now() - lastEditorActivityAt });
+  refreshNotice.value = refreshStatusLabel(online, refreshFailures, gitError.value);
+  if (Number.isFinite(delay)) autoRefreshTimer = window.setTimeout(async () => {
+    if (!online) return scheduleNextRefresh();
+    await autoRefresh();
+    scheduleNextRefresh();
+  }, delay);
+}
 async function autoRefresh() {
+  if (!online) { scheduleNextRefresh(); return; }
   if (autoRefreshing) { autoRefreshQueued = true; return; }
   if (gitLoading.value) {
     autoRefreshQueued = true;
@@ -1371,12 +1517,14 @@ async function autoRefresh() {
   if (disposed || !props.visible || props.locked || document.visibilityState === "hidden" || gitBusy.value || fullGitBusy.value || fullGitDirty.value || fileMutationBusy.value) return;
   autoRefreshing = true;
   try {
+  lastEditorActivityAt = Date.now();
   const previous = JSON.stringify(gitStatus.value);
   const fetchRemote = !gitDialogOpen.value && Date.now() - lastRemoteFetchAttempt >= REMOTE_FETCH_INTERVAL;
   if (repository.value || panel.value === "git") await refreshGit(false, true, fetchRemote);
   if (disposed || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
   await refreshCleanFiles();
   await checkRemoteChanges();
+  refreshFailures = 0;
   if (previous !== JSON.stringify(gitStatus.value)) {
     fileTree.value?.refresh();
     const doc = diffPreview.value;
@@ -1386,6 +1534,10 @@ async function autoRefresh() {
     }
     if (gitDialogOpen.value) void fullGitRef.value?.refresh(true);
   }
+  } catch (error) {
+    refreshFailures++;
+    if (isNetworkFailure(error)) online = navigator.onLine;
+    gitError.value = message(error);
   } finally {
     autoRefreshing = false;
     if (autoRefreshQueued && !disposed && props.visible && !props.locked) {
@@ -1496,23 +1648,24 @@ function openBreadcrumb(segment: string) {
   } else if (segment === relative.at(-1)) void openFile(doc.path);
   else if (currentSymbol.value) openOutlineSymbol(currentSymbol.value);
 }
+const keyHint = (action: Parameters<typeof shortcutFor>[0]) => shortcutFor(action, editorSettings.value.keymap);
 const paletteItems = computed<PaletteItem[]>(() => [
-  { id: 'editor-save', group: '编辑器', title: '保存当前文件', hint: 'Ctrl+S', run: () => activeDocument.value && void saveDocument(activeDocument.value) },
-  { id: 'editor-save-all', group: '编辑器', title: '保存全部', hint: 'Ctrl+Shift+S', run: () => void saveAll() },
-  { id: 'editor-format', group: '编辑器', title: '格式化当前文件或选区', hint: 'Ctrl+Alt+L', run: () => void formatActive() },
-  { id: 'editor-outline', group: '编辑器', title: '显示文件大纲', hint: 'Ctrl+F12', run: () => showPanel('outline') },
+  { id: 'editor-save', group: '编辑器', title: '保存当前文件', hint: keyHint('save'), run: () => activeDocument.value && void saveDocument(activeDocument.value) },
+  { id: 'editor-save-all', group: '编辑器', title: '保存全部', hint: keyHint('save-all'), run: () => void saveAll() },
+  { id: 'editor-format', group: '编辑器', title: '格式化当前文件或选区', hint: keyHint('format'), run: () => void formatActive() },
+  { id: 'editor-outline', group: '编辑器', title: '显示文件大纲', hint: keyHint('outline'), run: () => showPanel('outline') },
   { id: 'editor-history', group: '编辑器', title: '查看当前文件历史', run: openHistory },
-  { id: 'editor-search', group: '编辑器', title: '项目全文搜索', hint: 'Ctrl+Shift+F', run: () => showPanel('search') },
-  { id: 'editor-quick-open', group: '编辑器', title: '快速打开文件', hint: 'Ctrl+Shift+N', run: () => showQuickOpen() },
-  { id: 'editor-quick-recent', group: '编辑器', title: '最近打开的文件', hint: 'Ctrl+E', run: () => showQuickOpen(true) },
-  { id: 'editor-git', group: '编辑器', title: '源代码管理', hint: 'Alt+9', run: () => showPanel('git') },
-  { id: 'editor-terminal', group: '编辑器', title: terminalOpen.value ? '关闭悬浮终端' : '打开悬浮终端', hint: 'Ctrl+`', run: toggleTerminal },
+  { id: 'editor-search', group: '编辑器', title: '项目全文搜索', hint: keyHint('project-search'), run: () => showPanel('search') },
+  { id: 'editor-quick-open', group: '编辑器', title: '快速打开文件', hint: keyHint('quick-open'), run: () => showQuickOpen() },
+  { id: 'editor-quick-recent', group: '编辑器', title: '最近打开的文件', hint: keyHint('recent-files'), run: () => showQuickOpen(true) },
+  { id: 'editor-git', group: '编辑器', title: '源代码管理', hint: keyHint('git-panel'), run: () => showPanel('git') },
+  { id: 'editor-terminal', group: '编辑器', title: terminalOpen.value ? '关闭悬浮终端' : '打开悬浮终端', hint: keyHint('terminal'), run: toggleTerminal },
   { id: 'editor-analyze', group: '编辑器', title: 'AI 分析当前文件', run: () => activeDocument.value && analyzeFile(activeDocument.value) },
-  { id: 'editor-problems', group: '编辑器', title: '显示问题面板', hint: 'Alt+6', run: () => showPanel('problems') },
-  { id: 'editor-definition', group: '编辑器', title: '转到光标处定义', hint: 'Ctrl+B', run: () => activeDocument.value && void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
+  { id: 'editor-problems', group: '编辑器', title: '显示问题面板', hint: keyHint('problems-panel'), run: () => showPanel('problems') },
+  { id: 'editor-definition', group: '编辑器', title: '转到光标处定义', hint: keyHint('definition'), run: () => activeDocument.value && void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
   { id: 'editor-import', group: '编辑器', title: '打开光标处导入', run: () => void openImportAtCursor() },
-  { id: 'editor-references', group: '编辑器', title: '查找光标处引用', hint: 'Shift+F12', run: () => activeDocument.value && void findReferences(editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
-  { id: 'editor-reopen', group: '编辑器', title: '重新打开刚关闭的文件', hint: 'Ctrl+Shift+T', run: reopenClosedDocument },
+  { id: 'editor-references', group: '编辑器', title: '查找光标处引用', hint: keyHint('references'), run: () => activeDocument.value && void findReferences(editorRefs.get(activeDocument.value.id)?.currentWord() || '') },
+  { id: 'editor-reopen', group: '编辑器', title: '重新打开刚关闭的文件', hint: keyHint('reopen-tab'), run: reopenClosedDocument },
 ]);
 function openSearchResult(entry: RemoteFileEntry) { quickOpen.value = false; void openFile(entry.path, entry.size); }
 function showPanel(next: typeof panel.value) {
@@ -1540,59 +1693,58 @@ function handleKeyboard(event: KeyboardEvent) {
   if (!props.visible || props.locked || !(target instanceof Element) || !target.closest(".code-workspace")) return;
   const mod = event.ctrlKey || event.metaKey;
   if (target.closest(".code-terminal-mount") && !(mod && event.code === "Backquote")) return;
-  if (mod && !event.altKey && event.code === "KeyS") {
+  if (shortcutChordPrefix) {
+    const chordAction = editorShortcutChordAction(event, editorSettings.value.keymap, shortcutChordPrefix);
+    window.clearTimeout(shortcutChordTimer); shortcutChordPrefix = "";
+    if (chordAction) {
+      event.preventDefault(); event.stopPropagation(); shortcutChordTimer = undefined;
+      if (chordAction === 'save-all') void saveAll();
+      return;
+    }
+  }
+  const action = editorShortcutAction(event, editorSettings.value.keymap);
+  if (action) {
     event.preventDefault(); event.stopPropagation();
-    if (event.shiftKey) void saveAll();
-    else if (activeDocument.value?.kind === "file") void saveDocument(activeDocument.value);
-  } else if (event.shiftKey && event.altKey && event.code === 'KeyF') {
-    event.preventDefault(); event.stopPropagation(); void formatActive();
-  } else if (mod && event.altKey && !event.shiftKey && event.code === 'KeyL') {
-    event.preventDefault(); event.stopPropagation(); void formatActive();
-  } else if (mod && event.shiftKey && event.code === 'KeyP') {
-    event.preventDefault(); event.stopPropagation(); commandPaletteOpen.value = true;
-  } else if (mod && event.shiftKey && !event.altKey && event.code === 'KeyA') {
-    event.preventDefault(); event.stopPropagation(); commandPaletteOpen.value = true;
-  } else if (mod && event.shiftKey && !event.altKey && event.code === 'KeyN') {
-    event.preventDefault(); event.stopPropagation(); showQuickOpen();
-  } else if (mod && !event.shiftKey && !event.altKey && event.code === 'KeyE') {
-    event.preventDefault(); event.stopPropagation(); showQuickOpen(true);
-  } else if (mod && !event.shiftKey && !event.altKey && event.code === 'KeyB') {
-    event.preventDefault(); event.stopPropagation(); if (activeDocument.value) void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '');
-  } else if (mod && event.altKey && event.code === 'ArrowLeft') {
+    if (action === 'save' && activeDocument.value?.kind === 'file') void saveDocument(activeDocument.value);
+    else if (action === 'save-all') void saveAll();
+    else if (action === 'format') void formatActive();
+    else if (action === 'command-palette') commandPaletteOpen.value = true;
+    else if (action === 'quick-open') showQuickOpen();
+    else if (action === 'recent-files') showQuickOpen(true);
+    else if (action === 'definition' && activeDocument.value) void navigateSymbol('definition', editorRefs.get(activeDocument.value.id)?.currentWord() || '');
+    else if (action === 'references' && activeDocument.value) void findReferences(editorRefs.get(activeDocument.value.id)?.currentWord() || '');
+    else if (action === 'outline') showPanel('outline');
+    else if (action === 'files-panel') showPanel('files');
+    else if (action === 'problems-panel') showPanel('problems');
+    else if (action === 'git-panel') showPanel('git');
+    else if (action === 'project-search') { panel.value = 'search'; panelOpen.value = true; nextTick(() => projectSearch.value?.focus()); }
+    else if (action === 'terminal') toggleTerminal();
+    else if (action === 'next-tab') cycleDocument(1);
+    else if (action === 'previous-tab') cycleDocument(-1);
+    else if (action === 'close-tab' && activeDocument.value) void closeDocument(activeDocument.value);
+    else if (action === 'reopen-tab') reopenClosedDocument();
+    else if (action === 'markdown-preview' && activeDocument.value && markdownDocument.value) toggleMarkdownPreview(activeDocument.value);
+    else if (action === 'next-problem') stepProblem(1);
+    else if (action === 'previous-problem') stepProblem(-1);
+    return;
+  }
+  const chordPrefix = editorShortcutPrefix(event, editorSettings.value.keymap);
+  if (chordPrefix) {
+    event.preventDefault(); event.stopPropagation();
+    shortcutChordPrefix = chordPrefix;
+    window.clearTimeout(shortcutChordTimer);
+    shortcutChordTimer = window.setTimeout(() => { shortcutChordPrefix = ""; shortcutChordTimer = undefined; }, 1200);
+    ElMessage.info(`已按下 ${shortcutFor('save-all', editorSettings.value.keymap).split(' ')[0]}，请继续按 S`);
+    return;
+  }
+  if (mod && event.altKey && event.code === 'ArrowLeft') {
     event.preventDefault(); event.stopPropagation(); void navigateHistory(-1);
   } else if (mod && event.altKey && event.code === 'ArrowRight') {
     event.preventDefault(); event.stopPropagation(); void navigateHistory(1);
-  } else if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.code === 'F12') {
-    event.preventDefault(); event.stopPropagation(); showPanel('outline');
-  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit1') {
-    event.preventDefault(); event.stopPropagation(); showPanel('files');
-  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit6') {
-    event.preventDefault(); event.stopPropagation(); showPanel('problems');
-  } else if (event.altKey && !mod && !event.shiftKey && event.code === 'Digit9') {
-    event.preventDefault(); event.stopPropagation(); showPanel('git');
-  } else if (event.code === 'F8' && !mod && !event.altKey) {
-    event.preventDefault(); event.stopPropagation(); stepProblem(event.shiftKey ? -1 : 1);
-  } else if (mod && event.code === 'Tab') {
-    event.preventDefault(); event.stopPropagation(); cycleDocument(event.shiftKey ? -1 : 1);
-  } else if (mod && event.shiftKey && event.code === 'KeyT') {
-    event.preventDefault(); event.stopPropagation(); reopenClosedDocument();
-  } else if (mod && event.shiftKey && event.code === 'KeyV' && activeDocument.value && markdownDocument.value) {
-    event.preventDefault(); event.stopPropagation(); toggleMarkdownPreview(activeDocument.value);
-  } else if (mod && event.shiftKey && event.code === 'KeyG') {
-    event.preventDefault(); event.stopPropagation(); panelOpen.value = true; panel.value = "git"; if (!gitStatus.value) void refreshGit(true, false, true);
-  } else if (mod && event.shiftKey && event.code === "KeyF") {
-    event.preventDefault(); event.stopPropagation(); panel.value = "search"; panelOpen.value = true; nextTick(() => projectSearch.value?.focus());
-  } else if (mod && event.code === "Backquote") {
-    event.preventDefault(); event.stopPropagation(); toggleTerminal();
   } else if (event.altKey && !mod && event.code === "ArrowLeft") {
     event.preventDefault(); event.stopPropagation(); void navigateHistory(-1);
   } else if (event.altKey && !mod && event.code === "ArrowRight") {
     event.preventDefault(); event.stopPropagation(); void navigateHistory(1);
-  } else if (mod && !event.shiftKey && !event.altKey && event.code === "KeyP") {
-    event.preventDefault(); event.stopPropagation(); showQuickOpen();
-  } else if (mod && !event.shiftKey && !event.altKey && event.code === "KeyW") {
-    event.preventDefault(); event.stopPropagation();
-    if (activeDocument.value) void closeDocument(activeDocument.value);
   } else if (event.key === "Escape" && quickOpen.value) {
     event.preventDefault(); event.stopPropagation(); quickOpen.value = false;
     focusEditor();
@@ -1637,8 +1789,14 @@ function beforeUnload(event: BeforeUnloadEvent) {
   if (dirtyDocuments.value.length || fullGitDirty.value) { event.preventDefault(); event.returnValue = ""; }
 }
 function scheduleAutoRefresh() {
-  if (autoRefreshTimer) window.clearInterval(autoRefreshTimer);
-  autoRefreshTimer = window.setInterval(autoRefresh, document.visibilityState === "hidden" ? 60_000 : 8_000);
+  scheduleNextRefresh();
+}
+function markEditorActive() { lastEditorActivityAt = Date.now(); }
+function connectionChanged() {
+  online = navigator.onLine;
+  if (online) refreshFailures = 0;
+  scheduleAutoRefresh();
+  if (online && props.visible && !props.locked) void autoRefresh().finally(scheduleAutoRefresh);
 }
 function updateKeyboardInset() {
   const viewport = window.visualViewport;
@@ -1650,8 +1808,11 @@ watch(() => props.locked, locked => { if (locked) { quickOpen.value = false; git
 onMounted(() => {
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("pagehide", persistWorkspace);
-  window.addEventListener("focus", autoRefresh);
-  document.addEventListener("visibilitychange", autoRefresh);
+  window.addEventListener('online', connectionChanged);
+  window.addEventListener('offline', connectionChanged);
+  workspaceElement.value?.addEventListener('input', markEditorActive, true);
+  workspaceElement.value?.addEventListener('pointerdown', markEditorActive, true);
+  workspaceElement.value?.addEventListener('keydown', markEditorActive, true);
   window.addEventListener("pointerdown", closeTabMenu);
   window.addEventListener("pointerdown", closeBranchMenu);
   workspaceElement.value?.addEventListener('wheel', handleWorkspaceWheel, { capture: true, passive: false });
@@ -1668,8 +1829,9 @@ onMounted(() => {
 });
 watch([documents, activeID, panel, panelOpen, panelWidth, gitChangeView, expandedPaths, terminalOpen, terminalBounds, commitMessage], schedulePersist, { deep: true });
 watch(() => props.visible, visible => { if (visible) void autoRefresh(); });
+watch(() => [activeID.value, documents.value.length, editorSettings.value.retainedEditors], () => { const doc = activeDocument.value; if (doc) rememberRendered(doc); });
 watch([terminalOpen, dockElement, terminalResizing, () => props.visible, () => props.locked], () => { emit("dock", terminalOpen.value && props.visible && !props.locked ? dockElement.value : undefined, terminalResizing.value); }, { flush: "post" });
-onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clearTimeout(persistenceTimer); window.clearTimeout(fontSizeToastTimer); window.clearInterval(autoRefreshTimer); emit("dock", undefined, false); window.removeEventListener("pagehide", persistWorkspace); window.removeEventListener("focus", autoRefresh); document.removeEventListener("visibilitychange", autoRefresh); document.removeEventListener("visibilitychange", scheduleAutoRefresh); window.removeEventListener("pointerdown", closeTabMenu); window.removeEventListener("pointerdown", closeBranchMenu); workspaceElement.value?.removeEventListener('wheel', handleWorkspaceWheel, true); window.visualViewport?.removeEventListener('resize', updateKeyboardInset); window.visualViewport?.removeEventListener('scroll', updateKeyboardInset); referenceController?.abort(); stopPanelDrag(); workspaceObserver?.disconnect(); disposed = true; gitRequest++; indexController?.abort(); symbolController?.abort(); window.removeEventListener("beforeunload", beforeUnload); });
+onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clearTimeout(persistenceTimer); window.clearTimeout(fontSizeToastTimer); window.clearTimeout(autoRefreshTimer); window.clearTimeout(shortcutChordTimer); emit("dock", undefined, false); window.removeEventListener("pagehide", persistWorkspace); window.removeEventListener('online', connectionChanged); window.removeEventListener('offline', connectionChanged); document.removeEventListener("visibilitychange", scheduleAutoRefresh); window.removeEventListener("pointerdown", closeTabMenu); window.removeEventListener("pointerdown", closeBranchMenu); workspaceElement.value?.removeEventListener('input', markEditorActive, true); workspaceElement.value?.removeEventListener('pointerdown', markEditorActive, true); workspaceElement.value?.removeEventListener('keydown', markEditorActive, true); workspaceElement.value?.removeEventListener('wheel', handleWorkspaceWheel, true); window.visualViewport?.removeEventListener('resize', updateKeyboardInset); window.visualViewport?.removeEventListener('scroll', updateKeyboardInset); referenceController?.abort(); stopPanelDrag(); workspaceObserver?.disconnect(); disposed = true; gitRequest++; indexController?.abort(); symbolController?.abort(); window.removeEventListener("beforeunload", beforeUnload); });
 </script>
 
 <template>
@@ -1688,6 +1850,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
       </div>
     </header>
     <div v-if="recoveryDocuments.length" class="code-recovery-banner"><span>发现 {{ recoveryDocuments.length }} 份未保存草稿，已读取远程版本。恢复后如有版本差异，会提示比较。</span><button @click="recoverDrafts">恢复草稿</button><button @click="discardDrafts">丢弃草稿</button></div>
+    <div v-if="refreshNotice" class="code-refresh-notice" role="status" aria-live="polite"><CircleAlert :size="14" /><span>{{ refreshNotice }}</span><button :disabled="gitLoading" @click="refreshGit(true, false, true)">立即重试</button></div>
     <div v-if="storageError" class="code-inline-error">{{ storageError }}</div>
     <div class="code-workbench-body">
       <nav class="code-activity-bar" aria-label="编辑器侧栏">
@@ -1697,6 +1860,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
         <button :class="{ active: panel === 'outline' && panelOpen }" title="文件结构 (Ctrl+F12)" aria-label="文件大纲" @click="showPanel('outline')"><ListTree :size="20" /><i v-if="activeDocument?.symbols.length">{{ activeDocument.symbols.length }}</i></button>
         <button :class="{ active: panel === 'problems' && panelOpen }" title="问题 (Alt+6)" aria-label="问题" @click="showPanel('problems')"><CircleAlert :size="20" /><i v-if="problems.length">{{ problems.length }}</i></button>
         <button v-if="referenceWord" :class="{ active: panel === 'references' && panelOpen }" title="符号引用" aria-label="符号引用" @click="showPanel('references')"><Search :size="20" /></button>
+        <button class="code-focus-toggle" :class="{ active: focusMode }" :title="focusMode ? '退出专注模式' : '进入专注模式'" :aria-label="focusMode ? '退出专注模式' : '进入专注模式'" :aria-pressed="focusMode" :data-label="focusMode ? '退出专注模式' : '进入专注模式'" @click="emit('focus-mode', !focusMode)"><Minimize2 v-if="focusMode" :size="19" /><Maximize2 v-else :size="19" /></button>
       </nav>
       <aside v-show="panelOpen" class="code-side-panel">
         <header class="code-panel-title"><strong>{{ panel === 'files' ? '资源管理器' : panel === 'search' ? '文件搜索' : panel === 'outline' ? '文件大纲' : panel === 'problems' ? '问题' : panel === 'references' ? '符号引用' : '源代码管理' }}</strong>
@@ -1724,8 +1888,8 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
             </div>
             <div class="code-change-groups">
             <section v-if="conflicts.length" class="code-conflict-focus"><header><span><CircleAlert :size="14" />合并冲突</span><small>{{ conflicts.length }} 个待处理</small></header><button v-for="change in conflicts" :key="change.path" class="code-conflict-file" @click="openGitManager('status', change)"><FileDiff :size="14" /><span>{{ change.path }}</span><ChevronRight :size="13" /></button><button class="code-inline-link" @click="openGitManager('status')">打开冲突专注模式</button></section>
-            <CodeGitChanges :storage-key="`${stateKey}:git:unstaged`" group="worktree" :changes="unstagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @compare="change => openDiff(change, 'worktree')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, true)" @toggle-all="toggleChangeGroup(false)" @toggle-view="toggleGitChangeView" />
-            <CodeGitChanges :storage-key="`${stateKey}:git:staged`" group="staged" :changes="stagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @compare="change => openDiff(change, 'staged')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, false)" @toggle-all="toggleChangeGroup(true)" @toggle-view="toggleGitChangeView" />
+            <CodeGitChanges :storage-key="`${stateKey}:git:unstaged`" group="worktree" :changes="unstagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'worktree')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, true)" @discard="discardGitChange" @ignore="addToGitignore" @toggle-all="toggleChangeGroup(false)" @toggle-view="toggleGitChangeView" />
+            <CodeGitChanges :storage-key="`${stateKey}:git:staged`" group="staged" :changes="stagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'staged')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, false)" @discard="discardGitChange" @ignore="addToGitignore" @toggle-all="toggleChangeGroup(true)" @toggle-view="toggleGitChangeView" />
             </div>
             </div>
           </template>

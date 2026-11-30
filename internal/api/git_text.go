@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -73,4 +75,54 @@ func (a *API) agentGitIndexEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (a *API) agentGitMerge(w http.ResponseWriter, r *http.Request) {
+	repository := strings.TrimSpace(r.URL.Query().Get("repository"))
+	if repository == "" || len(repository) > 4096 {
+		writeError(w, http.StatusBadRequest, "invalid_repository", "Git 仓库路径无效")
+		return
+	}
+	ctx, cancel := contextWithAgentTimeout(r, 45*time.Second)
+	defer cancel()
+	session, err := a.agents.GitMergeSession(ctx, currentUser(r).ID, chi.URLParam(r, "id"), repository)
+	if err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
+}
+
+func (a *API) agentGitMergeResolve(w http.ResponseWriter, r *http.Request) {
+	var input agent.GitMergeResolve
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "合并解决请求格式无效")
+		return
+	}
+	ctx, cancel := contextWithAgentTimeout(r, 30*time.Second)
+	defer cancel()
+	if err := a.agents.ResolveGitMerge(ctx, currentUser(r).ID, chi.URLParam(r, "id"), input); err != nil {
+		if errors.Is(err, agent.ErrInvalidGitMergeRequest) {
+			writeError(w, http.StatusBadRequest, "invalid_git_merge_request", err.Error())
+			return
+		}
+		writeError(w, http.StatusConflict, "git_merge_resolve_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) agentGitMergeStages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	repository, file := strings.TrimSpace(q.Get("repository")), q.Get("path")
+	ctx, cancel := contextWithAgentTimeout(r, 20*time.Second)
+	defer cancel()
+	stages, fingerprint, worktreeVersion, err := a.agents.ReadMergeStages(ctx, currentUser(r).ID, chi.URLParam(r, "id"), repository, file)
+	if err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stages": stages, "fingerprint": fingerprint, "worktreeVersion": worktreeVersion})
 }

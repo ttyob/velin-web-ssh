@@ -63,10 +63,9 @@ export type GitDiffRow = {
 export type GitBranchGroup = "current" | "recent" | "feature" | "release" | "other";
 
 export function branchGroup(name: string, current = false, recent = false): GitBranchGroup {
-	if (current) return "current";
+	if (current || recent) return "recent";
 	if (/^feature\//i.test(name)) return "feature";
 	if (/^release\//i.test(name)) return "release";
-	if (recent) return "recent";
 	return "other";
 }
 

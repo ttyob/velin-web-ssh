@@ -17,7 +17,11 @@ fileTypeSource = fileTypeSource
 const fileTypeModule = await import('data:text/javascript;base64,' + Buffer.from(ts.transpileModule(fileTypeSource, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText).toString('base64'))
 const { fileTypeDefinition } = fileTypeModule
 assert.equal(fileTypeDefinition('/repo/src/app.ts').kind, 'typescript')
-assert.equal(fileTypeDefinition('/repo/src/App.VUE').kind, 'code')
+assert.equal(fileTypeDefinition('/repo/src/App.VUE').kind, 'vue')
+assert.equal(fileTypeDefinition('/repo/src/index.php').kind, 'php')
+assert.equal(fileTypeDefinition('/repo/cmd/main.go').kind, 'go')
+assert.equal(fileTypeDefinition('/repo/tool.py').kind, 'python')
+assert.equal(fileTypeDefinition('/repo/lib.rs').kind, 'rust')
 assert.equal(fileTypeDefinition('/repo/Dockerfile.Production').kind, 'container')
 assert.equal(fileTypeDefinition('/repo/docker-compose.yml').kind, 'container')
 assert.equal(fileTypeDefinition('/repo/pnpm-lock.yaml').kind, 'lock')

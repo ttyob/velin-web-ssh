@@ -307,7 +307,7 @@ func startDesktopServer(cfg config.Config, allowFallback bool) (*desktopServer, 
 		return fail(err)
 	}
 	if err = backend.tailscale.Apply(settings); err != nil {
-		return fail(err)
+		slog.Warn("embedded Tailscale unavailable; continuing with direct network access", "state_dir", filepath.Join(cfg.DataDir, "tailscale"), "error", err)
 	}
 	backend.terminal = terminal.NewManager(s, vault, cfg.DeploymentID, backend.tailscale)
 	forwards := forward.NewManager(s, backend.terminal)

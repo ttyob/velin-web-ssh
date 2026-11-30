@@ -1,5 +1,6 @@
 export type EditorIndent = 'tab' | '2' | '4' | '8';
 export type EditorColorTheme = 'phpstorm' | 'inherit' | 'midnight' | 'graphite' | 'paper' | 'high-contrast';
+export type EditorKeymap = 'phpstorm' | 'vscode';
 export type EditorSettings = {
   fontSize: number;
   treeFontSize: number;
@@ -12,9 +13,12 @@ export type EditorSettings = {
   foldGutter: boolean;
   activeLine: boolean;
   scrollPastEnd: boolean;
+  keymap: EditorKeymap;
+  completion: boolean;
+  retainedEditors: number;
 };
 const settingsKey = 'velin-editor-preferences:v1';
-export const defaultEditorSettings: EditorSettings = { fontSize: 14, treeFontSize: 13, colorTheme: 'phpstorm', treeTextColor: '', treeActiveColor: '', wrap: false, whitespace: false, autoSave: false, foldGutter: true, activeLine: true, scrollPastEnd: true };
+export const defaultEditorSettings: EditorSettings = { fontSize: 14, treeFontSize: 13, colorTheme: 'phpstorm', treeTextColor: '', treeActiveColor: '', wrap: false, whitespace: false, autoSave: false, foldGutter: true, activeLine: true, scrollPastEnd: true, keymap: 'phpstorm', completion: true, retainedEditors: 12 };
 export const editorColorThemeOptions: Array<{ id: EditorColorTheme; name: string; detail: string }> = [
   { id: 'phpstorm', name: 'PhpStorm', detail: 'Darcula 深灰与低疲劳配色' },
   { id: 'inherit', name: '跟随界面', detail: '沿用当前界面主题' },
@@ -47,6 +51,9 @@ export function loadEditorSettings(): EditorSettings {
       foldGutter: typeof value.foldGutter === 'boolean' ? value.foldGutter : defaultEditorSettings.foldGutter,
       activeLine: typeof value.activeLine === 'boolean' ? value.activeLine : defaultEditorSettings.activeLine,
       scrollPastEnd: typeof value.scrollPastEnd === 'boolean' ? value.scrollPastEnd : defaultEditorSettings.scrollPastEnd,
+      keymap: value.keymap === 'vscode' || value.keymap === 'phpstorm' ? value.keymap : defaultEditorSettings.keymap,
+      completion: typeof value.completion === 'boolean' ? value.completion : defaultEditorSettings.completion,
+      retainedEditors: typeof value.retainedEditors === 'number' && value.retainedEditors >= 4 && value.retainedEditors <= 24 ? Math.round(value.retainedEditors) : defaultEditorSettings.retainedEditors,
     };
   } catch { return { ...defaultEditorSettings }; }
 }

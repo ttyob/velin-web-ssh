@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import {
   Check,
   ChevronLeft,
@@ -33,7 +33,7 @@ import {
 } from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, json } from "../api";
-import { createRemoteGit, type GitCapabilities, type GitCommitDetail, type GitTask, type GitTaskStatus } from "../remoteGit";
+import { createRemoteGit, type GitCapabilities, type GitCommitDetail, type GitMergeFile, type GitMergeSession, type GitTask, type GitTaskStatus } from "../remoteGit";
 import { truncateGitAIContent } from "../gitAI";
 import {
   buildGitChangeTree,
@@ -50,9 +50,10 @@ import {
   hasUnstagedChanges,
 } from "../git";
 import type { GitBranchOverview, GitBranchOverviewBranch } from "../remoteGit";
+import { readRecentBranches, rememberRecentBranch, writeRecentBranches } from "../recentBranches";
 import type { AgentStatus, Host } from "../types";
 import OperationFeedback from "./OperationFeedback.vue";
-import { gitTaskFailureDetail, gitTaskHasConflict, gitTaskMayChangeWorktree, operationLabel } from "../operationFeedback";
+import { classifyGitPull, gitPullGuidance, gitTaskFailureDetail, gitTaskHasConflict, gitTaskMayChangeWorktree, operationLabel } from "../operationFeedback";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "../stores/auth";
 import GitSurface from "./GitSurface.vue";
@@ -61,6 +62,7 @@ import FileTypeIcon from "./FileTypeIcon.vue";
 import CodeDiffDialog from "./CodeDiffDialog.vue";
 import type { GitCommitMetrics } from "../gitAI";
 import GitBranchMergeDialog from "./GitBranchMergeDialog.vue";
+import { mergeConflictLabel, mergeSideLabel, mergeSideState } from "../gitMergeState";
 
 const GitCompareDialog = defineAsyncComponent(
   () => import("./GitCompareDialog.vue"),
@@ -87,6 +89,7 @@ const activeTab = ref<GitTab>("status");
 const status = ref<AgentStatus>();
 const loading = ref(false);
 const refreshing = ref(false);
+const initialLoadFinished = ref(false);
 const busy = ref("");
 const error = ref("");
 const operationError = ref(""), operationProgress = ref("");
@@ -123,6 +126,7 @@ const branches = ref<GitBranchInfo[]>([]);
 const branchOverview = ref<GitBranchOverview>();
 const branchFilter = ref("");
 const recentBranches = ref<string[]>([]);
+let recentBranchRepository = "", lastRecordedBranch = "";
 const mergePreviewOpen = ref(false);
 const mergePreviewLoading = ref(false);
 const mergePreviewError = ref("");
@@ -134,7 +138,6 @@ const remotes = ref<GitRemote[]>([]);
 const commitMessage = ref("");
 const commitScope = ref<"all" | "staged" | "amend">("staged");
 const userID = getActivePinia() ? useAuthStore().user?.id || "local" : "local";
-try { recentBranches.value = JSON.parse(localStorage.getItem(`velin-recent-branches:${userID}:${props.host?.id || ""}`) || "[]"); } catch { /* Optional preference. */ }
 const draftKey = computed(() => `velin-git-message:${userID}:${props.host?.id || ""}:${repoPath.value}`);
 watch(commitMessage, value => { try { localStorage.setItem(draftKey.value, value); } catch { /* Keep the in-memory message. */ } }, { flush: "sync" });
 const newBranchName = ref("");
@@ -163,6 +166,10 @@ const commitDiffLeftLabel = ref("");
 const commitDiffRightLabel = ref("");
 const commitDiffError = ref("");
 const mergeInProgress = ref(false);
+const mergeSession = ref<GitMergeSession>();
+const mergeSessionLoading = ref(false);
+const focusedMergePath = ref("");
+const mergeCompleting = ref(false);
 const operationState = ref<"merge" | "rebase" | "cherry-pick" | "revert" | "">("");
 const operationMarker = ref("");
 const aiCommitLoading = ref(false);
@@ -179,6 +186,7 @@ const repositoryName = computed(() => repoRoot.value.split(/[\\/]/).filter(Boole
 const localBranches = computed(() => branches.value.filter((item) => !item.remote));
 const remoteBranches = computed(() => branches.value.filter((item) => item.remote));
 const normalizedBranchFilter = computed(() => branchFilter.value.trim().toLowerCase());
+const recentBranchNames = computed(() => new Set(recentBranches.value));
 const filteredLocalBranches = computed(() => {
   const items = normalizedBranchFilter.value
     ? localBranches.value.filter(item => item.current || item.name.toLowerCase().includes(normalizedBranchFilter.value))
@@ -201,11 +209,10 @@ const filteredRemoteBranches = computed(() => {
   });
 });
 const localBranchGroups = computed(() => [
-  { key: "current", label: "当前分支", items: filteredLocalBranches.value.filter(item => item.current) },
-  { key: "recent", label: "最近使用", items: filteredLocalBranches.value.filter(item => !item.current && recentBranches.value.includes(item.name)) },
-  { key: "feature", label: "Feature 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranches.value.includes(item.name) && /^feature\//i.test(item.name)) },
-  { key: "release", label: "Release 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranches.value.includes(item.name) && /^release\//i.test(item.name)) },
-  { key: "other", label: "其他分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranches.value.includes(item.name) && !/^(feature|release)\//i.test(item.name)) },
+  { key: "recent", label: "最近使用", items: filteredLocalBranches.value.filter(item => item.current || recentBranchNames.value.has(item.name)) },
+  { key: "feature", label: "Feature 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranchNames.value.has(item.name) && /^feature\//i.test(item.name)) },
+  { key: "release", label: "Release 分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranchNames.value.has(item.name) && /^release\//i.test(item.name)) },
+  { key: "other", label: "其他分支", items: filteredLocalBranches.value.filter(item => !item.current && !recentBranchNames.value.has(item.name) && !/^(feature|release)\//i.test(item.name)) },
 ].filter(group => group.items.length));
 const currentRemote = computed(() => selectedRemote.value || remotes.value[0]?.name || "");
 const normalizedChangeFilter = computed(() => changeFilter.value.trim().toLowerCase());
@@ -218,10 +225,11 @@ const selectedStagedChanges = computed(() => stagedChanges.value.filter(item => 
 const unstagedTree = computed(() => buildGitChangeTree(unstagedChanges.value));
 const stagedTree = computed(() => buildGitChangeTree(stagedChanges.value));
 const conflicts = computed(() => changes.value.filter(isConflict));
+const mergeProgress = computed(() => mergeSession.value ? Math.max(0, mergeSession.value.total - mergeSession.value.files.length) : 0);
 const commitCandidates = computed(() => commitScope.value === "staged" ? stagedChanges.value : unstagedChanges.value.length || stagedChanges.value.length ? changes.value : []);
 const operationLabelText = computed(() => operationState.value === "merge" ? "合并" : operationState.value === "rebase" ? "变基" : operationState.value === "cherry-pick" ? "拣选提交" : operationState.value === "revert" ? "回退提交" : "Git 操作");
 const taskActive = computed(() => activeTask.value && ["queued", "running", "cancel_requested"].includes(activeTask.value.status));
-const taskLabel: Record<string, string> = { fetch: "抓取远程", pull: "拉取更新", push: "推送提交", switch: "切换分支", checkout: "切换分支", merge: "合并分支", "create-branch": "新建分支", "rename-branch": "重命名分支", "delete-branch": "删除分支", commit: "创建提交", rebase: "变基", "cherry-pick": "拣选提交", revert: "回退提交" };
+const taskLabel: Record<string, string> = { fetch: "抓取远程", pull: "拉取更新", push: "推送提交", switch: "切换分支", checkout: "切换分支", merge: "合并分支", "create-branch": "新建分支", "rename-branch": "重命名分支", "delete-branch": "删除分支", commit: "创建提交", rebase: "变基", "cherry-pick": "拣选提交", revert: "回退提交", stash: "暂存工作区", "stash-pop": "恢复暂存工作区" };
 const taskStatusLabel: Record<GitTaskStatus, string> = { queued: "排队中", running: "执行中", cancel_requested: "正在取消", succeeded: "已完成", failed: "失败", canceled: "已取消", unknown: "状态未知" };
 const REMOTE_REFRESH_INTERVAL = 30_000;
 let lastRemoteRefreshAttempt = 0;
@@ -292,7 +300,9 @@ function fetchTrackingCommand() {
 
 function applyStatus(output: string) {
   const value = parseGitStatus(output);
+  loadRecentBranches(true);
   branch.value = value.branch;
+  rememberBranch(value.branch);
   tracking.value = value.tracking;
   ahead.value = value.ahead;
   behind.value = value.behind;
@@ -312,10 +322,85 @@ async function refreshRemoteStatus(force = false, silent = false) {
     if (!silent) throw cause;
   }
 }
+let mergeSessionEpoch = 0;
+async function loadMergeSession(): Promise<boolean> {
+  if (!gitAPI.value || !repoRoot.value) { mergeSession.value = undefined; return false; }
+  const epoch = ++mergeSessionEpoch;
+  mergeSessionLoading.value = true;
+  try {
+    const session = await gitAPI.value.mergeSession(repoRoot.value);
+    if (epoch !== mergeSessionEpoch) return false;
+    mergeSession.value = session;
+    if (session.files.length) {
+      const current = session.files.find(file => file.path === focusedMergePath.value) || session.files[0];
+      focusedMergePath.value = current.path;
+      mergeInProgress.value = Boolean(session.operation);
+      if (session.operation) operationState.value = session.operation;
+    } else {
+      focusedMergePath.value = "";
+    }
+    return true;
+  } catch (cause) {
+    if (epoch !== mergeSessionEpoch) return false;
+    operationError.value = cause instanceof Error ? cause.message : "无法读取 Git 合并会话";
+    return false;
+  } finally { if (epoch === mergeSessionEpoch) mergeSessionLoading.value = false; }
+}
+function mergeDisplayFiles(): GitMergeFile[] { return mergeSession.value?.files || []; }
+function mergeFileChange(file: GitMergeFile): GitChange {
+  const item = changes.value.find(change => change.path === file.path);
+  return item || { index: file.status[0] || "U", worktree: file.status[1] || "U", path: file.path };
+}
+async function resolveMergeFile(file: GitMergeFile, resolution: "ours" | "theirs" | "delete") {
+  if (!gitAPI.value || !repoRoot.value) return;
+  try {
+    if (resolution !== "delete") {
+      const label = resolution === "ours" ? "当前分支" : "传入分支";
+      await ElMessageBox.confirm(`使用${label}版本解决“${file.path}”？该操作会同时更新工作区和暂存区。`, "解决合并冲突", { confirmButtonText: `使用${label}版本`, cancelButtonText: "取消", type: "warning" });
+    }
+    const snapshot = await gitAPI.value.mergeStages(repoRoot.value, file.path);
+    await gitAPI.value.resolveMerge(repoRoot.value, { path: file.path, resolution, expectedVersion: snapshot.worktreeVersion, expectedStages: snapshot.stages, expectedFingerprint: snapshot.fingerprint });
+    ElMessage.success(`${file.path} 已解决`);
+    await refresh(true);
+    await loadMergeSession();
+    emit("changed");
+    const next = mergeSession.value?.files[0];
+    if (next) void editConflict(mergeFileChange(next));
+  } catch (cause) { operationError.value = cause instanceof Error ? cause.message : "冲突解决失败"; }
+}
+async function resolveAllMergeFiles(resolution: "ours" | "theirs") {
+  const files = mergeSession.value?.files || [];
+  if (!files.length) return;
+  const label = resolution === "ours" ? "当前分支" : "传入分支";
+  try {
+    await ElMessageBox.confirm(`将 ${files.length} 个冲突文件全部使用${label}版本？被该侧删除的文件也会同步删除。`, `批量使用${label}版本`, { confirmButtonText: "全部解决", cancelButtonText: "取消", type: "warning" });
+    for (const file of files) {
+      const snapshot = await gitAPI.value!.mergeStages(repoRoot.value, file.path);
+      await gitAPI.value!.resolveMerge(repoRoot.value, { path: file.path, resolution, expectedVersion: snapshot.worktreeVersion, expectedStages: snapshot.stages, expectedFingerprint: snapshot.fingerprint });
+    }
+    await refresh(true); await loadMergeSession(); emit("changed");
+    ElMessage.success(`已用${label}版本解决全部冲突`);
+  } catch (cause) { operationError.value = cause instanceof Error ? cause.message : "批量解决失败"; await loadMergeSession(); }
+}
+async function editMergeFile(file: GitMergeFile) {
+  focusedMergePath.value = file.path;
+    await editConflict(mergeFileChange(file));
+}
+function mergeFileState(file: GitMergeFile, side: "ours" | "theirs") {
+  return mergeSideLabel(mergeSideState(file.stages, side));
+}
 function rememberBranch(name: string) {
-  const next = [name, ...recentBranches.value.filter(item => item !== name)].slice(0, 8);
-  recentBranches.value = next;
-  try { localStorage.setItem(`velin-recent-branches:${userID}:${props.host?.id || ""}`, JSON.stringify(next)); } catch { /* Optional preference. */ }
+  if (!repoRoot.value || name === "HEAD" || name.startsWith("(") || name === lastRecordedBranch) return;
+  lastRecordedBranch = name;
+  const next = rememberRecentBranch(recentBranches.value, name);
+  recentBranches.value = writeRecentBranches(localStorage, userID, props.host?.id || "", repoRoot.value, next);
+}
+function loadRecentBranches(force = false) {
+  if (!repoRoot.value || (!force && recentBranchRepository === repoRoot.value)) return;
+  const repositoryChanged = recentBranchRepository !== repoRoot.value;
+  recentBranchRepository = repoRoot.value;
+  if (repositoryChanged) lastRecordedBranch = "";
+  recentBranches.value = readRecentBranches(localStorage, userID, props.host?.id || "", repoRoot.value);
 }
 function overviewBranch(name: string, remote = false) {
   const source = remote ? branchOverview.value?.remote : branchOverview.value?.local;
@@ -366,6 +451,49 @@ async function capabilitiesFor(root: string) {
   try { gitCapabilities.value = await gitAPI.value.capabilities(root); }
   catch { gitCapabilities.value = undefined; }
 }
+
+let ancillaryEpoch = 0;
+async function loadBranchSnapshot(root: string) {
+  if (!gitAPI.value || !root) return;
+  const epoch = ancillaryEpoch;
+  try {
+    const snapshot = await gitAPI.value.branchOverview(root);
+    if (epoch === ancillaryEpoch && props.modelValue && root === repoRoot.value) branchOverview.value = snapshot;
+  } catch {
+    // The status view remains usable when optional branch metadata cannot be read.
+  }
+}
+
+function startAncillaryGitReads(root: string) {
+  if (!gitAPI.value) return;
+  const epoch = ancillaryEpoch;
+  if (!gitCapabilities.value) {
+    void capabilitiesFor(root).then(() => {
+      if (epoch !== ancillaryEpoch) gitCapabilities.value = undefined;
+    });
+  }
+  void loadBranchSnapshot(root);
+  void loadMergeSession();
+}
+
+let secondaryEpoch = 0;
+async function loadBranchData(root: string) {
+  if (!gitAPI.value || !root) return;
+  const epoch = secondaryEpoch;
+  const [branchOutput, remoteOutput] = await Promise.all([
+    command(gitCommand("for-each-ref --format='%(HEAD)%09%(refname)%09%(objectname:short)%09%(upstream:short)%09%(upstream:track)%09%(subject)' refs/heads refs/remotes")),
+    command(gitCommand("remote -v")),
+  ]);
+  if (epoch !== secondaryEpoch || root !== repoRoot.value || !props.modelValue) return;
+  const nextBranches = parseGitBranches(branchOutput), nextRemotes = parseGitRemotes(remoteOutput);
+  if (JSON.stringify(branches.value) !== JSON.stringify(nextBranches)) branches.value = nextBranches;
+  if (JSON.stringify(remotes.value) !== JSON.stringify(nextRemotes)) remotes.value = nextRemotes;
+  const currentBranch = nextBranches.find(item => item.current && !item.remote)?.name || branch.value;
+  if (currentBranch) rememberBranch(currentBranch);
+  if (!selectedRemote.value || !remotes.value.some(item => item.name === selectedRemote.value))
+    selectedRemote.value = remotes.value[0]?.name || "";
+  void loadBranchSnapshot(root);
+}
 function friendlyTaskError(value?: string) {
   const details = value || "Git 任务失败";
   const lower = details.toLowerCase();
@@ -404,9 +532,12 @@ function pollTask(taskID: string) {
       } else if (task.status === "canceled") {
         ElMessage.info("Git 任务已取消，未执行远端操作");
       } else {
-        operationError.value = friendlyTaskError(gitTaskFailureDetail(task.error, task.output));
+        const details = gitTaskFailureDetail(task.error, task.output);
+        operationError.value = friendlyTaskError(details);
+        if (task.action === "pull") operationError.value = `${gitPullGuidance(classifyGitPull(details))}\n${details}`;
       }
       await refresh(true);
+      if (task.action === "pull" && task.status === "succeeded") ElMessage.success("已拉取最新代码");
       if (conflicts.value.length && (gitTaskMayChangeWorktree(task.action) || gitTaskHasConflict(`${task.error || ""}\n${task.output || ""}`))) {
         activeTab.value = "status";
         const firstConflict = conflicts.value[0];
@@ -539,32 +670,26 @@ async function performRefresh(silent = false) {
     const root = (await command(`git -C ${shellQuote(repoPath.value.trim() || ".")} rev-parse --show-toplevel`)).trim();
     if (epoch !== refreshEpoch || !props.modelValue) return;
     repoRoot.value = root;
-    if (!gitCapabilities.value) await capabilitiesFor(root);
-    const [statusOutput, branchOutput, remoteOutput, operationMarkers, branchSnapshot] = await Promise.all([
+    const [statusOutput, operationMarkers] = await Promise.all([
       command(gitCommand("status --porcelain=v1 -z --branch --untracked-files=all")),
-      command(gitCommand("for-each-ref --format='%(HEAD)%09%(refname)%09%(objectname:short)%09%(upstream:short)%09%(upstream:track)%09%(subject)' refs/heads refs/remotes")),
-      command(gitCommand("remote -v")),
 	  command(`d=$(git --no-optional-locks -C ${shellQuote(repoPath.value.trim() || ".")} rev-parse --path-format=absolute --git-dir 2>/dev/null) || d=; if [ -n "$d" ]; then for f in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD; do if [ -e "$d/$f" ]; then printf '%s\\n' "$f"; fi; done; fi`),
-	  gitAPI.value?.branchOverview(root).catch(() => undefined),
     ]);
     if (epoch !== refreshEpoch || !props.modelValue) return;
     applyStatus(statusOutput);
-    const nextBranches = parseGitBranches(branchOutput), nextRemotes = parseGitRemotes(remoteOutput);
-    if (JSON.stringify(branches.value) !== JSON.stringify(nextBranches)) branches.value = nextBranches;
-    if (JSON.stringify(remotes.value) !== JSON.stringify(nextRemotes)) remotes.value = nextRemotes;
-    if (branchSnapshot) branchOverview.value = branchSnapshot;
     const markers = operationMarkers.split(/\r?\n/).map(value => value.trim()).filter(Boolean);
     operationMarker.value = markers[0] || "";
     operationState.value = markers.includes("MERGE_HEAD") ? "merge" : markers.some(value => value.startsWith("rebase-")) ? "rebase" : markers.includes("CHERRY_PICK_HEAD") ? "cherry-pick" : markers.includes("REVERT_HEAD") ? "revert" : "";
     mergeInProgress.value = Boolean(operationState.value);
-    if (!selectedRemote.value || !remotes.value.some((item) => item.name === selectedRemote.value))
-      selectedRemote.value = remotes.value[0]?.name || "";
-    if (activeTab.value === "history") await loadHistory(true);
-    await refreshRemoteStatus(false, true);
+    startAncillaryGitReads(root);
+    if (activeTab.value === "history") void loadHistory(true);
+    void refreshRemoteStatus(false, true);
   } catch (cause) {
     if (epoch === refreshEpoch && !silent) error.value = cause instanceof Error ? cause.message : "Git 仓库读取失败";
   } finally {
-    if (epoch === refreshEpoch) loading.value = false;
+    if (epoch === refreshEpoch) {
+      loading.value = false;
+      initialLoadFinished.value = true;
+    }
     refreshing.value = false;
   }
 }
@@ -604,13 +729,20 @@ async function confirmClose() {
   } else if (busy.value || mergeSaving.value) { ElMessage.info("Git 操作正在进行，请稍后关闭"); return false; }
   return !changePreviewOpen.value || !compareRef.value || await compareRef.value.confirmClose();
 }
-function selectTab(tab: GitTab) { activeTab.value = tab; }
+function selectTab(tab: GitTab) {
+  activeTab.value = tab;
+  if (tab === "branches" && repoRoot.value) void loadBranchData(repoRoot.value);
+}
 async function saveCurrent() { if (changePreviewOpen.value) await compareRef.value?.saveCurrent(); }
 defineExpose({ confirmClose, refresh, selectTab, saveCurrent });
 watch(mergeDirty, value => emit("dirty", value));
 watch(() => Boolean(busy.value) || mergeSaving.value, value => emit("busy", value));
 watch(taskHistoryOpen, open => { if (open) void loadTaskHistory(); });
-watch(activeTab, tab => { if (tab === "history" && repoRoot.value) void loadHistory(true); });
+watch(activeTab, tab => {
+  if (!repoRoot.value) return;
+  if (tab === "history") void loadHistory(true);
+  if (tab === "branches") void loadBranchData(repoRoot.value);
+});
 
 async function commitChanges() {
   const message = commitMessage.value.trim();
@@ -796,11 +928,37 @@ async function resolveConflict(item: GitChange, side?: "ours" | "theirs") {
 }
 
 async function continueMerge() {
-  if (conflicts.value.length) return ElMessage.warning("请先解决全部冲突");
+  if (mergeDisplayFiles().length) return ElMessage.warning("请先解决全部冲突");
   const kind = operationState.value;
   if (!kind) return;
+  if (gitAPI.value && repoRoot.value) {
+    try {
+      const session = await gitAPI.value.mergeSession(repoRoot.value);
+      if (session.files.length) { mergeSession.value = session; return ElMessage.warning(`仍有 ${session.files.length} 个冲突文件未解决，已刷新冲突列表`); }
+    } catch (cause) { return ElMessage.error(cause instanceof Error ? cause.message : "无法确认冲突状态"); }
+  }
   const action = kind === "rebase" ? "rebase --continue" : kind === "cherry-pick" ? "cherry-pick --continue" : kind === "revert" ? "revert --continue" : "merge --continue";
   await runOperation(`${kind}-continue`, () => command(gitCommand(`-c core.editor=true ${action}`)).then(() => undefined), `${operationLabelText.value}已完成`);
+}
+
+async function completeMergeSession() {
+  if (mergeSessionLoading.value || mergeCompleting.value) return;
+  mergeCompleting.value = true;
+  try {
+    if (!await loadMergeSession()) return;
+    if (mergeSession.value?.files.length) return ElMessage.warning(`仍有 ${mergeSession.value.files.length} 个冲突文件未解决`);
+    // Recheck the authoritative unmerged index and execute the continuation
+    // command in one guarded section. continueMerge delegates to runOperation,
+    // which owns the busy/progress state; mergeCompleting only prevents a
+    // second click while the check is in flight.
+    const kind = operationState.value;
+    if (!kind) return;
+    if (mergeDisplayFiles().length) return ElMessage.warning("请先解决全部冲突");
+    const action = kind === "rebase" ? "rebase --continue" : kind === "cherry-pick" ? "cherry-pick --continue" : kind === "revert" ? "revert --continue" : "merge --continue";
+    await runOperation(`${kind}-continue`, () => command(gitCommand(`-c core.editor=true ${action}`)).then(() => undefined), `${operationLabelText.value}已完成`);
+  } finally {
+    mergeCompleting.value = false;
+  }
 }
 
 async function abortMerge() {
@@ -973,7 +1131,6 @@ async function createBranch() {
   const name = newBranchName.value.trim();
   if (!name) return ElMessage.warning("请输入分支名称");
   await startGitTask("create-branch", { branch: name, from: branch.value || "HEAD" }, `正在从 ${branch.value || "当前分支"} 创建 ${name}…`);
-  if (!busy.value) rememberBranch(name);
   newBranchName.value = "";
 }
 
@@ -1000,7 +1157,6 @@ async function renameBranch(item: GitBranchInfo) {
   } catch { return; }
   if (next === item.name) return;
   await startGitTask("rename-branch", { branch: item.name, newBranch: next }, `正在将 ${item.name} 重命名为 ${next}…`);
-  if (!busy.value) rememberBranch(next);
 }
 
 async function addRemote() {
@@ -1008,6 +1164,7 @@ async function addRemote() {
   const url = remoteURL.value.trim();
   if (!name || !url) return ElMessage.warning("请输入远程名称和地址");
   await runOperation("add-remote", () => command(gitCommand(`remote add ${shellQuote(name)} ${shellQuote(url)}`)).then(() => undefined), "远程仓库已添加");
+  if (repoRoot.value) await loadBranchData(repoRoot.value);
   remoteName.value = "";
   remoteURL.value = "";
 }
@@ -1023,6 +1180,7 @@ async function removeRemote(item: GitRemote) {
     return;
   }
   await runOperation("remove-remote", () => command(gitCommand(`remote remove ${shellQuote(item.name)}`)).then(() => undefined), "远程仓库已删除");
+  if (repoRoot.value) await loadBranchData(repoRoot.value);
 }
 
 function showChangeDiff(item: GitChange) {
@@ -1111,7 +1269,7 @@ watch(
   (open) => {
     window.clearInterval(remoteRefreshTimer);
     remoteRefreshTimer = undefined;
-    refreshEpoch++; loading.value = false; refreshing.value = false;
+    refreshEpoch++; ancillaryEpoch++; secondaryEpoch++; loading.value = false; refreshing.value = false; initialLoadFinished.value = false;
     if (!open) { aiCommitController?.abort(); changePreviewOpen.value = false; commitDetailOpen.value = false; commitDiffOpen.value = false; conflictAnalysisOpen.value = false; taskHistoryOpen.value = false; return; }
     aiCommitMetrics.value = undefined;
     activeTab.value = props.initialTab || "status";
@@ -1180,10 +1338,11 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
       <span v-if="behind" class="git-sync-hint">远程有新提交，请先拉取后再提交</span>
     </div>
 
-    <div v-if="!repoRoot" class="git-no-repository" v-loading="loading">
+    <div v-if="!repoRoot" class="git-no-repository" v-loading="loading || !initialLoadFinished">
       <GitBranch :size="30" />
-      <strong>{{ error ? 'Git 仓库暂不可用' : '正在检查 Git 仓库' }}</strong>
+      <strong>{{ error ? 'Git 仓库暂不可用' : loading ? '正在读取本地仓库状态' : '正在检查 Git 仓库' }}</strong>
       <span v-if="error">{{ error }}</span>
+      <small v-if="loading" class="git-loading-detail">仅等待仓库根目录与本地变更；分支和远端信息会在进入后继续加载</small>
       <el-button v-if="!loading" @click="refresh()">重新连接</el-button>
       <el-button v-if="!loading" type="primary" :icon="GitCommitHorizontal" @click="initializeRepository">初始化 Git 仓库</el-button>
     </div>
@@ -1201,26 +1360,26 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
             <span v-if="behind" class="git-behind-label">落后 {{ behind }}</span>
             <span v-if="tracking && !ahead && !behind" class="git-clean-label"><Check :size="13" />已同步</span>
           </div>
-          <section v-if="operationState" class="git-conflicts git-conflict-focus-panel">
+          <section v-if="operationState" v-loading="mergeSessionLoading" class="git-conflicts git-conflict-focus-panel">
             <div class="git-conflict-heading">
               <CircleAlert :size="18" />
               <div>
-                <strong>正在{{ operationLabelText }}<span v-if="conflicts.length" class="git-conflict-position"> · 第 {{ Math.min(focusedConflictIndex + 1, conflicts.length) }}/{{ conflicts.length }} 项</span></strong>
-                <span v-if="conflicts.length">{{ changes.length - conflicts.length }}/{{ changes.length }} 个冲突文件已解决，{{ conflicts.length }} 个仍需处理</span>
-                <span v-else>冲突已全部标记为解决，可以继续完成合并</span>
+                <strong>正在{{ operationLabelText }}<span v-if="mergeDisplayFiles().length" class="git-conflict-position"> · {{ mergeDisplayFiles().length }} 个文件待处理</span></strong>
+                <span v-if="mergeDisplayFiles().length">{{ mergeProgress }}/{{ mergeSession?.total || mergeDisplayFiles().length }} 个冲突文件已解决，{{ mergeDisplayFiles().length }} 个仍需处理</span>
+                <span v-else>未合并索引已清理，可以继续完成操作</span>
               </div>
-                <span v-if="conflicts.length" class="git-conflict-navigation"><el-button size="small" text :disabled="Boolean(busy) || conflicts.length < 2" title="上一个冲突文件" @click="moveConflict(-1)">上一项</el-button><el-button size="small" text :disabled="Boolean(busy) || conflicts.length < 2" title="下一个冲突文件" @click="moveConflict(1)">下一项</el-button></span><el-button size="small" :disabled="Boolean(busy)" :loading="busy === `${operationState}-abort`" @click="abortMerge">中止{{ operationLabelText }}</el-button>
+                <el-button v-if="mergeDisplayFiles().length" text size="small" :disabled="Boolean(busy)" @click="resolveAllMergeFiles('ours')">全部使用当前</el-button><el-button v-if="mergeDisplayFiles().length" text size="small" :disabled="Boolean(busy)" @click="resolveAllMergeFiles('theirs')">全部使用传入</el-button><el-button size="small" :disabled="Boolean(busy)" :loading="busy === `${operationState}-abort`" @click="abortMerge">中止{{ operationLabelText }}</el-button>
                 <el-button v-if="operationState !== 'merge'" size="small" :disabled="Boolean(busy)" :loading="busy === `${operationState}-skip`" @click="skipOperationStep">跳过当前步骤</el-button>
-              <el-button size="small" type="primary" :disabled="Boolean(busy) || Boolean(conflicts.length)" :loading="busy === `${operationState}-continue`" @click="continueMerge">继续{{ operationLabelText }}</el-button>
+              <el-button size="small" type="primary" :disabled="Boolean(busy) || mergeCompleting || mergeDisplayFiles().length > 0" :loading="mergeCompleting || busy === `${operationState}-continue`" @click="completeMergeSession">继续{{ operationLabelText }}</el-button>
             </div>
-            <div v-for="item in conflicts" :key="`conflict-${item.path}`" class="git-conflict-row">
-              <div><FileDiff :size="15" /><code>{{ item.path }}</code></div>
+            <div v-for="item in mergeDisplayFiles()" :key="`conflict-${item.path}`" class="git-conflict-row" :class="{ active: focusedMergePath === item.path }">
+              <div><FileDiff :size="15" /><code>{{ item.path }}</code><span class="git-conflict-type">{{ mergeConflictLabel[item.conflictType] }}</span><small class="git-conflict-sides">当前 {{ mergeFileState(item, 'ours') }} · 传入 {{ mergeFileState(item, 'theirs') }}</small></div>
               <div class="git-conflict-actions">
-                <el-button text size="small" :icon="FilePenLine" :disabled="Boolean(busy)" @click="editConflict(item)">三栏合并</el-button>
-                <el-button text size="small" :icon="Sparkles" :disabled="Boolean(busy) || !status?.aiConfigured" @click="analyzeConflict(item)">AI 分析</el-button>
-                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveConflict(item, 'ours')">使用当前</el-button>
-                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveConflict(item, 'theirs')">使用传入</el-button>
-                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveConflict(item)">标记已解决</el-button>
+                <el-button text size="small" :icon="FilePenLine" :disabled="Boolean(busy) || item.binary" @click="editMergeFile(item)">手动编辑</el-button>
+                <el-button text size="small" :icon="Sparkles" :disabled="Boolean(busy) || !status?.aiConfigured" @click="analyzeConflict(mergeFileChange(item))">AI 分析</el-button>
+                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'ours')">使用当前</el-button>
+                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'theirs')">使用传入</el-button>
+                <el-button v-if="!item.stages.ours || !item.stages.theirs" text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'delete')">接受删除</el-button>
               </div>
             </div>
           </section>
@@ -1235,13 +1394,13 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
                 <section class="git-change-group" aria-label="未暂存更改">
                   <header><el-checkbox :model-value="unstagedChanges.length > 0 && unstagedChanges.every(item => selectedPathSet.has(item.path))" :indeterminate="unstagedChanges.some(item => selectedPathSet.has(item.path)) && !unstagedChanges.every(item => selectedPathSet.has(item.path))" aria-label="选择全部未暂存文件" @change="toggleChangeGroupSelection(false)" /><strong>未暂存</strong><span>{{ unstagedChanges.length }}</span><el-button text size="small" :disabled="Boolean(busy) || !unstagedChanges.length" @click="stageAll(false)">暂存全部</el-button></header>
                   <div v-if="changeView === 'list' && unstagedChanges.length" class="git-changes"><div v-for="item in unstagedChanges" :key="`unstaged:${item.path}`" class="git-change-row" :class="{ 'is-selected': selectedChangePath === item.path, 'is-batch-selected': selectedPathSet.has(item.path) }" @click="selectedChangePath = item.path"><el-checkbox :model-value="selectedPathSet.has(item.path)" :aria-label="`选择 ${item.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(item.path, checked === true)" /><span class="git-change-code">{{ item.index }}{{ item.worktree }}</span><FileTypeIcon :path="item.path" :size="15" /><span class="git-change-path" :title="item.originalPath ? `${item.originalPath} → ${item.path}` : item.path">{{ item.originalPath ? `${item.originalPath} → ${item.path}` : item.path }}</span><span class="git-change-state">{{ changeSource(item) }}</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(item, true)">暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(item)">对比</el-button></div></div>
-                  <el-tree v-else-if="changeView === 'tree' && unstagedChanges.length" class="git-change-tree" :data="unstagedTree" node-key="id" :expand-on-click-node="true" :default-expanded-keys="expandedChangePaths" :current-node-key="selectedChangePath" highlight-current @node-expand="(data: { id: string }) => { if (!expandedChangePaths.includes(data.id)) expandedChangePaths.push(data.id); }" @node-collapse="(data: { id: string }) => expandedChangePaths = expandedChangePaths.filter(id => id !== data.id)" @node-click="(data: { id: string }) => selectedChangePath = data.id"><template #default="{ data }"><div class="git-tree-node"><Folder v-if="data.directory" :size="15" /><template v-else-if="data.change"><el-checkbox :model-value="selectedPathSet.has(data.change.path)" :aria-label="`选择 ${data.change.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(data.change.path, checked === true)" /><FileTypeIcon :path="data.change.path" :size="15" /></template><span class="git-tree-label">{{ data.label }}</span><template v-if="data.change"><span class="git-change-code">{{ data.change.index }}{{ data.change.worktree }}</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(data.change, true)">暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(data.change)">对比</el-button></template></div></template></el-tree>
+                  <el-tree v-else-if="changeView === 'tree' && unstagedChanges.length" class="git-change-tree" :data="unstagedTree" node-key="id" :expand-on-click-node="true" :default-expanded-keys="expandedChangePaths" :current-node-key="selectedChangePath" highlight-current @node-expand="(data: { id: string }) => { if (!expandedChangePaths.includes(data.id)) expandedChangePaths.push(data.id); }" @node-collapse="(data: { id: string }) => expandedChangePaths = expandedChangePaths.filter(id => id !== data.id)" @node-click="(data: { id: string }) => selectedChangePath = data.id"><template #default="{ node, data }"><div class="git-tree-node"><FileTypeIcon v-if="data.directory" directory :expanded="node.expanded" :size="15" /><template v-else-if="data.change"><el-checkbox :model-value="selectedPathSet.has(data.change.path)" :aria-label="`选择 ${data.change.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(data.change.path, checked === true)" /><FileTypeIcon :path="data.change.path" :size="15" /></template><span class="git-tree-label">{{ data.label }}</span><template v-if="data.change"><span class="git-change-code">{{ data.change.index }}{{ data.change.worktree }}</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(data.change, true)">暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(data.change)">对比</el-button></template></div></template></el-tree>
                   <div v-else class="git-subempty">没有未暂存更改</div>
                 </section>
                 <section class="git-change-group" aria-label="已暂存更改">
                   <header><el-checkbox :model-value="stagedChanges.length > 0 && stagedChanges.every(item => selectedPathSet.has(item.path))" :indeterminate="stagedChanges.some(item => selectedPathSet.has(item.path)) && !stagedChanges.every(item => selectedPathSet.has(item.path))" aria-label="选择全部已暂存文件" @change="toggleChangeGroupSelection(true)" /><strong>已暂存</strong><span>{{ stagedChanges.length }}</span><el-button text size="small" :disabled="Boolean(busy) || !stagedChanges.length" @click="stageAll(true)">取消暂存全部</el-button></header>
                   <div v-if="changeView === 'list' && stagedChanges.length" class="git-changes"><div v-for="item in stagedChanges" :key="`staged:${item.path}`" class="git-change-row" :class="{ 'is-selected': selectedChangePath === item.path, 'is-batch-selected': selectedPathSet.has(item.path) }" @click="selectedChangePath = item.path"><el-checkbox :model-value="selectedPathSet.has(item.path)" :aria-label="`选择 ${item.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(item.path, checked === true)" /><span class="git-change-code">{{ item.index }}{{ item.worktree }}</span><FileTypeIcon :path="item.path" :size="15" /><span class="git-change-path" :title="item.path">{{ item.path }}</span><span class="git-change-state">暂存区</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(item, false)">取消暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(item)">对比</el-button></div></div>
-                  <el-tree v-else-if="changeView === 'tree' && stagedChanges.length" class="git-change-tree" :data="stagedTree" node-key="id" :expand-on-click-node="true" :default-expanded-keys="expandedChangePaths" :current-node-key="selectedChangePath" highlight-current @node-expand="(data: { id: string }) => { if (!expandedChangePaths.includes(data.id)) expandedChangePaths.push(data.id); }" @node-collapse="(data: { id: string }) => expandedChangePaths = expandedChangePaths.filter(id => id !== data.id)" @node-click="(data: { id: string }) => selectedChangePath = data.id"><template #default="{ data }"><div class="git-tree-node"><Folder v-if="data.directory" :size="15" /><template v-else-if="data.change"><el-checkbox :model-value="selectedPathSet.has(data.change.path)" :aria-label="`选择 ${data.change.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(data.change.path, checked === true)" /><FileTypeIcon :path="data.change.path" :size="15" /></template><span class="git-tree-label">{{ data.label }}</span><template v-if="data.change"><span class="git-change-code">{{ data.change.index }}{{ data.change.worktree }}</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(data.change, false)">取消暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(data.change)">对比</el-button></template></div></template></el-tree>
+                  <el-tree v-else-if="changeView === 'tree' && stagedChanges.length" class="git-change-tree" :data="stagedTree" node-key="id" :expand-on-click-node="true" :default-expanded-keys="expandedChangePaths" :current-node-key="selectedChangePath" highlight-current @node-expand="(data: { id: string }) => { if (!expandedChangePaths.includes(data.id)) expandedChangePaths.push(data.id); }" @node-collapse="(data: { id: string }) => expandedChangePaths = expandedChangePaths.filter(id => id !== data.id)" @node-click="(data: { id: string }) => selectedChangePath = data.id"><template #default="{ node, data }"><div class="git-tree-node"><FileTypeIcon v-if="data.directory" directory :expanded="node.expanded" :size="15" /><template v-else-if="data.change"><el-checkbox :model-value="selectedPathSet.has(data.change.path)" :aria-label="`选择 ${data.change.path}`" @click.stop @change="(checked: string | number | boolean) => toggleChangeSelection(data.change.path, checked === true)" /><FileTypeIcon :path="data.change.path" :size="15" /></template><span class="git-tree-label">{{ data.label }}</span><template v-if="data.change"><span class="git-change-code">{{ data.change.index }}{{ data.change.worktree }}</span><el-button text size="small" :disabled="Boolean(busy)" @click.stop="setStaged(data.change, false)">取消暂存</el-button><el-button text size="small" :icon="FileDiff" :disabled="Boolean(busy)" @click.stop="showChangeDiff(data.change)">对比</el-button></template></div></template></el-tree>
                   <div v-else class="git-subempty">没有已暂存更改</div>
                 </section>
               </div>
@@ -1361,7 +1520,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
     :change="previewChange"
     :merge="previewMerge"
     :ai-configured="status?.aiConfigured"
-    @saved="() => { refresh(); emit('changed'); }"
+    @saved="() => { refresh(); loadMergeSession(); emit('changed'); }"
   />
 
   <GitBranchMergeDialog :embedded="embedded" v-model="mergePreviewOpen" v-model:mode="mergePreviewMode" :source="mergePreviewDetails || mergePreviewSource" :current="mergePreviewSnapshot?.current || branchOverview?.current || { name: branch, ahead: 0, behind: 0 }" :overview="mergePreviewSnapshot || branchOverview" :preview="mergePreviewSnapshot?.preview" :loading="mergePreviewLoading" :error="mergePreviewError" :busy="Boolean(busy)" @confirm="confirmBranchMerge" />
@@ -1510,6 +1669,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 .git-no-repository { border: 1px dashed var(--line-strong); background: var(--surface); }
 .git-no-repository strong { color: var(--text); font-size: 14px; }
 .git-no-repository span { max-width: 760px; overflow-wrap: anywhere; text-align: center; }
+.git-loading-detail { max-width: 620px; color: var(--muted); font-size: 11px; line-height: 1.55; text-align: center; }
 .git-history-list { min-height: 250px; border-top: 1px solid var(--line-strong); }
 .git-history-workspace { display: grid; grid-template-columns: minmax(300px, .82fr) minmax(0, 1.18fr); height: min(58vh, 590px); min-height: 360px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--surface); }
 .git-history-workspace .git-history-list { min-height: 0; height: 100%; overflow: auto; border: 0; border-right: 1px solid var(--line-strong); }
@@ -1587,7 +1747,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 .git-branch-group { border-top: 1px solid var(--line); }
 .git-branch-group > header { display: flex; justify-content: space-between; gap: 9px; padding: 7px 8px 4px; color: var(--muted); font-size: 10px; }
 .git-branch-group > header strong { font-weight: 500; }
-.git-branch-group[data-branch-group="current"] { border-top-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.git-branch-group[data-branch-group="recent"] { border-top-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .git-branch-row.is-current-branch { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .git-branch-main em { margin-left: 6px; padding: 1px 4px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 3px; color: var(--accent-strong); font: 9px var(--font-ui, sans-serif); font-style: normal; }
 .git-branch-divergence { color: #d7ad69 !important; }

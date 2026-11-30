@@ -1,8 +1,18 @@
 # Executed on the SSH host by sh; requires Git and POSIX utilities, not Python.
 set -eu
 export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 CDPATH=
-cd -- "$1"
-git rev-parse --show-toplevel >/dev/null
+if ! cd -- "$1" 2> /dev/null; then
+  printf 'Repository directory does not exist or is not accessible: %s\n' "$1" >&2
+  exit 2
+fi
+if ! root=$(git rev-parse --show-toplevel 2>&1); then
+  printf 'Not a Git repository: %s\n%s\n' "$1" "$root" >&2
+  exit 2
+fi
+if [ -z "$root" ] || ! cd -- "$root" 2> /dev/null; then
+  printf 'Git repository root is not accessible: %s\n' "$root" >&2
+  exit 2
+fi
 cd -- "$(git rev-parse --show-toplevel)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0

@@ -745,10 +745,20 @@ async function saveTailscale() {
   }
   savingTailscale.value = true;
   try {
-    tailscale.value = await api<TailscaleConfig>("/api/admin/tailscale", {
-      method: "PUT",
-      body: json(form),
-    });
+    let saved: TailscaleConfig;
+    try {
+      saved = await api<TailscaleConfig>("/api/admin/tailscale", {
+        method: "PUT",
+        body: json(form),
+      });
+    } catch (error) {
+      // Older desktop containers can report a Tailscale startup failure as an
+      // HTTP error. Refresh the stored status so its concrete path and reason
+      // remain visible in the panel.
+      saved = await api<TailscaleConfig>("/api/admin/tailscale");
+      if (!saved.status.error) throw error;
+    }
+    tailscale.value = saved;
     tailscaleForm.value = {
       enabled: tailscale.value.enabled,
       hostname: tailscale.value.hostname,
@@ -756,7 +766,11 @@ async function saveTailscale() {
       authKey: "",
       clearAuthKey: false,
     };
-    ElMessage.success("Tailscale 设置已保存");
+    if (tailscale.value.status.error) {
+      ElMessage.error(tailscale.value.status.error);
+    } else {
+      ElMessage.success("Tailscale 设置已保存");
+    }
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : "Tailscale 设置保存失败");
   } finally {
@@ -1361,6 +1375,9 @@ function forwardBatch(text: string, sessionIDs: string[]) {
                   <p v-if="tailscale.status.ips?.length || tailscale.status.authUrl" class="sx-meta">
                     <span v-if="tailscale.status.ips?.length">IP {{ tailscale.status.ips.join(", ") }}</span>
                     <a v-if="tailscale.status.authUrl" :href="tailscale.status.authUrl" target="_blank" rel="noreferrer">打开登录链接</a>
+                  </p>
+                  <p v-if="tailscale.status.error" class="sx-meta sx-tailscale-error">
+                    {{ tailscale.status.error }}
                   </p>
                   <el-form label-position="top" class="sp-form sp-top-gap">
                     <div class="sp-grid-2">

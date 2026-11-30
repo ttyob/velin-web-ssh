@@ -10,7 +10,7 @@ import { RangeSet } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, crosshairCursor, drawSelection, dropCursor, gutter, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, highlightWhitespace, keymap, lineNumbers, rectangularSelection, scrollPastEnd, ViewPlugin } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth, selectAll, copyLineDown } from "@codemirror/commands";
 import { bracketMatching, codeFolding, ensureSyntaxTree, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { search as codeSearch, SearchQuery, getSearchQuery, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from "@codemirror/search";
 import { codeLanguage, workbenchEditorTheme } from "../codeLanguages";
 import { linter, lintGutter } from "@codemirror/lint";
@@ -18,6 +18,7 @@ import { diagnosticCoverage, jsonDiagnostics, syntaxTreeDiagnostics } from "../c
 import { defaultEditorSettings, type EditorSettings } from "../editorPreferences";
 import { extractCodeSymbols, type CodeSymbol } from "../codeOutline";
 import { modifiedLines, type LineChange } from "../modifiedLines";
+import { editorCompletionSource } from "../editorCompletion";
 
 const props = defineProps<{ content: string; savedContent?: string; path: string; visible: boolean; initialLine?: number; initialColumn?: number; initialScroll?: number; languageID?: CodeLanguageId; indent?: EditorIndent; settings?: EditorSettings; readOnly?: boolean }>();
 const emit = defineEmits<{ change: [content: string]; position: [line: number, column: number]; scroll: [top: number]; save: []; analyze: []; symbols: [symbols: CodeSymbol[]]; diagnostics: [diagnostics: import('../codeDiagnostics').EditorDiagnostic[]]; navigation: [action: 'definition' | 'references', word: string] }>();
@@ -39,7 +40,10 @@ const canUndo = computed(() => { void revision.value; return editor ? undoDepth(
 const canRedo = computed(() => { void revision.value; return editor ? redoDepth(editor.state) > 0 : false; });
 let editor: EditorView | undefined;
 let observer: ResizeObserver | undefined;
-const language = new Compartment(), attributes = new Compartment(), indentation = new Compartment(), lineEnding = new Compartment(), preferences = new Compartment(), diagnostics = new Compartment(), readonly = new Compartment();
+let editorSymbols: CodeSymbol[] = [];
+let symbolTimer: number | undefined;
+let pendingSymbols: { content: string; language: CodeLanguageId } | undefined;
+const language = new Compartment(), attributes = new Compartment(), indentation = new Compartment(), lineEnding = new Compartment(), preferences = new Compartment(), diagnostics = new Compartment(), readonly = new Compartment(), completion = new Compartment();
 let changes: Map<number, LineChange> = new Map();
 class ModifiedLineMarker extends GutterMarker {
   constructor(readonly change: LineChange) { super(); }
@@ -97,6 +101,10 @@ function diagnosticExtension() {
   }, { delay: 350 });
 }
 function readOnlyExtension() { return props.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []; }
+function completionExtension() {
+  if (!editorSettings.value.completion) return [];
+  return autocompletion({ override: [editorCompletionSource(props.languageID || codeLanguageId(props.path), editorSymbols)], activateOnTyping: true });
+}
 const fileSearchHighlights = ViewPlugin.fromClass(class {
   decorations;
   constructor(view: EditorView) { this.decorations = this.highlight(view); }
@@ -124,12 +132,17 @@ const fontSizeZoomGuard = EditorView.domEventHandlers({
   },
 });
 
-let symbolTimer: number | undefined;
-let pendingSymbols: { content: string; language: CodeLanguageId } | undefined;
 function refreshSymbolsLater(content: string, language = props.languageID || codeLanguageId(props.path)) {
   pendingSymbols = { content, language };
   window.clearTimeout(symbolTimer);
-  symbolTimer = window.setTimeout(() => { const value = pendingSymbols; pendingSymbols = undefined; if (value) emit('symbols', value.content.length > 512 * 1024 ? [] : extractCodeSymbols(value.content, value.language)); }, 240);
+  symbolTimer = window.setTimeout(() => {
+    const value = pendingSymbols;
+    pendingSymbols = undefined;
+    if (!value) return;
+    editorSymbols = value.content.length > 512 * 1024 ? [] : extractCodeSymbols(value.content, value.language);
+    emit('symbols', editorSymbols);
+    if (editorSettings.value.completion) editor?.dispatch({ effects: completion.reconfigure(completionExtension()) });
+  }, 240);
 }
 function focus() { editor?.focus(); }
 function selectedText() { if (!editor) return ''; const selection = editor.state.selection.main; return editor.state.sliceDoc(selection.from, selection.to); }
@@ -255,11 +268,12 @@ function onScroll() { if (editor) emit("scroll", editor.scrollDOM.scrollTop); }
 defineExpose({ focus, search, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
 onMounted(() => {
   mount.value?.addEventListener('keydown', handleCaptureKey, { capture: true });
+  editorSymbols = props.content.length > 512 * 1024 ? [] : extractCodeSymbols(props.content, props.languageID || codeLanguageId(props.path));
   editor = new EditorView({
     parent: mount.value!,
     state: EditorState.create({
       doc: props.content,
-      extensions: [changeGutter, lineNumbers(), drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), highlightSpecialChars(), history(), codeSearch(), fileSearchHighlights, fontSizeZoomGuard, lintGutter(), bracketMatching(), closeBrackets(), indentOnInput(), diagnostics.of(diagnosticExtension()), preferences.of(preferenceExtension()), readonly.of(readOnlyExtension()), keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]), Prec.highest(keymap.of([
+      extensions: [changeGutter, lineNumbers(), drawSelection(), dropCursor(), rectangularSelection(), crosshairCursor(), highlightSpecialChars(), history(), codeSearch(), fileSearchHighlights, fontSizeZoomGuard, lintGutter(), bracketMatching(), closeBrackets(), indentOnInput(), diagnostics.of(diagnosticExtension()), preferences.of(preferenceExtension()), readonly.of(readOnlyExtension()), completion.of(completionExtension()), keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap, indentWithTab]), Prec.highest(keymap.of([
         { key: 'Mod-f', run: () => { search(); return true; } }, { key: 'Mod-h', run: () => { search(true); return true; } },
         { key: 'F3', run: () => { if (searchVisible.value) find(); else search(); return true; }, shift: () => { if (searchVisible.value) find(true); else search(); return true; } },
         { key: 'Mod-g', run: () => { promptGoTo(); return true; }, shift: () => { if (searchVisible.value) find(true); else search(); return true; } },
@@ -313,10 +327,10 @@ watch([() => props.path, () => props.languageID], () => {
   editor?.dispatch({ effects: [language.reconfigure(codeLanguage(props.path, props.languageID).extension), attributes.reconfigure(EditorView.contentAttributes.of({ "aria-label": `编辑 ${props.path}` }))] });
 });
 watch(() => props.indent, () => editor?.dispatch({ effects: indentation.reconfigure(indentExtension()) }));
-watch(editorSettings, () => editor?.dispatch({ effects: preferences.reconfigure(preferenceExtension()) }), { deep: true });
+watch(editorSettings, () => editor?.dispatch({ effects: [preferences.reconfigure(preferenceExtension()), completion.reconfigure(completionExtension())] }), { deep: true });
 watch(() => props.readOnly, () => editor?.dispatch({ effects: readonly.reconfigure(readOnlyExtension()) }));
 watch([() => props.path, () => props.languageID], () => {
-  editor?.dispatch({ effects: diagnostics.reconfigure(diagnosticExtension()) });
+  editor?.dispatch({ effects: [diagnostics.reconfigure(diagnosticExtension()), completion.reconfigure(completionExtension())] });
   refreshSymbolsLater(editor?.state.doc.toString() || props.content);
 });
 watch(() => props.visible, visible => {

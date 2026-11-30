@@ -18,8 +18,8 @@ export function gitTaskFailureDetail(error?: string, output?: string) {
   const reason = (error || '').trim();
   const details = (output || '').trim();
   if (!reason) return details;
-  if (!details || details.includes(reason)) return reason;
   if (/^process exited with status \d+$/i.test(reason)) return details;
+  if (!details || details.includes(reason)) return reason;
   if (reason.includes(details)) return reason;
   return `${reason}\n${details}`;
 }
@@ -30,4 +30,28 @@ export function gitTaskMayChangeWorktree(action: string) {
 
 export function gitTaskHasConflict(output?: string) {
   return /(?:^|\n)\s*(?:CONFLICT|\w+ conflicts?)\b|automatic merge failed|fix conflicts|merge conflict|conflict \(content\):/i.test(output || '');
+}
+
+export type GitPullOutcome = "clean" | "conflicts" | "merge-in-progress" | "local-changes" | "authentication" | "network" | "other";
+
+export function classifyGitPull(error: string, output = ""): GitPullOutcome {
+  const value = `${error}\n${output}`;
+  if (/(?:you have not concluded your merge|merging is not possible because you have unmerged files|MERGE_HEAD exists|尚未结束的合并|unmerged files)/i.test(value)) return "merge-in-progress";
+  if (/(?:would be overwritten|local changes to the following files|please commit your changes or stash them|overwritten by merge|会被覆盖)/i.test(value)) return "local-changes";
+  if (/permission denied|authentication failed|publickey|could not read username|access denied|认证|权限/i.test(value)) return "authentication";
+  if (/timed? ?out|connection refused|connect failed|could not resolve host|network is unreachable|connection reset|超时|连接失败/i.test(value)) return "network";
+  if (/(?:^|\n)\s*CONFLICT\b|automatic merge failed|fix conflicts|merge conflict|conflict \(content\):/i.test(value)) return "conflicts";
+  return "other";
+}
+
+export function gitPullGuidance(outcome: GitPullOutcome): string {
+  return ({
+    clean: "拉取已完成",
+    conflicts: "拉取产生了未合并文件，请手动编辑或选择版本逐项处理；索引清空后才能继续。",
+    "merge-in-progress": "当前仓库已有未完成合并。请先继续或中止之前的合并，再重新拉取。",
+    "local-changes": "本地修改会被远端更新覆盖。请先提交、暂存或另行保存列出的文件。",
+    authentication: "Git 远端认证失败，请检查 SSH 密钥、凭据或访问令牌。",
+    network: "无法连接远端仓库，请检查网络、DNS 和远程地址。",
+    other: "Git 拉取失败，请查看完整错误详情。",
+  } as Record<GitPullOutcome, string>)[outcome];
 }

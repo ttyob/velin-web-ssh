@@ -79,7 +79,7 @@ func (m *Manager) gitBlob(ctx context.Context, userID, hostID, repository, file,
 	if repository == "" || file == "" || len(repository)+len(file) > 5000 || strings.ContainsAny(repository+file, "\x00") {
 		return nil, "", 0, "", errors.New("invalid Git file path")
 	}
-	if revision != "HEAD" && revision != "0" && revision != "2" && revision != "3" && !isGitCommitRevision(revision) {
+	if revision != "HEAD" && revision != "0" && revision != "1" && revision != "2" && revision != "3" && !isGitCommitRevision(revision) {
 		return nil, "", 0, "", errors.New("invalid Git file revision")
 	}
 	conn, err := m.connection(userID, hostID)

@@ -35,7 +35,9 @@ class SessionShare {
     passwordRequired: value['passwordRequired'] == true,
     active: value['active'] == true,
     viewerCount: (value['viewerCount'] as num?)?.toInt() ?? 0,
-    expiresAt: DateTime.tryParse(value['expiresAt'] as String? ?? '')?.toLocal(),
+    expiresAt: DateTime.tryParse(
+      value['expiresAt'] as String? ?? '',
+    )?.toLocal(),
     viewers: (value['viewers'] as List? ?? const [])
         .whereType<Map>()
         .map((item) => '${item['name'] ?? '访客'} · ${item['ip'] ?? ''}')
@@ -152,11 +154,12 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('中止分享？'),
-        content: Text(
-          '当前 ${share.viewerCount} 个在线访客会立即断开，这个分享链接将永久失效。',
-        ),
+        content: Text('当前 ${share.viewerCount} 个在线访客会立即断开，这个分享链接将永久失效。'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
             style: FilledButton.styleFrom(backgroundColor: V.danger),
@@ -179,7 +182,9 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
 
   void _notice(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -197,7 +202,11 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
         child: FilledButton.icon(
           onPressed: creating ? null : _createOnly,
           icon: creating
-              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
               : const Icon(Icons.add_link_rounded),
           label: const Text('创建并复制链接'),
         ),
@@ -221,15 +230,27 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('新建分享', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text(
+                    '新建分享',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
                   const SizedBox(height: 14),
                   SegmentedButton<String>(
                     segments: const [
-                      ButtonSegment(value: 'view', icon: Icon(Icons.visibility_outlined), label: Text('仅观看')),
-                      ButtonSegment(value: 'operate', icon: Icon(Icons.keyboard_outlined), label: Text('可操作')),
+                      ButtonSegment(
+                        value: 'view',
+                        icon: Icon(Icons.visibility_outlined),
+                        label: Text('仅观看'),
+                      ),
+                      ButtonSegment(
+                        value: 'operate',
+                        icon: Icon(Icons.keyboard_outlined),
+                        label: Text('可操作'),
+                      ),
                     ],
                     selected: {permission},
-                    onSelectionChanged: (value) => setState(() => permission = value.first),
+                    onSelectionChanged: (value) =>
+                        setState(() => permission = value.first),
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int>(
@@ -259,7 +280,11 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
                       suffixIcon: IconButton(
                         tooltip: obscure ? '显示密码' : '隐藏密码',
                         onPressed: () => setState(() => obscure = !obscure),
-                        icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        icon: Icon(
+                          obscure
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
                       ),
                     ),
                   ),
@@ -272,7 +297,10 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
             for (final share in active) _view(share),
           ],
           if (inactive.isNotEmpty) ...[
-            NativeToolSection(title: '已结束（${inactive.length}）', child: const SizedBox.shrink()),
+            NativeToolSection(
+              title: '已结束（${inactive.length}）',
+              child: const SizedBox.shrink(),
+            ),
             for (final share in inactive) _view(share, ended: true),
           ],
         ],
@@ -285,8 +313,12 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
     color: ended ? V.bg.withValues(alpha: .55) : V.surface,
     child: ListTile(
       leading: Icon(
-        share.permission == 'operate' ? Icons.keyboard_outlined : Icons.visibility_outlined,
-        color: ended ? V.muted : (share.permission == 'operate' ? V.yellow : V.sky),
+        share.permission == 'operate'
+            ? Icons.keyboard_outlined
+            : Icons.visibility_outlined,
+        color: ended
+            ? V.muted
+            : (share.permission == 'operate' ? V.yellow : V.sky),
       ),
       title: Text(
         '${share.permission == 'operate' ? '可操作' : '仅观看'} · ${share.viewerCount} 人在线',
@@ -305,7 +337,10 @@ class _SessionShareScreenState extends State<SessionShareScreen> {
         itemBuilder: (_) => [
           const PopupMenuItem(value: 'copy', child: Text('复制链接')),
           if (share.active)
-            PopupMenuItem(value: 'revoke', child: Text('中止分享', style: TextStyle(color: V.danger))),
+            PopupMenuItem(
+              value: 'revoke',
+              child: Text('中止分享', style: TextStyle(color: V.danger)),
+            ),
         ],
       ),
     ),

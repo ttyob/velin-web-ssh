@@ -70,3 +70,17 @@ func TestGitAssistConflictCompatibility(t *testing.T) {
 		t.Fatalf("%d: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestGitMergeResolveRejectsInvalidRequestBeforeConnection(t *testing.T) {
+	a := &API{agents: agent.NewManager(nil, agent.AIConfig{})}
+	r := httptest.NewRequest(http.MethodPost, "/api/hosts/host/agent/git-merge/resolve", strings.NewReader(`{"repository":"/repo","path":"../secret","resolution":"content","content":"x","expectedVersion":"oid","expectedStages":{}}`))
+	route := chi.NewRouteContext()
+	route.URLParams.Add("id", "host")
+	ctx := context.WithValue(r.Context(), chi.RouteCtxKey, route)
+	ctx = context.WithValue(ctx, userKey, store.User{ID: "user"})
+	w := httptest.NewRecorder()
+	a.agentGitMergeResolve(w, r.WithContext(ctx))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", w.Code, w.Body.String())
+	}
+}

@@ -48,6 +48,7 @@ export interface TailscaleStatus {
   version?: string;
   authUrl?: string;
   health?: string[];
+  error?: string;
 }
 export interface UpdateCheck {
   currentVersion: string;

@@ -53,7 +53,7 @@ func TestGitTaskCommands(t *testing.T) {
 		{"merge no editor", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature"}, []string{"merge --no-edit -- 'feature'", "GIT_EDITOR=true"}, nil},
 		{"merge no fast forward", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "no-ff"}, []string{"merge --no-ff --no-edit -- 'feature'"}, nil},
 		{"merge fast forward only", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "ff-only"}, []string{"merge --ff-only --no-edit -- 'feature'"}, nil},
-		{"pull permits merge", gitTaskInput{Repository: "/repo", Action: "pull"}, []string{"git -C '/repo' pull --no-rebase"}, []string{"--ff-only"}},
+			{"pull permits merge", gitTaskInput{Repository: "/repo", Action: "pull"}, []string{"git -C '/repo' pull --no-rebase --no-edit"}, []string{"--ff-only"}},
 		{"create branch from current", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "feature/new"}, []string{"switch -c 'feature/new' -- 'HEAD'"}, nil},
 		{"create branch from source", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "hotfix/new", From: "release/1.2"}, []string{"switch -c 'hotfix/new' -- 'release/1.2'"}, nil},
 		{"rename local branch", gitTaskInput{Repository: "/repo", Action: "rename-branch", Branch: "feature/old", NewBranch: "feature/new"}, []string{"branch -m 'feature/old' 'feature/new'"}, nil},
@@ -62,6 +62,8 @@ func TestGitTaskCommands(t *testing.T) {
 		{"safe branch deletion", gitTaskInput{Repository: "/repo", Action: "delete-branch", Branch: "feature/topic"}, []string{"branch -d -- 'feature/topic'"}, []string{"branch -D"}},
 		{"forced branch deletion", gitTaskInput{Repository: "/repo", Action: "delete-branch", Branch: "feature/topic", Force: true}, []string{"branch -D -- 'feature/topic'"}, nil},
 		{"remote branch deletion", gitTaskInput{Repository: "/repo", Action: "push", Remote: "origin", Branch: "topic", Delete: true}, []string{"push 'origin' --delete 'topic'"}, []string{"--set-upstream"}},
+			{"stash includes untracked", gitTaskInput{Repository: "/repo", Action: "stash", Message: "pull before update"}, []string{"stash push --include-untracked -m 'pull before update'"}, nil},
+			{"stash pop is controlled", gitTaskInput{Repository: "/repo", Action: "stash-pop"}, []string{"git -C '/repo' stash pop"}, []string{"stash@{1}"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			command, err := manager.command(test.input)
@@ -103,6 +105,18 @@ func TestValidateGitMergeStrategy(t *testing.T) {
 	valid.MergeMode = "octopus-everything"
 	if err := validateGitTask(valid); err == nil {
 		t.Fatal("invalid merge strategy was accepted")
+	}
+}
+
+func TestValidateGitStashRecovery(t *testing.T) {
+	if err := validateGitTask(gitTaskInput{Repository: "/repo", Action: "stash"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateGitTask(gitTaskInput{Repository: "/repo", Action: "stash-pop", StashRef: "stash@{0}"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateGitTask(gitTaskInput{Repository: "/repo", Action: "stash-pop", StashRef: "stash@{1}"}); err == nil {
+		t.Fatal("arbitrary stash reference was accepted")
 	}
 }
 

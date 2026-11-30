@@ -135,6 +135,52 @@ func TestGitCommitContextReportsExpectedFailures(t *testing.T) {
 	}
 }
 
+func TestGitCommitContextReportsRepositoryAndConflictDetails(t *testing.T) {
+	manager, _ := gitSSHFixture(t)
+	repository := t.TempDir()
+	if output, err := exec.Command("git", "-C", repository, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repository}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	git("config", "user.email", "fixture@example.invalid")
+	git("config", "user.name", "Fixture")
+	if err := os.WriteFile(filepath.Join(repository, "conflict.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-m", "base")
+	git("branch", "incoming")
+	if err := os.WriteFile(filepath.Join(repository, "conflict.txt"), []byte("ours\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "-am", "ours")
+	git("switch", "incoming")
+	if err := os.WriteFile(filepath.Join(repository, "conflict.txt"), []byte("theirs\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "-am", "theirs")
+	git("switch", "main")
+	if output, err := exec.Command("git", "-C", repository, "merge", "--no-edit", "incoming").CombinedOutput(); err == nil {
+		t.Fatalf("expected merge conflict, output: %s", output)
+	}
+	_, _, err := manager.GitCommitContext(context.Background(), "user", "host", repository)
+	if err == nil || err.Error() != "请先处理合并冲突，再生成提交说明" {
+		t.Fatalf("conflict error = %v", err)
+	}
+
+	_, _, err = manager.GitCommitContext(context.Background(), "user", "host", filepath.Join(repository, "missing"))
+	if err == nil || !strings.Contains(err.Error(), "路径不可访问") || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("missing repository error = %v", err)
+	}
+}
+
 func TestGitCommitContextRemoteBudgets(t *testing.T) {
 	manager, sessions := gitSSHFixture(t)
 	repository := t.TempDir()

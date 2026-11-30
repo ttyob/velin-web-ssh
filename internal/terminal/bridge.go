@@ -51,6 +51,79 @@ func (s *Session) BridgeDirectory(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
+// ForegroundCommandLines returns the command lines attached to the terminal's
+// active TTY. It is used only to identify supported interactive CLIs; callers
+// do not send this data to a model. The /proc path distinguishes wrappers such
+// as `node .../claude-code/cli.js` that otherwise look like ordinary `node`.
+func (s *Session) ForegroundCommandLines(ctx context.Context) ([]string, error) {
+	s.mu.RLock()
+	client, meta, closed := s.sshClient, s.meta, s.closed
+	s.mu.RUnlock()
+	if closed || client == nil {
+		return nil, errors.New("terminal connection is not available")
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	script := foregroundCommandLinesScript(meta.ID, "/proc/")
+	if meta.SessionMode != "normal" {
+		root := "tmux -L " + shellQuote(meta.TmuxSocket) + " display-message -p -t " + shellQuote(meta.TmuxName)
+		script = "root=$(" + root + " '#{pane_pid}' 2>/dev/null); " +
+			"[ -n \"$root\" ] || root=$(" + root + " '#{pane_current_command}' 2>/dev/null); " + script
+	} else {
+		marker := "VELIN_SESSION_ID=" + shellQuote(meta.ID)
+		script = "self=$$; shell=''; for e in /proc/[0-9]*/environ; do " +
+			"grep -a -F -q -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
+			"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; shell=$p; break; " +
+			"done; root=$shell; " + script
+	}
+	if meta.SessionMode != "normal" {
+		// Non-Linux hosts usually do not expose /proc. This fallback still catches
+		// native `codex` and `claude` executables reported by tmux.
+		script += "command=$(tmux -L " + shellQuote(meta.TmuxSocket) + " display-message -p -t " + shellQuote(meta.TmuxName) + " '#{pane_current_command}' 2>/dev/null); [ -n \"$command\" ] && printf '%s\\n' \"$command\";"
+	}
+	data, truncated, err := bridgeCommand(queryCtx, client, script)
+	if err != nil {
+		return nil, err
+	}
+	if truncated {
+		return nil, errors.New("foreground process list is too large")
+	}
+	lines := make([]string, 0, 8)
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if _, ok := seen[line]; ok {
+			continue
+		}
+		seen[line] = struct{}{}
+		lines = append(lines, line)
+		if len(lines) >= 32 {
+			break
+		}
+	}
+	return lines, nil
+}
+
+func foregroundCommandLinesScript(_ string, _ string) string {
+	return "if [ -n \"$root\" ] && [ -r \"/proc/$root/stat\" ]; then " +
+		"front=$(cat \"/proc/$root/stat\" 2>/dev/null); " +
+		"front=${front##*) }; set -- $front; " +
+		"tty_nr=$5; foreground_pgrp=$6; " +
+		"[ -n \"$tty_nr\" ] && [ \"$tty_nr\" -gt 0 ] 2>/dev/null || exit 0; " +
+		"for stat in /proc/[0-9]*/stat; do p=${stat#/proc/}; p=${p%/stat}; " +
+		"line=$(cat \"$stat\" 2>/dev/null) || continue; " +
+		"line=${line##*) }; set -- $line; process_tty=$5; process_pgrp=$3; " +
+		"[ \"$process_tty\" = \"$tty_nr\" ] || continue; " +
+		"[ \"$process_pgrp\" = \"$foreground_pgrp\" ] || [ \"$p\" = \"$root\" ] || continue; " +
+		"command_line=$(tr '\\000' ' ' < \"/proc/$p/cmdline\" 2>/dev/null); " +
+		"[ -n \"$command_line\" ] && printf '%s\\n' \"$command_line\"; done; " +
+		"fi; "
+}
+
 // BridgeWriteFile writes through a second SFTP channel without injecting a
 // command into the interactive PTY. Agent scripts use it so prompt editing and
 // terminal echo cannot expose implementation details to attached clients.

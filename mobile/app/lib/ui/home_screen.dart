@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 import 'dart:io';
 import 'dart:ui' as ui;
+import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +13,10 @@ import '../core/remote_api.dart';
 import '../terminal/palettes.dart';
 import '../terminal/replay_cache.dart';
 import '../core/service_profiles.dart';
+import '../tools/ai_conversation_store.dart';
+import '../tools/agent_gateway.dart'
+    show AiConversationCapability, AgentGateway;
+import 'agent_chat_screen.dart';
 import 'host_editor.dart';
 import 'service_profiles_screen.dart';
 import 'web_services_screen.dart';
@@ -49,12 +54,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool searchOpen = false;
   final searchController = TextEditingController();
   int tab = 0, filter = 0;
+  final GlobalKey<AgentChatScreenState> _aiChatKey = GlobalKey();
   Timer? poll;
+  String? _aiSessionID;
+  bool _aiValidated = false;
+  AiConversationCapability? _aiCapability;
+  bool _aiSelecting = false,
+      _aiValidating = false,
+      _aiInvalidNoticeShown = false;
+  bool _aiHasContent = false;
+  int _previousTab = 0;
   String get scope => '${widget.api?.base}|${widget.api?.account ?? 'demo'}';
+  AiConversationStore get _aiStore =>
+      AiConversationStore(widget.preferences, scope);
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _aiSessionID = _aiStore.boundSessionID;
     _load();
     poll = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted && ModalRoute.of(context)?.isCurrent == true) {
@@ -82,7 +99,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _load(silent: true);
+    if (state == AppLifecycleState.resumed) {
+      _load(silent: true);
+      if (tab == 1 && _aiSessionID != null) {
+        unawaited(_validateAiBinding(showNotice: true));
+      }
+    }
   }
 
   Future<void> _load({bool silent = false}) async {
@@ -104,6 +126,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         hosts = data[1] as List<RemoteHost>;
       }
       if (mounted) setState(() => error = '');
+      if (mounted &&
+          _aiSessionID != null &&
+          tab == 1 &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await _validateAiBinding(showNotice: true);
+      }
     } catch (e) {
       if (mounted) setState(() => error = '$e');
     } finally {
@@ -225,8 +253,359 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await (widget.onServiceSwitch ?? widget.onLogout)();
   }
 
-  bool _favorite(RemoteSession s) =>
-      widget.preferences.getBool('mobile.favorite.$scope.${s.id}') ?? false;
+  RemoteSession? get _aiSession =>
+      sessions.where((session) => session.id == _aiSessionID).firstOrNull;
+
+  Future<AiConversationCapability?> _aiCapabilityFor(
+    RemoteSession session,
+  ) async {
+    if (session.ended) throw StateError('会话已经结束');
+    if (session.status != 'attached' && session.status != 'background') {
+      throw StateError(
+        session.mode == 'normal'
+            ? '普通 SSH 会话已断开，请从会话列表重新打开'
+            : '会话当前离线，请从会话列表重新连接',
+      );
+    }
+    if (widget.demo) {
+      return const AiConversationCapability(
+        available: true,
+        cli: 'codex',
+        label: 'OpenAI Codex',
+        directory: '/workspace/velin',
+        inputAvailable: true,
+        supportsFiles: true,
+      );
+    }
+    final gateway = AgentGateway(widget.api!, session.hostID, session.id);
+    try {
+      return await gateway.conversationCapability();
+    } on ApiFailure catch (error) {
+      // The persisted status can still say attached after the service restarts
+      // or loses its in-memory terminal. Restore a tmux session once and retry
+      // the live process inspection instead of presenting every saved session
+      // as a generic request failure.
+      if (session.mode != 'tmux' ||
+          error.status != 404 && error.code != 'session_not_attached') {
+        rethrow;
+      }
+      try {
+        await widget.api!.restoreForInspection(session);
+      } on ApiFailure catch (restoreError) {
+        if ([
+          'auth_required',
+          'host_key_verification',
+          'host_key_changed',
+        ].contains(restoreError.code)) {
+          throw StateError('会话恢复需要主机凭据，请先从会话列表打开一次');
+        }
+        rethrow;
+      }
+      return await gateway.conversationCapability();
+    }
+  }
+
+  Future<String?> _aiUnavailableReason(RemoteSession session) async {
+    try {
+      final capability = await _aiCapabilityFor(session);
+      return capability == null || capability.available
+          ? null
+          : capability.reason;
+    } on ApiFailure catch (error) {
+      if (error.status == 404 || error.code == 'session_not_attached') {
+        return '终端连接已断开';
+      }
+      return error.message;
+    } catch (error) {
+      return '$error';
+    }
+  }
+
+  Future<bool> _validateAiBinding({bool showNotice = false}) async {
+    final session = _aiSession;
+    if (session == null) {
+      await _invalidateAiBinding('绑定的会话不存在或已被删除', showNotice: showNotice);
+      return false;
+    }
+    if (_aiValidating) return true;
+    _aiValidating = true;
+    AiConversationCapability? capability;
+    String? reason;
+    try {
+      capability = await _aiCapabilityFor(session);
+      if (capability == null) {
+        reason = '无法确认 AI CLI 状态';
+      } else if (!capability.available) {
+        reason = capability.reason;
+      }
+    } on ApiFailure catch (error) {
+      reason = error.status == 404 || error.code == 'session_not_attached'
+          ? '终端连接已断开'
+          : error.message;
+    } catch (error) {
+      reason = '$error';
+    }
+    _aiValidating = false;
+    if (reason == null) {
+      if (mounted) {
+        setState(() {
+          _aiValidated = true;
+          _aiCapability = capability;
+        });
+      }
+      if (mounted && _aiInvalidNoticeShown) {
+        setState(() => _aiInvalidNoticeShown = false);
+      }
+      return true;
+    }
+    await _invalidateAiBinding(reason, showNotice: showNotice);
+    return false;
+  }
+
+  Future<void> _invalidateAiBinding(
+    String reason, {
+    bool showNotice = false,
+  }) async {
+    await _aiStore.unbind();
+    // Keep the transcript so the user can switch back if the terminal briefly
+    // disconnects. Explicit local-data cleanup still removes it.
+    if (!mounted) return;
+    setState(() {
+      _aiSessionID = null;
+      _aiValidated = false;
+      _aiCapability = null;
+    });
+    if (!showNotice || _aiInvalidNoticeShown) return;
+    _aiInvalidNoticeShown = true;
+    final rebind = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialog) => AlertDialog(
+        icon: Icon(Icons.link_off_rounded, color: V.danger),
+        title: const Text('需要重新绑定会话'),
+        content: Text(
+          '$reason。\n\n已解除失效绑定，原有对话记录仍保留。请选择一个正在运行 Codex、Claude 等受支持 AI CLI 的会话。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('重新选择'),
+          ),
+        ],
+      ),
+    );
+    _aiInvalidNoticeShown = false;
+    if (mounted && rebind == true) await _chooseAiSession();
+  }
+
+  Future<void> _chooseAiSession() async {
+    if (_aiSelecting || !mounted) return;
+    _aiSelecting = true;
+    try {
+      // The session list is polled on the home page, but the user may have
+      // just started a CLI or restored a tmux session elsewhere. Refresh it
+      // before presenting binding choices so stale state cannot produce a
+      // misleading empty result.
+      if (!widget.demo) {
+        try {
+          final refreshed = await widget.api!.sessions();
+          if (mounted) {
+            setState(() {
+              sessions = refreshed.where((item) => !item.ended).toList();
+            });
+          }
+        } catch (error) {
+          if (mounted) {
+            setState(() => this.error = '刷新会话失败：$error');
+          }
+        }
+      }
+      Future<AiSessionChoice> inspectSession(RemoteSession session) async {
+        try {
+          final capability = await _aiCapabilityFor(session);
+          if (capability != null && capability.available) {
+            return AiSessionChoice(session, capability: capability);
+          }
+          return AiSessionChoice(
+            session,
+            reason: capability?.reason.isNotEmpty == true
+                ? capability!.reason
+                : '未检测到受支持的 AI CLI',
+          );
+        } catch (error) {
+          return AiSessionChoice(session, reason: _aiFailureText(error));
+        }
+      }
+
+      final choices = <AiSessionChoice>[];
+      final activeSessions = sessions
+          .where((session) => !session.ended)
+          .toList();
+      // SSH process inspection is slow. Four parallel probes keep a large
+      // session list responsive without exhausting the server's SSH channels.
+      for (var start = 0; start < activeSessions.length; start += 4) {
+        final batch = activeSessions.sublist(
+          start,
+          math.min(start + 4, activeSessions.length),
+        );
+        choices.addAll(await Future.wait(batch.map(inspectSession)));
+      }
+      final candidates = choices.where((item) => item.available).toList();
+      final recent = _aiStore.recentSessionID;
+      choices.sort((a, b) {
+        if (a.available != b.available) return a.available ? -1 : 1;
+        if (a.session.id == recent) return -1;
+        if (b.session.id == recent) return 1;
+        return (widget.preferences.getInt(
+                  'mobile.recent.$scope.${b.session.id}',
+                ) ??
+                0)
+            .compareTo(
+              widget.preferences.getInt(
+                    'mobile.recent.$scope.${a.session.id}',
+                  ) ??
+                  0,
+            );
+      });
+      if (!mounted) return;
+      final sheetHeight = MediaQuery.sizeOf(context).height * .78;
+      final selected = await showModalBottomSheet<AiSessionChoice>(
+        context: context,
+        isScrollControlled: true,
+        constraints: BoxConstraints(maxHeight: sheetHeight),
+        builder: (sheet) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: Icon(Icons.smart_toy_outlined, color: V.accent),
+                title: const Text('绑定 AI CLI 会话'),
+                subtitle: Text(
+                  candidates.isNotEmpty
+                      ? '可绑定 ${candidates.length} 个 · 仅前台 AI CLI 能发送消息'
+                      : choices.isEmpty
+                      ? '当前账户没有未结束的会话'
+                      : '暂未检测到前台 AI CLI，可查看下方原因',
+                ),
+                trailing: IconButton(
+                  key: const ValueKey('ai-refresh-sessions'),
+                  tooltip: '重新检测',
+                  onPressed: () {
+                    Navigator.pop(sheet);
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) unawaited(_chooseAiSession());
+                    });
+                  },
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final choice in choices)
+                      ListTile(
+                        key: ValueKey('ai-session-${choice.session.id}'),
+                        enabled: choice.available,
+                        leading: Icon(
+                          choice.capability?.cli == 'claude'
+                              ? Icons.change_history_rounded
+                              : Icons.terminal_rounded,
+                          color: choice.available ? V.accent : V.muted,
+                        ),
+                        title: Text(_sessionTitle(choice.session)),
+                        subtitle: Text(
+                          choice.available
+                              ? '${choice.capability!.label} · ${_host(choice.session.hostID)?.name ?? choice.session.hostID} · ${choice.session.shortID}'
+                              : '${choice.reason} · ${_host(choice.session.hostID)?.name ?? choice.session.hostID}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: choice.available
+                            ? choice.session.id == _aiSessionID
+                                  ? Icon(Icons.check_circle, color: V.accent)
+                                  : const Icon(Icons.chevron_right_rounded)
+                            : const Icon(Icons.info_outline_rounded),
+                        onTap: choice.available
+                            ? () => Navigator.pop(sheet, choice)
+                            : null,
+                      ),
+                  ],
+                ),
+              ),
+              if (choices.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+                  child: Text(
+                    '当前账户没有未结束的会话。请先返回会话页创建或恢复一个会话，再启动 Codex、Claude Code 等 AI CLI。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: V.muted, fontSize: 12, height: 1.5),
+                  ),
+                ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      );
+      if (selected == null || !mounted) return;
+      final selectedSession = selected.session;
+      final reason = await _aiUnavailableReason(selectedSession);
+      if (!mounted) return;
+      if (reason != null) {
+        await showDialog<void>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: const Text('当前不能绑定这个会话'),
+            content: Text('$reason。\n\n请先在终端中启动并回到受支持的 AI CLI 对话。'),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('知道了'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      await _aiStore.bind(selectedSession.id);
+      if (!mounted) return;
+      setState(() {
+        _aiSessionID = selectedSession.id;
+        _aiValidated = true;
+        _aiCapability = selected.capability;
+        _aiInvalidNoticeShown = false;
+      });
+    } finally {
+      _aiSelecting = false;
+    }
+  }
+
+  String _aiFailureText(Object error) => switch (error) {
+    ApiFailure(:final status, :final message) when status > 0 =>
+      '$message（HTTP $status）',
+    ApiFailure(:final message) => message,
+    _ => '检测失败：$error',
+  };
+
+  void _openAiTab() {
+    setState(() {
+      if (tab != 1) _previousTab = tab;
+      tab = 1;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (_aiSessionID == null) {
+        if (mounted) await _chooseAiSession();
+      } else {
+        await _validateAiBinding(showNotice: true);
+      }
+    });
+  }
+
   Future<void> _open(RemoteSession s) async {
     await widget.preferences.setInt(
       'mobile.recent.$scope.${s.id}',
@@ -320,11 +699,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.star_outline),
-              title: Text(_favorite(s) ? '取消收藏' : '收藏会话'),
-              onTap: () => Navigator.pop(c, 'favorite'),
-            ),
-            ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Text('重命名'),
               onTap: () => Navigator.pop(c, 'rename'),
@@ -340,13 +714,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (!mounted) return;
-    if (action == 'favorite') {
-      await widget.preferences.setBool(
-        'mobile.favorite.$scope.${s.id}',
-        !_favorite(s),
-      );
-      setState(() {});
-    }
     if (action == 'rename') await _rename(s);
     if (mounted &&
         action == 'end' &&
@@ -470,8 +837,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         sessions
             .where(
               (s) =>
-                  (tab != 1 || _favorite(s)) &&
-                  (tab == 1 || filter != 0 || !s.ended) &&
+                  (filter != 0 || !s.ended) &&
                   '${s.name} ${s.shortID} ${_host(s.hostID)?.name ?? ''}'
                       .toLowerCase()
                       .contains(search.toLowerCase()),
@@ -491,8 +857,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onRefresh: _load,
       child: visible.isEmpty
           ? _empty(
-              search.isEmpty ? (tab == 1 ? '还没有收藏的会话' : '暂无会话') : '没有匹配的会话',
-              tab == 1 ? '在会话上长按或点 ⋮，选择“收藏会话”。' : '从右上角新建，或切换筛选条件。',
+              search.isEmpty ? '暂无会话' : '没有匹配的会话',
+              '从右上角新建，或切换筛选条件。',
               header: tab == 0 && !searchOpen ? _hero() : null,
             )
           : ListView.builder(
@@ -560,8 +926,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ],
                           ),
                         ),
-                        if (_favorite(session))
-                          Icon(Icons.star_rounded, size: 16, color: V.yellow),
                         IconButton(
                           tooltip: '会话操作',
                           onPressed: () => _sessionMenu(session),
@@ -646,6 +1010,247 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               },
             ),
     );
+  }
+
+  Future<void> _clearAiConversation(String sessionID) async {
+    if (_aiSessionID != sessionID) return;
+    await _aiChatKey.currentState?.clearConversation();
+  }
+
+  void _setAiContent(bool value) {
+    if (mounted && value != _aiHasContent) {
+      setState(() => _aiHasContent = value);
+    }
+  }
+
+  void _selectTab(int value) {
+    if (value == 1) {
+      _openAiTab();
+    } else {
+      setState(() {
+        tab = value;
+      });
+    }
+  }
+
+  Widget _aiConversation() {
+    final session = _aiSession;
+    final host = session == null ? null : _host(session.hostID);
+    if (session == null || host == null) {
+      return RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 56, 20, 24),
+          children: [
+            Center(child: SoftBadge(Icons.smart_toy_outlined, size: 64)),
+            const SizedBox(height: 20),
+            const Text(
+              '绑定一个终端会话',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '只显示服务端确认正在运行 Codex、Claude Code 等 AI CLI 的会话。绑定后可在真实 CLI 与独立模型之间切换。',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: V.muted, fontSize: 12, height: 1.5),
+            ),
+            const SizedBox(height: 18),
+            FilledButton.icon(
+              key: const ValueKey('ai-bind-session'),
+              onPressed: _chooseAiSession,
+              icon: const Icon(Icons.link_rounded, size: 18),
+              label: const Text('选择 AI CLI 会话'),
+            ),
+          ],
+        ),
+      );
+    }
+    final stateColor = session.status == 'attached' ? V.accent : V.yellow;
+    final compact = _aiHasContent;
+    return Column(
+      children: [
+        if (!compact)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: SoftPanel(
+              color: stateColor,
+              padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+              child: Row(
+                children: [
+                  SoftBadge(
+                    Icons.smart_toy_outlined,
+                    color: stateColor,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _sessionTitle(session),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${_aiCapability?.label ?? 'AI CLI'} · ${host.name} · ${host.username}@${host.address}:${host.port}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: V.muted,
+                            fontSize: 10,
+                            fontFamily: V.mono,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('ai-change-session'),
+                    onPressed: _chooseAiSession,
+                    child: const Text('更换'),
+                  ),
+                  _aiSessionMenuButton(session, host, stateColor),
+                ],
+              ),
+            ),
+          ),
+        Expanded(
+          child: AgentChatScreen(
+            key: _aiChatKey,
+            api: widget.api,
+            host: host,
+            session: session,
+            demo: widget.demo,
+            embedded: true,
+            store: _aiStore,
+            initiallyValidated: _aiValidated,
+            initialCapability: _aiCapability,
+            initialMode: _aiStore.mode,
+            onContentStateChanged: _setAiContent,
+            onSessionInvalid: (reason) async {
+              await _invalidateAiBinding(reason, showNotice: true);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<PopupMenuEntry<String>> _aiSessionMenuItems(
+    RemoteSession session,
+    RemoteHost host,
+    Color color,
+  ) => [
+    PopupMenuItem(
+      enabled: false,
+      child: Row(
+        children: [
+          CircleAvatar(radius: 4, backgroundColor: color),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _sessionTitle(session),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '${host.name} · ${host.username}@${host.address}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: V.muted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+    const PopupMenuDivider(),
+    const PopupMenuItem(value: 'change', child: Text('更换会话')),
+    const PopupMenuItem(value: 'terminal', child: Text('在终端中打开')),
+    const PopupMenuItem(value: 'clear', child: Text('清空本机对话')),
+    const PopupMenuItem(value: 'unbind', child: Text('解除绑定')),
+  ];
+
+  Widget _aiSessionMenuButton(
+    RemoteSession session,
+    RemoteHost host,
+    Color color,
+  ) => PopupMenuButton<String>(
+    tooltip: '会话详情与操作',
+    onSelected: (value) => _handleAiSessionAction(value, session),
+    itemBuilder: (_) => _aiSessionMenuItems(session, host, color),
+  );
+
+  Future<void> _showAiSessionMenu(
+    RemoteSession session,
+    RemoteHost host,
+  ) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      color: V.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: V.cut(
+        r: 12,
+        color: session.status == 'attached' ? V.accent : V.yellow,
+      ),
+      position: RelativeRect.fromLTRB(
+        math.max(8, overlay.size.width - 292),
+        56,
+        8,
+        8,
+      ),
+      items: _aiSessionMenuItems(
+        session,
+        host,
+        session.status == 'attached' ? V.accent : V.yellow,
+      ),
+    );
+    if (action != null && mounted) {
+      await _handleAiSessionAction(action, session);
+    }
+  }
+
+  Future<void> _handleAiSessionAction(
+    String value,
+    RemoteSession session,
+  ) async {
+    if (value == 'change') {
+      await _chooseAiSession();
+    } else if (value == 'terminal') {
+      await _open(session);
+    } else if (value == 'clear') {
+      if (await confirm(
+        context,
+        '清空这段 AI 对话？',
+        '只删除这台手机上保存的对话记录，不影响远端会话。',
+        action: '清空',
+      )) {
+        await _clearAiConversation(session.id);
+      }
+    } else if (value == 'unbind') {
+      await _aiStore.unbind();
+      if (!mounted) return;
+      setState(() {
+        _aiSessionID = null;
+        _aiValidated = false;
+        _aiHasContent = false;
+      });
+      if (mounted) await _chooseAiSession();
+    }
   }
 
   Widget _group(String label, List<Widget> children, {Color? color}) => Padding(
@@ -965,7 +1570,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (!await confirm(
               context,
               '清理本地记录？',
-              '会删除当前服务和账户的手机草稿、收藏和最近记录。远端会话和附件保留。',
+              '会删除当前服务和账户的手机草稿、AI 绑定、AI 对话和最近记录。远端会话与附件保留。',
               action: '清理',
             )) {
               return;
@@ -977,7 +1582,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       (k) =>
                           k.startsWith('mobile.draft.$scope.') ||
                           k.startsWith('mobile.recent.$scope.') ||
-                          k.startsWith('mobile.favorite.$scope.'),
+                          k == _aiStore.bindingKey ||
+                          k == _aiStore.recentKey ||
+                          k.startsWith('mobile.ai.chat.$scope.'),
                     )
                     .toList()) {
               await widget.preferences.remove(key);
@@ -1141,7 +1748,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   V.accent,
                 ),
                 _stat('会话', sessions.where((s) => !s.ended).length, V.sky),
-                _stat('收藏', sessions.where(_favorite).length, V.yellow),
+                _stat(
+                  'AI 绑定',
+                  _aiSessionID != null && _aiSession != null ? 1 : 0,
+                  V.yellow,
+                ),
                 _stat('主机', hosts.length, V.accent),
               ],
             ),
@@ -1151,172 +1762,263 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  static const _titles = ['会话', '收藏', '主机', '代理', '设置'];
+  static const _titles = ['会话', 'AI 对话', '主机', '代理', '设置'];
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    extendBody: true,
-    extendBodyBehindAppBar: true,
-    appBar: AppBar(
-      toolbarHeight: 52,
-      backgroundColor: Colors.transparent,
-      scrolledUnderElevation: 0,
-      shape: const Border(),
-      title: Row(
-        children: [
-          Icon(Icons.auto_awesome, size: 16, color: V.accent),
-          const SizedBox(width: 8),
-          Text(
-            tab == 0 && widget.demo ? '会话 · 示例' : _titles[tab],
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.5,
+  Widget _bottomNavigation() => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(30),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: V.surface.withValues(alpha: .88),
+              borderRadius: BorderRadius.circular(30),
+              border: Border.all(color: V.accent.withValues(alpha: .28)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: .3),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: NavigationBar(
+              key: const ValueKey('main-navigation'),
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              height: 64,
+              selectedIndex: tab,
+              onDestinationSelected: _selectTab,
+              destinations: [
+                NavigationDestination(
+                  icon: Icon(Icons.terminal_rounded),
+                  selectedIcon: Icon(Icons.terminal_rounded, color: V.accent),
+                  label: '会话',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.smart_toy_outlined),
+                  selectedIcon: Icon(Icons.smart_toy_rounded, color: V.accent),
+                  label: 'AI 对话',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.dns_outlined),
+                  selectedIcon: Icon(Icons.dns_rounded, color: V.accent),
+                  label: '主机',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.language),
+                  selectedIcon: Icon(Icons.language, color: V.accent),
+                  label: '代理',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings_rounded, color: V.accent),
+                  label: '设置',
+                ),
+              ],
             ),
           ),
-        ],
-      ),
-      actions: tab > 2
-          ? null
-          : [
-              if (tab == 0) Center(child: _filterPill()),
-              IconButton(
-                tooltip: searchOpen ? '收起搜索' : '搜索',
-                onPressed: () => setState(() {
-                  searchOpen = !searchOpen;
-                  if (!searchOpen) {
-                    search = '';
-                    searchController.clear();
-                  }
-                }),
-                icon: Icon(
-                  searchOpen ? Icons.search_off_rounded : Icons.search_rounded,
-                  size: 20,
-                ),
-              ),
-              IconButton(
-                tooltip: tab == 2 ? '添加 SSH 主机' : '新建会话',
-                onPressed: () {
-                  if (tab == 2) {
-                    _editHost();
-                  } else {
-                    setState(() => tab = 2);
-                  }
-                },
-                icon: const Icon(Icons.add_rounded, size: 22),
-              ),
-            ],
-    ),
-    bottomNavigationBar: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(30),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: V.surface.withValues(alpha: .78),
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(color: V.accent.withValues(alpha: .28)),
-              ),
-              child: NavigationBar(
-                backgroundColor: Colors.transparent,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                height: 64,
-                selectedIndex: tab,
-                onDestinationSelected: (value) => setState(() => tab = value),
-                destinations: [
-                  NavigationDestination(
-                    icon: Icon(Icons.terminal_rounded),
-                    selectedIcon: Icon(Icons.terminal_rounded, color: V.accent),
-                    label: '会话',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.star_border_rounded),
-                    selectedIcon: Icon(Icons.star_rounded, color: V.accent),
-                    label: '收藏',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.dns_outlined),
-                    selectedIcon: Icon(Icons.dns_rounded, color: V.accent),
-                    label: '主机',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.language),
-                    selectedIcon: Icon(Icons.language, color: V.accent),
-                    label: '代理',
-                  ),
-                  NavigationDestination(
-                    icon: Icon(Icons.settings_outlined),
-                    selectedIcon: Icon(Icons.settings_rounded, color: V.accent),
-                    label: '设置',
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    ),
-    body: Scene(
-      child: SafeArea(
-        top: true,
-        child: Column(
-          children: [
-            if (searchOpen && tab < 3)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                child: TextField(
-                  key: const ValueKey('session-search'),
-                  controller: searchController,
-                  autofocus: true,
-                  onChanged: (value) => setState(() => search = value),
-                  decoration: InputDecoration(
-                    hintText: tab == 2 ? '搜索主机' : '搜索会话或主机',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                  ),
-                ),
-              ),
-            if (error.isNotEmpty)
-              Material(
-                color: V.surface,
-                child: ListTile(
-                  dense: true,
-                  title: Text(
-                    error,
-                    style: TextStyle(color: V.danger, fontSize: 12),
-                  ),
-                  trailing: TextButton(
-                    onPressed: _load,
-                    child: const Text('重试'),
-                  ),
-                ),
-              ),
-            Expanded(
-              child: tab < 3 && busy && sessions.isEmpty && error.isEmpty
-                  ? const Center(
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : [
-                      _sessionList,
-                      _sessionList,
-                      _hostList,
-                      _proxy,
-                      _settings,
-                    ][tab](),
-            ),
-          ],
         ),
       ),
     ),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final compactAi = tab == 1 && _aiHasContent;
+    return Scaffold(
+      extendBody: true,
+      extendBodyBehindAppBar: true,
+      resizeToAvoidBottomInset: !compactAi,
+      appBar: AppBar(
+        toolbarHeight: 52,
+        backgroundColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        shape: const Border(),
+        leading: compactAi
+            ? IconButton(
+                key: const ValueKey('ai-back'),
+                tooltip: '返回',
+                onPressed: () => setState(() => tab = _previousTab),
+                icon: const Icon(Icons.arrow_back_rounded, size: 22),
+              )
+            : null,
+        leadingWidth: compactAi ? 48 : null,
+        title: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: compactAi
+              ? Row(
+                  key: const ValueKey('compact-ai-title'),
+                  children: [
+                    Icon(Icons.smart_toy_outlined, size: 16, color: V.accent),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        _aiSession == null
+                            ? 'AI 对话'
+                            : _sessionTitle(_aiSession!),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Row(
+                  key: const ValueKey('regular-title'),
+                  children: [
+                    Icon(Icons.auto_awesome, size: 16, color: V.accent),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        tab == 0 && widget.demo ? '会话 · 示例' : _titles[tab],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+        actions: compactAi && _aiSession != null
+            ? [
+                IconButton(
+                  key: const ValueKey('ai-session-menu'),
+                  tooltip: '会话详情与操作',
+                  onPressed: () {
+                    final host = _host(_aiSession!.hostID);
+                    if (host == null) return;
+                    _showAiSessionMenu(_aiSession!, host);
+                  },
+                  icon: SoftBadge(
+                    Icons.smart_toy_outlined,
+                    color: _aiSession!.status == 'attached'
+                        ? V.accent
+                        : V.yellow,
+                    size: 34,
+                  ),
+                ),
+              ]
+            : tab > 2 || tab == 1 && _aiSession != null
+            ? null
+            : [
+                if (tab == 0) Center(child: _filterPill()),
+                IconButton(
+                  tooltip: searchOpen ? '收起搜索' : '搜索',
+                  onPressed: () => setState(() {
+                    searchOpen = !searchOpen;
+                    if (!searchOpen) {
+                      search = '';
+                      searchController.clear();
+                    }
+                  }),
+                  icon: Icon(
+                    searchOpen
+                        ? Icons.search_off_rounded
+                        : Icons.search_rounded,
+                    size: 20,
+                  ),
+                ),
+                IconButton(
+                  tooltip: tab == 2 ? '添加 SSH 主机' : '新建会话',
+                  onPressed: () {
+                    if (tab == 2) {
+                      _editHost();
+                    } else {
+                      setState(() => tab = 2);
+                    }
+                  },
+                  icon: const Icon(Icons.add_rounded, size: 22),
+                ),
+              ],
+      ),
+      bottomNavigationBar: compactAi
+          ? null
+          : SafeArea(
+              top: false,
+              child: SizedBox(
+                key: const ValueKey('fixed-navigation'),
+                child: _bottomNavigation(),
+              ),
+            ),
+      body: Scene(
+        child: SafeArea(
+          top: true,
+          child: Column(
+            children: [
+              if (searchOpen && tab == 0 || searchOpen && tab == 2)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                  child: TextField(
+                    key: const ValueKey('session-search'),
+                    controller: searchController,
+                    autofocus: true,
+                    onChanged: (value) => setState(() => search = value),
+                    decoration: InputDecoration(
+                      hintText: tab == 2 ? '搜索主机' : '搜索会话或主机',
+                      prefixIcon: const Icon(Icons.search, size: 18),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                  ),
+                ),
+              if (error.isNotEmpty)
+                Material(
+                  color: V.surface,
+                  child: ListTile(
+                    dense: true,
+                    title: Text(
+                      error,
+                      style: TextStyle(color: V.danger, fontSize: 12),
+                    ),
+                    trailing: TextButton(
+                      onPressed: _load,
+                      child: const Text('重试'),
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: tab < 3 && busy && sessions.isEmpty && error.isEmpty
+                    ? const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : [
+                        _sessionList,
+                        _aiConversation,
+                        _hostList,
+                        _proxy,
+                        _settings,
+                      ][tab](),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AiSessionChoice {
+  final RemoteSession session;
+  final AiConversationCapability? capability;
+  final String reason;
+
+  const AiSessionChoice(this.session, {this.capability, this.reason = ''});
+
+  bool get available => capability?.available == true;
 }
 
 class NewSessionScreen extends StatefulWidget {

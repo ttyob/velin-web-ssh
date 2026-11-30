@@ -35,11 +35,7 @@ class EditorGateway {
   Uri get origin => Uri.parse('http://127.0.0.1:${_server!.port}');
   Uri get page => origin.replace(
     path: '/mobile-editor',
-    queryParameters: {
-      'host': host.id,
-      'session': session.id,
-      'file': path,
-    },
+    queryParameters: {'host': host.id, 'session': session.id, 'file': path},
   );
   Map<String, String> get bootstrapHeaders => {'X-Velin-Editor': _secret};
 
@@ -140,6 +136,7 @@ class EditorGateway {
           unawaited(local.close());
           unawaited(remote.close());
         }
+
         local.listen(
           (value) {
             if (remote.readyState == WebSocket.open) remote.add(value);
@@ -192,7 +189,9 @@ class EditorGateway {
         final values = upstream.headers[name];
         if (values != null) response.headers.set(name, values);
       }
-      if (upstream.data != null) await response.addStream(upstream.data!.stream);
+      if (upstream.data != null) {
+        await response.addStream(upstream.data!.stream);
+      }
       await response.close();
     } catch (_) {
       try {

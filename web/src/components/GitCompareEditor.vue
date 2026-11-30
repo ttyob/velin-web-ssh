@@ -5,13 +5,16 @@ import { isolateHistory } from "@codemirror/commands";
 import { EditorState, RangeSet, StateEffect, StateField, type Range } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type DecorationSet } from "@codemirror/view";
 import { Chunk } from "@codemirror/merge";
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, GitMerge } from "@lucide/vue";
+import { ElMessage } from "element-plus";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, FilePenLine, GitMerge, History, RotateCcw } from "@lucide/vue";
 import { editorTheme } from "../editorTheme";
 import { joinConflictSides, mapTextRanges, normalizeGitText, overlaps, parseMergeConflicts, type TextRange } from "../gitMerge";
+import { mapMergeConflictBackups, takeMergeConflictBackup, type MergeConflictBackup } from "../gitMergeState";
 
-const props = defineProps<{ left: string; right: string; result?: string; merge?: boolean }>();
+const props = defineProps<{ left: string; right: string; base?: string; result?: string; merge?: boolean }>();
 const emit = defineEmits<{ change: [content: string]; conflicts: [count: number] }>();
 const leftElement = ref<HTMLElement>();
+const baseElement = ref<HTMLElement>();
 const resultElement = ref<HTMLElement>();
 const rightElement = ref<HTMLElement>();
 const vertical = ref<HTMLElement>();
@@ -24,14 +27,16 @@ const horizontalThumb = computed(() => Math.min(100, Math.max(4, (horizontal.val
 const conflictCount = ref(0);
 const changeCount = ref(0);
 const activeIndex = ref(0);
-let leftView: EditorView | undefined, centerView: EditorView | undefined, rightView: EditorView | undefined;
+const baseOpen = ref(false);
+const manualEditing = ref(false);
+let leftView: EditorView | undefined, baseView: EditorView | undefined, centerView: EditorView | undefined, rightView: EditorView | undefined;
 let observer: ResizeObserver | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let frame = 0;
 let syncing = false;
 let disposed = false;
 let navigation: TextRange[] = [];
-const views = () => [leftView, centerView, rightView].filter((v): v is EditorView => Boolean(v));
+const views = () => [leftView, baseView, centerView, rightView].filter((v): v is EditorView => Boolean(v));
 const updateHighlights = StateEffect.define<DecorationSet>();
 const highlights = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -109,6 +114,7 @@ function createEditor(parent: HTMLElement, text: string, editable: boolean, side
       }),
       EditorView.updateListener.of(update => {
         if (editable && update.docChanged) {
+          conflictBackups = mapMergeConflictBackups(conflictBackups, update.changes);
           emit("change", update.state.doc.toString());
           schedulePaint();
         }
@@ -249,7 +255,26 @@ function jump(direction: number) {
   }
 }
 
+async function toggleManualEditing() {
+  manualEditing.value = !manualEditing.value;
+  await nextTick();
+  scheduleMeasure();
+  centerView?.focus();
+}
+
 const selectedConflict = computed(() => conflictCount.value > 0);
+const originalResult = ref(normalizeGitText(props.result || ""));
+let conflictBackups: MergeConflictBackup[] = [];
+function resetConflictBackups() {
+  const original = normalizeGitText(props.result || "");
+  originalResult.value = original;
+  conflictBackups = parseMergeConflicts(original).map(original => ({
+    original,
+    current: { from: original.from, to: original.to },
+    text: originalResult.value.slice(original.from, original.to),
+  }));
+}
+watch(() => props.result, resetConflictBackups, { immediate: true });
 function choose(choice: "left" | "right" | "both") {
   if (!centerView) return;
   const text = centerView.state.doc.toString();
@@ -261,6 +286,52 @@ function choose(choice: "left" | "right" | "both") {
   centerView.dispatch({ changes: { from: c.from, to: c.to, insert }, selection: { anchor: c.from }, annotations: isolateHistory.of("full"), effects: EditorView.scrollIntoView(c.from, { y: "center" }) });
   centerView.focus(); paint();
 }
+
+function applyNonConflicting() {
+  if (!centerView) return;
+  const center = centerView;
+  let text = center.state.doc.toString();
+  let conflicts = parseMergeConflicts(text);
+  // Apply each non-conflicting diff from left first, then right. Blocks that
+  // overlap a conflict stay untouched, so the user still makes every semantic
+  // decision explicitly.
+  for (const side of [{ view: leftView, text: props.left }, { view: rightView, text: props.right }] as const) {
+    if (!side.view) continue;
+    const chunks = Chunk.build(side.view.state.doc, center.state.doc, { timeout: 1000 });
+    for (const chunk of [...chunks].reverse()) {
+      if (conflicts.some(c => overlaps({ from: chunk.fromB, to: chunk.toB }, c))) continue;
+      if (chunk.fromA === chunk.toA && chunk.fromB === chunk.toB) continue;
+      const source = side.view.state.doc.sliceString(chunk.fromA, chunk.toA);
+      center.dispatch({ changes: { from: chunk.fromB, to: chunk.toB, insert: source }, annotations: isolateHistory.of("full") });
+      text = center.state.doc.toString(); conflicts = parseMergeConflicts(text);
+    }
+  }
+  // Recompute conflicts after the document changes before enabling completion.
+  paint();
+  if (conflictCount.value) ElMessage.info(`已应用非冲突修改，仍有 ${conflictCount.value} 处冲突需要处理`);
+  else ElMessage.success("已应用全部非冲突修改");
+}
+
+function resetConflict() {
+  if (!centerView) return;
+  const text = centerView.state.doc.toString();
+  const conflicts = parseMergeConflicts(text);
+  const cursor = centerView.state.selection.main.head;
+  const c = conflicts.find(c => cursor >= c.from && cursor <= c.to) || conflicts.find(c => c.from >= cursor) || conflicts[0];
+  // Pick the backup whose mapped range contains the cursor. If a prior choice
+  // removed the marker, mapPos still preserves enough of its endpoints to
+  // restore the pristine marker at the correct place.
+  const match = takeMergeConflictBackup(conflictBackups, cursor) || (c ? takeMergeConflictBackup(conflictBackups, c.from) : undefined);
+  if (!match) return;
+  const { backup, index } = match;
+  const from = Math.min(backup.current.from, text.length), to = Math.min(backup.current.to, text.length);
+  centerView.dispatch({ changes: { from, to, insert: backup.text }, annotations: isolateHistory.of("full"), selection: { anchor: from } });
+  conflictBackups = conflictBackups.map((item, i) => i === index ? { ...item, current: { from, to: from + backup.text.length } } : item);
+  centerView.focus(); paint();
+}
+
+const canResetConflict = computed(() => conflictCount.value > 0 || conflictBackups.length > 0);
+
 
 function synchronize(source: HTMLElement, axis: "x" | "y") {
   if (syncing) return;
@@ -324,6 +395,7 @@ async function mountEditors() {
   if (!leftElement.value || !rightElement.value) return;
   views().forEach(v => v.destroy());
   leftView = createEditor(leftElement.value, props.left, false, "left");
+  baseView = props.merge && baseOpen.value && baseElement.value ? createEditor(baseElement.value, props.base || "", false) : undefined;
   rightView = createEditor(rightElement.value, props.right, false, "right");
   centerView = props.merge && resultElement.value ? createEditor(resultElement.value, props.result || "", true) : undefined;
   for (const view of views()) {
@@ -339,33 +411,47 @@ async function mountEditors() {
   for (const view of views()) observer.observe(view.dom);
   paint();
 }
-watch(() => [props.left, props.right, props.result, props.merge], mountEditors);
+watch(() => [props.left, props.base, props.right, props.result, props.merge, baseOpen.value], mountEditors);
 onMounted(mountEditors);
 onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFrame(frame); observer?.disconnect(); views().forEach(v => v.destroy()); });
 </script>
 
 <template>
-  <div class="git-compare-editor" :class="{ 'is-merge': merge }">
+  <div class="git-compare-editor" :class="{ 'is-merge': merge, 'has-base': baseOpen && !manualEditing, 'is-manual': manualEditing }">
     <div class="git-compare-controls">
       <span class="git-compare-legend"><i class="change" />变更 <i class="conflict" />冲突</span>
       <span>{{ changeCount }} 处差异<span v-if="merge"> · {{ conflictCount }} 处待处理冲突</span></span>
       <el-button text size="small" :icon="ChevronUp" @click="jump(-1)">上一处</el-button>
       <el-button text size="small" :icon="ChevronDown" @click="jump(1)">下一处</el-button>
       <template v-if="merge">
-        <el-button size="small" :icon="ArrowRight" :disabled="!selectedConflict" @click="choose('left')">使用左侧</el-button>
-        <el-button size="small" :icon="GitMerge" :disabled="!selectedConflict" @click="choose('both')">合并两侧（左后右）</el-button>
-        <el-button size="small" :icon="ArrowLeft" :disabled="!selectedConflict" @click="choose('right')">使用右侧</el-button>
+        <el-button size="small" :icon="FilePenLine" :type="manualEditing ? 'primary' : ''" :aria-pressed="manualEditing" @click="toggleManualEditing">{{ manualEditing ? '返回并排对照' : '手动编辑最终文件' }}</el-button>
+        <template v-if="!manualEditing">
+          <el-button size="small" :icon="History" :type="baseOpen ? 'primary' : ''" :aria-pressed="baseOpen" @click="baseOpen = !baseOpen">共同祖先</el-button>
+          <el-button size="small" :icon="GitMerge" :disabled="!conflictCount" @click="applyNonConflicting">应用非冲突</el-button>
+          <el-button size="small" :icon="ArrowRight" :disabled="!selectedConflict" @click="choose('left')">使用左侧</el-button>
+          <el-button size="small" :icon="GitMerge" :disabled="!selectedConflict" @click="choose('both')">合并两侧（左后右）</el-button>
+          <el-button size="small" :icon="ArrowLeft" :disabled="!selectedConflict" @click="choose('right')">使用右侧</el-button>
+        </template>
+        <el-button size="small" :icon="RotateCcw" :disabled="!canResetConflict" @click="resetConflict">重置当前冲突</el-button>
       </template>
     </div>
     <div class="git-compare-headings">
-      <span>{{ merge ? '当前分支 · 只读' : '原始版本 · 只读' }}</span>
-      <strong v-if="merge">最终文件 · 可编辑完整内容</strong>
-      <span>{{ merge ? '传入分支 · 只读' : '当前版本 · 只读' }}</span>
+      <template v-if="manualEditing">
+        <strong>手动编辑 · 最终文件</strong>
+        <span>{{ conflictCount }} 处冲突标记 · 直接编辑或粘贴合并后的内容</span>
+      </template>
+      <template v-else>
+        <span v-if="merge && baseOpen">共同祖先 · stage 1 · 只读</span>
+        <span>{{ merge ? '当前分支 · 只读' : '原始版本 · 只读' }}</span>
+        <strong v-if="merge">最终文件 · 可编辑完整内容</strong>
+        <span>{{ merge ? '传入分支 · 只读' : '当前版本 · 只读' }}</span>
+      </template>
     </div>
     <div class="git-compare-body">
-      <div ref="leftElement" class="git-code-pane left" />
+      <div v-if="merge && baseOpen && !manualEditing" ref="baseElement" class="git-code-pane base" />
+      <div v-show="!manualEditing" ref="leftElement" class="git-code-pane left" />
       <div v-if="merge" ref="resultElement" class="git-code-pane result" />
-      <div ref="rightElement" class="git-code-pane right" />
+      <div v-show="!manualEditing" ref="rightElement" class="git-code-pane right" />
       <div ref="vertical" class="git-global-vertical" role="scrollbar" tabindex="0" aria-label="全局纵向滚动条" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(yRatio * 100)" @pointerdown="dragScrollbar($event, 'y')" @keydown="scrollbarKey($event, 'y')">
         <div class="git-global-thumb" :style="{ height: `${verticalThumb}%`, top: `${yRatio * (100 - verticalThumb)}%` }" />
       </div>
@@ -379,6 +465,8 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 <style scoped>
 .git-compare-editor { --columns: 2; border: 1px solid var(--line-strong); background: var(--field-bg); }
 .git-compare-editor.is-merge { --columns: 3; }
+.git-compare-editor.is-merge.has-base { --columns: 4; }
+.git-compare-editor.is-manual { --columns: 2; }
 .git-compare-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 42px; padding: 7px 10px; border-bottom: 1px solid var(--line-strong); font-size: 12px; color: var(--text-soft); }
 .git-compare-controls :deep(.el-button + .el-button) { margin-left: 0; }
 .git-compare-legend { display: inline-flex; align-items: center; gap: 7px; margin-right: auto; }
@@ -386,11 +474,14 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-compare-legend .change { background: #70b8f580; }
 .git-compare-legend .conflict { background: #ef5e67b0; }
 .git-compare-headings { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); padding-right: 16px; border-bottom: 1px solid var(--line-strong); background: var(--surface-2); color: var(--text-soft); font-size: 12px; }
+.git-compare-editor.is-manual .git-compare-headings { grid-template-columns: minmax(0, 1fr) auto; }
 .git-compare-headings > * { padding: 10px 12px; border-right: 1px solid var(--line-strong); }
 .git-compare-headings strong { color: var(--accent-strong); }
 .git-compare-body { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)) 16px; height: min(65vh, 760px); min-height: 280px; overflow: hidden; }
+.git-compare-editor.is-manual .git-compare-body { grid-template-columns: minmax(0, 1fr) 16px; }
 .git-code-pane { min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line-strong); }
-.git-code-pane.result { box-shadow: inset 0 0 0 1px #79b8ec55; }
+.git-code-pane.result { box-shadow: inset 0 0 0 1px #79b8ec88; }
+.git-code-pane.base { background: #151b2170; }
 .git-code-pane :deep(.cm-editor) { height: 100%; }
 .git-code-pane :deep(.cm-scroller) { scrollbar-width: thin; scrollbar-color: #66798e #151b21; }
 .git-code-pane :deep(.cm-scroller::-webkit-scrollbar) { width: 0; height: 12px; }

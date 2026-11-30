@@ -60,6 +60,7 @@ type gitTaskInput struct {
 	From       string `json:"from,omitempty"`
 	MergeMode  string `json:"mergeMode,omitempty"`
 	NewBranch  string `json:"newBranch,omitempty"`
+	StashRef   string `json:"stashRef,omitempty"`
 }
 
 func (a *API) initGitTasks() {
@@ -339,14 +340,14 @@ func validateGitTask(input gitTaskInput) error {
 	if input.Repository == "" || len(input.Repository) > 4096 || strings.ContainsRune(input.Repository, 0) {
 		return errors.New("Git 仓库路径无效")
 	}
-	valid := map[string]bool{"fetch": true, "pull": true, "push": true, "switch": true, "checkout": true, "merge": true, "create-branch": true, "rename-branch": true, "commit": true, "rebase": true, "cherry-pick": true, "revert": true, "delete-branch": true}
+	valid := map[string]bool{"fetch": true, "pull": true, "push": true, "switch": true, "checkout": true, "merge": true, "create-branch": true, "rename-branch": true, "commit": true, "rebase": true, "cherry-pick": true, "revert": true, "delete-branch": true, "stash": true, "stash-pop": true}
 	if !valid[input.Action] {
 		return errors.New("不支持的 Git 操作")
 	}
 	if input.Action == "commit" && strings.TrimSpace(input.Message) == "" {
 		return errors.New("请输入提交说明")
 	}
-	if input.Action != "fetch" && input.Action != "pull" && input.Action != "push" && input.Action != "commit" {
+	if input.Action != "fetch" && input.Action != "pull" && input.Action != "push" && input.Action != "commit" && input.Action != "stash" && input.Action != "stash-pop" {
 		if strings.TrimSpace(input.Branch) == "" && strings.TrimSpace(input.Commit) == "" {
 			return errors.New("缺少操作目标")
 		}
@@ -359,6 +360,9 @@ func validateGitTask(input gitTaskInput) error {
 	}
 	if input.Action == "merge" && input.MergeMode != "" && input.MergeMode != "default" && input.MergeMode != "no-ff" && input.MergeMode != "ff-only" {
 		return errors.New("不支持的合并策略")
+	}
+	if input.Action == "stash-pop" && input.StashRef != "" && input.StashRef != "stash@{0}" {
+		return errors.New("只能恢复最近的受控 Stash")
 	}
 	return nil
 }
@@ -518,7 +522,10 @@ func (m *gitTaskManager) command(input gitTaskInput) (string, error) {
 		}
 		return prefix + "fetch --prune " + shellQuote(input.Remote), nil
 	case "pull":
-		return prefix + "pull --no-rebase", nil
+		// Do not let Git open an interactive editor for a merge commit. This is
+		// safe both for a normal fast-forward and for a diverged branch that needs
+		// an automatic merge; real conflicts remain in the index for the UI.
+		return prefix + "pull --no-rebase --no-edit", nil
 	case "push":
 		if input.Branch != "" && !gitBranchPattern.MatchString(input.Branch) {
 			return "", errors.New("分支名称无效")
@@ -531,6 +538,9 @@ func (m *gitTaskManager) command(input gitTaskInput) (string, error) {
 				return prefix + "push " + shellQuote(input.Remote) + " --delete " + shellQuote(input.Branch), nil
 			}
 			return prefix + "push --set-upstream " + shellQuote(input.Remote) + " " + shellQuote(input.Branch), nil
+		}
+		if input.Remote != "" || input.Branch != "" {
+			return "", errors.New("推送远程与分支必须同时指定")
 		}
 		return prefix + "push", nil
 	case "switch", "checkout":
@@ -608,6 +618,14 @@ func (m *gitTaskManager) command(input gitTaskInput) (string, error) {
 			return "", errors.New("提交哈希无效")
 		}
 		return prefix + input.Action + " " + shellQuote(input.Commit), nil
+	case "stash":
+		message := "Velin 编辑器：拉取前自动暂存"
+		if strings.TrimSpace(input.Message) != "" && len(input.Message) <= 200 && !strings.ContainsRune(input.Message, 0) {
+			message = input.Message
+		}
+		return prefix + "stash push --include-untracked -m " + shellQuote(message), nil
+	case "stash-pop":
+		return prefix + "stash pop", nil
 	}
 	return "", errors.New("不支持的 Git 操作")
 }
@@ -633,6 +651,9 @@ func (a *API) runGitTask(ctx context.Context, userID, hostID string, task store.
 	remoteState := "local_confirmed"
 	if input.Action == "push" || input.Action == "fetch" || input.Action == "pull" {
 		remoteState = "remote_confirmed"
+	}
+	if input.Action == "stash" || input.Action == "stash-pop" {
+		remoteState = "local_confirmed"
 	}
 	return output, remoteState, err
 }
@@ -745,7 +766,7 @@ func gitTaskJSON(value any) string {
 }
 
 func gitTaskLabel(action string) string {
-	labels := map[string]string{"fetch": "抓取远程", "pull": "拉取更新", "push": "推送提交", "switch": "切换分支", "checkout": "切换分支", "merge": "合并分支", "create-branch": "新建分支", "rename-branch": "重命名分支", "delete-branch": "删除分支", "commit": "创建提交", "rebase": "变基", "cherry-pick": "拣选提交", "revert": "回退提交"}
+	labels := map[string]string{"fetch": "抓取远程", "pull": "拉取更新", "push": "推送提交", "switch": "切换分支", "checkout": "切换分支", "merge": "合并分支", "create-branch": "新建分支", "rename-branch": "重命名分支", "delete-branch": "删除分支", "commit": "创建提交", "rebase": "变基", "cherry-pick": "拣选提交", "revert": "回退提交", "stash": "暂存工作区", "stash-pop": "恢复暂存工作区"}
 	if label := labels[action]; label != "" {
 		return label
 	}

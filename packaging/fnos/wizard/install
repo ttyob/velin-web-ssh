@@ -36,7 +36,7 @@
       {
         "type": "text",
         "field": "wizard_embed_origins",
-        "label": "可信嵌入来源（可选，多个用逗号分隔）",
+        "label": "可信嵌入来源（可选，留空允许飞牛应用内嵌，多个用逗号分隔）",
         "initValue": ""
       }
     ]

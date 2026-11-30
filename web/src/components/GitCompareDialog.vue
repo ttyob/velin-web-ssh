@@ -4,8 +4,10 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { Save, Sparkles } from "@lucide/vue";
 import { api, csrfHeaders, json } from "../api";
 import type { GitChange } from "../git";
+import type { GitMergeStages } from "../remoteGit";
 import type { Host } from "../types";
 import { normalizeGitText, parseMergeConflicts } from "../gitMerge";
+import { truncateGitAIContent } from "../gitAI";
 import GitCompareEditor from "./GitCompareEditor.vue";
 import GitSurface from "./GitSurface.vue";
 import CodeDiffDialog from "./CodeDiffDialog.vue";
@@ -43,22 +45,39 @@ async function blob(revision: string, path = props.change!.path) {
   const q = new URLSearchParams({ repository: props.repository, path, revision });
   return api<{ content: string; exists: boolean }>(`/api/hosts/${props.host!.id}/agent/git-text?${q}`);
 }
+async function stageSnapshot() {
+  if (!props.host || !props.change) throw new Error("缺少合并文件信息");
+  const snapshot = await createRemoteGit(props.host.id).mergeStages(props.repository, props.change.path);
+  if (!snapshot || !snapshot.stages || (!snapshot.stages.base && !snapshot.stages.ours && !snapshot.stages.theirs)) return undefined;
+  return snapshot;
+}
 async function load(force = false) {
   if (!props.modelValue || !props.change || !props.host) return;
   const current = ++generation;
   ready.value = false; preview.value = undefined; loading.value = true; error.value = ""; analysis.value = "";
   try {
-    if (props.merge) {
-      const [a, b, work] = await Promise.all([
-        blob("2"), blob("3"), api<{ content: string; version: string }>(textURL()),
+  if (props.merge) {
+      const [baseSnapshot, a, b, work, snapshot] = await Promise.all([
+        blob("1"), blob("2"), blob("3"), readWorktree(), stageSnapshot(),
       ]);
       if (current !== generation) return;
       left.value = a.content; right.value = b.content;
+      base.value = baseSnapshot.content;
+      if (!snapshot) throw new Error("该文件已不再是未合并状态，请刷新 Git 状态");
+      mergeStagesState.value = snapshot.stages;
+      mergeFingerprintState.value = snapshot.fingerprint;
+      mergeWorktreeVersion.value = snapshot.worktreeVersion;
+      // stage 1 is the common ancestor. It is displayed separately and used
+      // for a stable three-way model; both sides may legitimately be absent.
       originalText = work.content;
       initialResult.value = work.content;
       result.value = normalizeGitText(work.content);
       version.value = work.version;
       conflicts.value = parseMergeConflicts(result.value).length;
+      // A deletion conflict has no editable side. It is resolved from the file
+      // list as a deletion, not by treating an empty buffer as a valid merge.
+      const deletion = (mergeStagesState.value.ours === undefined && mergeStagesState.value.theirs !== undefined) || (mergeStagesState.value.theirs === undefined && mergeStagesState.value.ours !== undefined);
+      if (deletion) conflicts.value = conflicts.value + 1;
     } else {
       const git = createRemoteGit(props.host.id), files = createRemoteFiles(props.host.id, props.sessionId || "");
       const oldPath = props.change.originalPath || props.change.path;
@@ -86,18 +105,75 @@ async function load(force = false) {
     if (current === generation) loading.value = false;
   }
 }
+const base = ref("");
+const mergeStagesState = ref<GitMergeStages>();
+const mergeFingerprintState = ref("");
+const mergeWorktreeVersion = ref("");
+const worktreeMissing = computed(() => props.merge && Boolean(mergeStagesState.value) && originalText === "" && !version.value);
+
+async function readWorktree() {
+  try { return await api<{ content: string; version: string }>(textURL()); }
+  catch (cause) {
+    // A delete/modify conflict can legitimately have no worktree file.
+    if (cause && typeof cause === "object" && "status" in cause && (cause as { status?: number }).status === 404) return { content: "", version: "" };
+    throw cause;
+  }
+}
+
+function stageChanged(current: Awaited<ReturnType<typeof stageSnapshot>>) {
+  return !current || current.fingerprint !== mergeFingerprintState.value ||
+    current.stages.base?.oid !== mergeStagesState.value?.base?.oid ||
+    current.stages.ours?.oid !== mergeStagesState.value?.ours?.oid ||
+    current.stages.theirs?.oid !== mergeStagesState.value?.theirs?.oid;
+}
 
 async function save(resolve: boolean) {
   if (!ready.value || saving.value) return;
   if (resolve && /^(?:<{7,}|={7,}|>{7,}|\|{7,})(?: .*)?$/m.test(result.value)) {
     ElMessage.warning("最终文件仍含冲突标记，请处理后再标记已解决"); return;
   }
+  if (resolve && props.merge && mergeStagesState.value && !mergeStagesState.value.ours && !mergeStagesState.value.theirs) {
+    ElMessage.warning("双方都删除了该文件，请从冲突列表接受删除"); return;
+  }
   const content = originalText.includes("\r\n") ? result.value.replace(/\n/g, "\r\n") : result.value;
-  if (!content && originalText) {
+  if (!worktreeMissing.value && !content && originalText) {
     try { await ElMessageBox.confirm("最终文件为空，保存将清空整个文件，确认继续？", "保存空文件", { type: "warning" }); } catch { return; }
+  }
+  // A delete/modify conflict may have no worktree file at all. Creating an
+  // empty draft here would silently turn a deletion into an empty file.
+  if (!resolve && worktreeMissing.value) {
+    ElMessage.warning("该冲突没有工作区文件，请从冲突列表接受删除或重新打开冲突"); return;
   }
   saving.value = true;
   try {
+    // Validate the three staged versions before either saving a draft or
+    // marking the file resolved. The draft path intentionally leaves the
+    // unmerged index untouched.
+    if (props.merge && props.change && mergeStagesState.value) {
+      const snapshot = await stageSnapshot();
+      if (stageChanged(snapshot)) throw new Error("Git 冲突版本或索引已变化，请关闭并重新打开冲突文件");
+      if (resolve) {
+        await createRemoteGit(props.host!.id).resolveMerge(props.repository, {
+          path: props.change.path, resolution: "content", content,
+          expectedVersion: mergeWorktreeVersion.value, expectedStages: mergeStagesState.value, expectedFingerprint: mergeFingerprintState.value,
+        });
+        savedSnapshot.value = result.value; originalText = content;
+        ElMessage.success("合并结果已保存并标记为解决");
+        emit("saved"); emit("update:modelValue", false);
+        return;
+      }
+      const response = await createRemoteFiles(props.host!.id, props.sessionId || "").save(
+        `${props.repository.replace(/\/$/, "")}/${props.change.path}`, content, version.value, !content,
+      );
+      version.value = response.version;
+      originalText = content;
+      savedSnapshot.value = result.value;
+      const latest = await stageSnapshot();
+      if (latest) mergeWorktreeVersion.value = latest.worktreeVersion;
+      ElMessage.success("合并草稿已保存，冲突状态仍由 Git 保留");
+      emit("saved");
+      return;
+    }
     // Verify the source index has not changed while the merge dialog was open.
     const [a, b] = await Promise.all([blob("2"), blob("3")]);
     if (a.content !== left.value || b.content !== right.value) throw new Error("Git 冲突版本已变化，请重新打开文件后处理");
@@ -135,8 +211,9 @@ async function beforeClose(done: () => void) {
 async function analyze() {
   analyzing.value = true; analysisOpen.value = true;
   try {
+    const baseSection = base.value ? `共同祖先完整文件：\n${base.value}\n\n` : "";
     const request = await api<{ message: string }>("/api/agent/git-assist", {
-      method: "POST", body: json({ kind: "conflict_analysis", path: props.change?.path, content: `当前分支完整文件：\n${left.value}\n\n传入分支完整文件：\n${right.value}\n\n当前合并结果：\n${result.value}`.slice(0, 35000) }),
+      method: "POST", body: json({ kind: "conflict_analysis", path: props.change?.path, content: truncateGitAIContent(`${baseSection}当前分支完整文件：\n${left.value}\n\n传入分支完整文件：\n${right.value}\n\n当前合并结果：\n${result.value}`) }),
     });
     analysis.value = request.message;
   } catch (cause) { analysis.value = cause instanceof Error ? cause.message : "分析失败"; }
@@ -179,16 +256,19 @@ watch(saving, value => emit("busy", value));
   <div v-else :class="{ 'git-compare-embedded': embedded }" v-show="modelValue">
   <GitSurface v-show="!embedded || !analysisOpen" :embedded="embedded" :model-value="modelValue" class="git-full-compare-dialog" title="手动合并 · 完整文件" width="calc(100vw - 40px)" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
     <div class="git-full-compare-path">{{ change?.path }}</div>
-    <p class="git-full-compare-hint">左右箭头将对应块应用到中间文件。中间可修改整份文件；处理完后保存并标记已解决。</p>
+    <p class="git-full-compare-hint">默认并排对照，可点“手动编辑最终文件”专注修改整份文件。可选用左右块或合并两侧，保存并标记解决前会检查是否仍残留冲突标记。</p>
     <div v-loading="loading" class="git-full-compare-content">
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <GitCompareEditor v-if="ready" :left="left" :right="right" :result="initialResult" :merge="merge" @change="result = $event" @conflicts="conflicts = $event" />
+      <GitCompareEditor v-if="ready" :left="left" :right="right" :base="base" :result="initialResult" :merge="merge" @change="result = $event" @conflicts="conflicts = $event" />
     </div>
     <template #footer>
       <el-button v-if="merge" :icon="Sparkles" :disabled="!ready || !aiConfigured || saving" :loading="analyzing" @click="analyze">AI 分析</el-button>
       <el-button :disabled="saving" @click="beforeClose(() => emit('update:modelValue', false))">关闭</el-button>
-      <el-button v-if="merge" :icon="Save" :disabled="!ready || saving" :loading="saving" @click="save(false)">保存完整文件</el-button>
-      <el-button v-if="merge" type="primary" :disabled="!ready || saving || conflicts > 0" :loading="saving" @click="save(true)">保存并标记已解决</el-button>
+      <template v-if="merge">
+        <span class="git-merge-side-note">{{ mergeStagesState?.theirs === undefined ? '传入版本已删除' : mergeStagesState?.ours === undefined ? '当前版本已删除' : `${conflicts} 处冲突标记待处理` }}</span>
+        <el-button :icon="Save" :disabled="!ready || saving || worktreeMissing" :loading="saving" @click="save(false)">保存完整文件</el-button>
+        <el-button type="primary" :disabled="!ready || saving || conflicts > 0" :loading="saving" @click="save(true)">保存并标记已解决</el-button>
+      </template>
     </template>
   </GitSurface>
   <GitSurface :embedded="embedded" v-model="analysisOpen" title="AI 冲突分析" width="min(820px, calc(100vw - 30px))" append-to-body>
@@ -218,6 +298,7 @@ watch(saving, value => emit("busy", value));
 
 .git-full-compare-path { color: var(--accent-strong); font: 12px/1.5 var(--font-mono, monospace); overflow-wrap: anywhere; margin-bottom: 8px; }
 .git-full-compare-hint { margin: 0 0 10px; color: var(--text-soft); font-size: 12px; }
+.git-merge-side-note { margin-left: auto; color: var(--text-soft); font-size: 12px; }
 .git-full-compare-content { min-height: 300px; }
 .git-merge-ai-result { min-height: 240px; max-height: 65vh; overflow: auto; white-space: pre-wrap; color: var(--text); font: 13px/1.6 var(--font-mono, monospace); }
 </style>

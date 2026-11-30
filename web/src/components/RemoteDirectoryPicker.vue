@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
-import { Folder, FolderOpen } from '@lucide/vue';
+import FileTypeIcon from './FileTypeIcon.vue';
 import { createRemoteFiles, fileName, withinRemotePath, type RemoteFileEntry } from '../remoteFiles';
 const props = defineProps<{ modelValue: boolean; hostID: string; sessionID: string; rootPath: string; initialPath?: string; title?: string; disabledPaths?: string[] }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean]; select: [path: string] }>();
@@ -17,7 +17,7 @@ async function load(node: { level: number; data: RemoteFileEntry }, resolve: (en
 <template>
   <el-dialog :model-value="modelValue" :title="title || '选择目标目录'" width="min(560px, calc(100vw - 28px))" append-to-body :close-on-click-modal="false" @update:model-value="emit('update:modelValue', $event)">
     <p class="code-directory-path">{{ selected }}</p><p v-if="error" class="code-inline-error">{{ error }}</p>
-    <el-tree :key="treeKey" class="code-directory-picker code-file-tree" node-key="path" lazy :load="load" :props="{ label: 'name', disabled }" :default-expanded-keys="[rootPath]" :current-node-key="selected" highlight-current @node-click="(entry: RemoteFileEntry) => { if (!disabled(entry)) selected = entry.path; }"><template #default="{ node, data }"><span class="code-tree-entry" :class="{ 'is-disabled': disabled(data) }"><component :is="node.expanded ? FolderOpen : Folder" :size="14" /><span>{{ data.name }}</span></span></template></el-tree>
+    <el-tree :key="treeKey" class="code-directory-picker code-file-tree" node-key="path" lazy :load="load" :props="{ label: 'name', disabled }" :default-expanded-keys="[rootPath]" :current-node-key="selected" highlight-current @node-click="(entry: RemoteFileEntry) => { if (!disabled(entry)) selected = entry.path; }"><template #default="{ node, data }"><span class="code-tree-entry" :class="{ 'is-disabled': disabled(data) }"><FileTypeIcon directory :expanded="node.expanded" :size="15" /><span>{{ data.name }}</span></span></template></el-tree>
     <template #footer><el-button @click="emit('update:modelValue', false)">取消</el-button><el-button type="primary" :disabled="disabled({ path: selected } as RemoteFileEntry)" @click="emit('select', selected); emit('update:modelValue', false)">选择此目录</el-button></template>
   </el-dialog>
 </template>

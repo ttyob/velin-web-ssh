@@ -1,38 +1,9 @@
-import type { Component } from "vue";
-import {
-  BookOpenText,
-  Container,
-  Database,
-  File,
-  FileArchive,
-  FileAudio,
-  FileCode2,
-  FileCog,
-  FileDiff,
-  FileImage,
-  FileJson,
-  FileKey2,
-  FileLock2,
-  FileSpreadsheet,
-  FileTerminal,
-  FileText,
-  FileType2,
-  FileVideo,
-  GitBranch,
-  Hammer,
-  Package,
-  Palette,
-  Braces,
-  FileCode,
-  FileType,
-  Hash,
-} from "@lucide/vue";
-
 export type FileTypeKind =
   | "archive" | "audio" | "build" | "code" | "config" | "container"
   | "database" | "diff" | "document" | "font" | "git" | "image" | "json"
   | "key" | "lock" | "markup" | "package" | "php" | "shell" | "spreadsheet" | "style"
-  | "text" | "typescript" | "video" | "unknown";
+  | "text" | "typescript" | "javascript" | "java" | "python" | "go" | "rust" | "vue"
+  | "video" | "unknown" | "folder";
 
 export type FileTypeTone =
   | "amber" | "blue" | "cyan" | "green" | "orange" | "pink"
@@ -41,45 +12,53 @@ export type FileTypeTone =
 export type FileTypeDefinition = {
   kind: FileTypeKind;
   tone: FileTypeTone;
-  icon: Component;
   label: string;
+  badge: string;
+  accent: string;
 };
 
 const kinds: Record<FileTypeKind, Omit<FileTypeDefinition, "kind">> = {
-  archive: { icon: FileArchive, tone: "amber", label: "压缩包" },
-  audio: { icon: FileAudio, tone: "pink", label: "音频" },
-  build: { icon: Hammer, tone: "orange", label: "构建文件" },
-  code: { icon: FileCode, tone: "blue", label: "源代码" },
-  config: { icon: FileCog, tone: "slate", label: "配置文件" },
-  container: { icon: Container, tone: "cyan", label: "容器" },
-  database: { icon: Database, tone: "violet", label: "数据库" },
-  diff: { icon: FileDiff, tone: "green", label: "差异文件" },
-  document: { icon: BookOpenText, tone: "red", label: "文档" },
-  font: { icon: FileType2, tone: "purple", label: "字体" },
-  git: { icon: GitBranch, tone: "orange", label: "Git" },
-  image: { icon: FileImage, tone: "pink", label: "图片" },
-  json: { icon: Braces, tone: "yellow", label: "JSON" },
-  key: { icon: FileKey2, tone: "red", label: "密钥" },
-  lock: { icon: FileLock2, tone: "amber", label: "依赖锁文件" },
-  package: { icon: Package, tone: "orange", label: "软件包" },
-  shell: { icon: FileTerminal, tone: "green", label: "Shell" },
-  spreadsheet: { icon: FileSpreadsheet, tone: "green", label: "表格" },
-  style: { icon: Palette, tone: "pink", label: "样式" },
-  markup: { icon: FileCode2, tone: "orange", label: "标记语言" },
-  typescript: { icon: FileType, tone: "blue", label: "TypeScript" },
-  php: { icon: Hash, tone: "violet", label: "PHP" },
-  text: { icon: FileText, tone: "slate", label: "文本" },
-  video: { icon: FileVideo, tone: "purple", label: "视频" },
-  unknown: { icon: File, tone: "slate", label: "文件" },
+  archive: { tone: "amber", label: "压缩包", badge: "ZIP", accent: "#40B6E0" },
+  audio: { tone: "pink", label: "音频", badge: "AUD", accent: "#E58AA9" },
+  build: { tone: "orange", label: "构建文件", badge: "BLD", accent: "#F4AF3D" },
+  code: { tone: "blue", label: "源代码", badge: "C", accent: "#40B6E0" },
+  config: { tone: "slate", label: "配置文件", badge: "CFG", accent: "#40B6E0" },
+  container: { tone: "cyan", label: "容器", badge: "D", accent: "#2496ED" },
+  database: { tone: "violet", label: "数据库", badge: "DB", accent: "#A97FE8" },
+  diff: { tone: "green", label: "差异文件", badge: "+-", accent: "#62B543" },
+  document: { tone: "red", label: "文档", badge: "DOC", accent: "#F98B9E" },
+  font: { tone: "purple", label: "字体", badge: "Aa", accent: "#A97FE8" },
+  git: { tone: "orange", label: "Git", badge: "GIT", accent: "#F26522" },
+  image: { tone: "green", label: "图片", badge: "IMG", accent: "#62B543" },
+  json: { tone: "yellow", label: "JSON", badge: "{}", accent: "#9AA7B0" },
+  key: { tone: "red", label: "密钥", badge: "KEY", accent: "#C75450" },
+  lock: { tone: "amber", label: "依赖锁文件", badge: "LCK", accent: "#F4AF3D" },
+  markup: { tone: "orange", label: "标记语言", badge: "<>", accent: "#F26522" },
+  package: { tone: "orange", label: "软件包", badge: "PKG", accent: "#F4AF3D" },
+  php: { tone: "violet", label: "PHP", badge: "php", accent: "#9C82CB" },
+  shell: { tone: "green", label: "Shell", badge: ">_", accent: "#62B543" },
+  spreadsheet: { tone: "green", label: "表格", badge: "XLS", accent: "#62B543" },
+  style: { tone: "pink", label: "样式", badge: "#", accent: "#F98B9E" },
+  text: { tone: "slate", label: "文本", badge: "TXT", accent: "#9AA7B0" },
+  typescript: { tone: "blue", label: "TypeScript", badge: "TS", accent: "#40B6E0" },
+  javascript: { tone: "yellow", label: "JavaScript", badge: "JS", accent: "#F4AF3D" },
+  java: { tone: "cyan", label: "Java", badge: "J", accent: "#40B6E0" },
+  python: { tone: "blue", label: "Python", badge: "PY", accent: "#3776AB" },
+  go: { tone: "cyan", label: "Go", badge: "GO", accent: "#00ADD8" },
+  rust: { tone: "orange", label: "Rust", badge: "RS", accent: "#CE422B" },
+  vue: { tone: "green", label: "Vue", badge: "V", accent: "#42B883" },
+  video: { tone: "purple", label: "视频", badge: ">", accent: "#A97FE8" },
+  unknown: { tone: "slate", label: "文件", badge: "?", accent: "#9AA7B0" },
+  folder: { tone: "slate", label: "文件夹", badge: "", accent: "#9AA7B0" },
 };
 
 const extensionKinds: Record<string, FileTypeKind> = {
   // Source code
   c: "code", cc: "code", cpp: "code", cxx: "code", h: "code", hh: "code", hpp: "code", hxx: "code",
-  cs: "code", csx: "code", go: "code", java: "code", kt: "code", kts: "code", rs: "code", swift: "code",
-  py: "code", pyw: "code", pyx: "code", rb: "code", php: "php", php3: "php", php4: "php", php5: "php", php8: "php", phtml: "php",
-  js: "code", jsx: "code", mjs: "code", cjs: "code", ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
-  vue: "code", svelte: "code", astro: "code", dart: "code", scala: "code", sc: "code", m: "code", mm: "code",
+  cs: "code", csx: "code", go: "go", java: "java", kt: "code", kts: "code", rs: "rust", swift: "code",
+  py: "python", pyw: "python", pyx: "python", rb: "code", php: "php", php3: "php", php4: "php", php5: "php", php8: "php", phtml: "php",
+  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript", ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+  vue: "vue", svelte: "code", astro: "code", dart: "code", scala: "code", sc: "code", m: "code", mm: "code",
   lua: "code", pl: "code", pm: "code", r: "code", groovy: "code", gvy: "code", hs: "code", lhs: "code",
   clj: "code", cljs: "code", cljc: "code", edn: "code", lisp: "code", lsp: "code", cl: "code", scm: "code", ss: "code",
   erl: "code", hrl: "code", ex: "code", exs: "code", fs: "code", fsx: "code", f: "code", f90: "code", f95: "code", f03: "code",
@@ -154,6 +133,10 @@ export function fileTypeDefinition(path: string): FileTypeDefinition {
     kind = extensionKinds[extension] || "unknown";
   }
   return { kind, ...kinds[kind] };
+}
+
+export function folderTypeDefinition(): FileTypeDefinition {
+  return { kind: "folder", ...kinds.folder };
 }
 
 export function fileTypeLabel(path: string) {

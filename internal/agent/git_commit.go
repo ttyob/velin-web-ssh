@@ -41,6 +41,13 @@ func (m *Manager) GitCommitContext(ctx context.Context, userID, hostID, reposito
 			return "", len(output), errors.New("没有可分析的 Git 变更")
 		case strings.Contains(message, "Resolve merge conflicts before generating a commit message."):
 			return "", len(output), errors.New("请先处理合并冲突，再生成提交说明")
+		case strings.Contains(message, "Repository directory does not exist or is not accessible") ||
+			strings.Contains(message, "Git repository root is not accessible"):
+			return "", len(output), fmt.Errorf("Git 仓库路径不可访问，请检查路径和文件权限：%s", compactGitCollectionError(message))
+		case strings.Contains(message, "Not a Git repository"):
+			return "", len(output), fmt.Errorf("当前路径不是 Git 仓库：%s", compactGitCollectionError(message))
+		case strings.Contains(message, "Permission denied") || strings.Contains(message, "permission denied"):
+			return "", len(output), fmt.Errorf("读取 Git 仓库时权限不足，请检查目录、.git 和文件权限：%s", compactGitCollectionError(message))
 		default:
 			return "", len(output), fmt.Errorf("Git 变更采集失败：%s", compactGitCollectionError(message))
 		}

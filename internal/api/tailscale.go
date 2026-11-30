@@ -34,8 +34,9 @@ func (a *API) tailscaleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	response := tailscaleConfigResponse{Enabled: settings.Enabled, Hostname: settings.Hostname, ControlURL: settings.ControlURL, AuthKeyConfigured: settings.AuthKey != "", Status: status}
 	if err != nil {
-		writeJSONStatus(w, http.StatusServiceUnavailable, response)
-		return
+		response.Status.Enabled = settings.Enabled
+		response.Status.State = "error"
+		response.Status.Error = err.Error()
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -86,7 +87,14 @@ func (a *API) saveTailscale(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.Warn("apply Tailscale settings", "error", err)
-		writeError(w, http.StatusServiceUnavailable, "tailscale_start_failed", err.Error())
+		response := tailscaleConfigResponse{
+			Enabled:           settings.Enabled,
+			Hostname:          settings.Hostname,
+			ControlURL:        settings.ControlURL,
+			AuthKeyConfigured: settings.AuthKey != "",
+			Status:            tailnet.Status{Enabled: settings.Enabled, State: "error", Error: err.Error()},
+		}
+		writeJSON(w, http.StatusOK, response)
 		return
 	}
 	status := tailnet.Status{State: "disabled"}

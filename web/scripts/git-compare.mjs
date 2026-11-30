@@ -61,6 +61,25 @@ createApp({render:()=>h(Dialog,{modelValue:open.value,'onUpdate:modelValue':v=>o
         const revision = url.searchParams.get('revision'), spec = revision === 'HEAD' ? `HEAD:${file}` : `:${revision}:${file}`
         try { body = { content: git('show', spec), exists: true } } catch { body = { content: '', exists: false } }
         if (url.searchParams.get('mode') === 'info') body = { exists: body.exists, size: Buffer.byteLength(body.content), kind: 'text' }
+      } else if (url.pathname.endsWith('/agent/git-merge/stages')) {
+        const output = git('ls-files', '--stage', '-z', '--', file).split('\0').filter(Boolean)
+        const stage = number => {
+          const record = output.find(value => value.endsWith(`\t${file}`) && value.trim().split(/\s+/)[2] === String(number))
+          if (!record) return undefined
+          const [mode, oid] = record.split(/\s+/)
+          return { mode, oid }
+        }
+        const worktreeVersion = await (async () => {
+          try { return git('hash-object', '--path', file, '--', join(repo, file)).trim() }
+          catch { return '' }
+        })()
+        body = { stages: { base: stage(1), ours: stage(2), theirs: stage(3) }, fingerprint: digest(output.join('\0')), worktreeVersion }
+      } else if (url.pathname.endsWith('/agent/git-merge/resolve')) {
+        const input = JSON.parse(request.postData() || '{}')
+        if (input.resolution === 'delete') { try { await rm(join(repo, input.path), { force: true }) } catch {} }
+        else { await writeFile(join(repo, input.path), input.content || ''); }
+        git('add', '--', input.path)
+        body = { ok: true }
       } else if (url.pathname.includes('/sftp/')) {
         working = await readFile(join(repo, file), 'utf8')
         if (request.method() === 'PUT') {
@@ -77,7 +96,23 @@ createApp({render:()=>h(Dialog,{modelValue:open.value,'onUpdate:modelValue':v=>o
   await page.waitForFunction(() => document.querySelectorAll('.git-code-pane .git-line-conflict').length > 0)
   assert.equal(await page.locator('.git-code-pane').count(), 3)
   assert.equal(await page.evaluate(() => window.compareTest.text('result')), working)
+  const content = page.locator('.git-code-pane.result .cm-content')
   assert.equal(await page.getByRole('button', { name: '保存并标记已解决', exact: true }).isDisabled(), true)
+  await page.getByRole('button', { name: '手动编辑最终文件', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.git-code-pane:not([style*="display: none"])').length === 1)
+  assert(await content.isVisible(), 'manual focus mode exposes the editable final file')
+  await content.click(); await page.keyboard.press('Control+Home'); await page.keyboard.type('manual mode edit\n')
+  assert((await page.evaluate(() => window.compareTest.text('result'))).startsWith('manual mode edit\n'))
+  await page.keyboard.press('Control+z')
+  await page.getByRole('button', { name: '返回并排对照', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.git-code-pane:not([style*="display: none"])').length === 3)
+  console.log('manual final-file focus mode verified')
+  await page.getByRole('button', { name: '共同祖先', exact: true }).click()
+  await page.locator('.git-code-pane.base .cm-content').waitFor()
+  assert.equal(await page.locator('.git-code-pane').count(), 4)
+  assert.match(await page.locator('.git-code-pane.base .cm-content').textContent(), /line 12: unchanged/)
+  await page.getByRole('button', { name: '共同祖先', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.git-code-pane').length === 3)
   const shots = fileURLToPath(new URL('../../artifacts/git-compare/', import.meta.url))
   await mkdir(shots, { recursive: true })
   await page.screenshot({ path: join(shots, 'three-pane.png') })
@@ -94,7 +129,34 @@ createApp({render:()=>h(Dialog,{modelValue:open.value,'onUpdate:modelValue':v=>o
   const resolved = [...base]; resolved[11] = 'ours 11'; resolved[139] = 'theirs 139'; resolved[269] = 'ours 269\ntheirs 269'
   assert.equal(await page.evaluate(() => window.compareTest.text('result')), resolved.join('\n') + '\n')
   console.log('left/right/both selected')
-  const content = page.locator('.git-code-pane.result .cm-content')
+  await content.click(); await page.keyboard.press('Control+Home'); await page.keyboard.type('outside reset edit\n')
+  const beforeReset = await page.evaluate(() => window.compareTest.text('result'))
+  await page.evaluate(() => {
+    const view = window.compareTest.view('result')
+    const at = view.state.doc.toString().indexOf('ours 269')
+    view.dispatch({ selection: { anchor: at } })
+  })
+  await page.getByRole('button', { name: '重置当前冲突', exact: true }).click()
+  await page.waitForFunction(() => window.compareTest.text('result').includes('<<<<<<<'))
+  const afterReset = await page.evaluate(() => window.compareTest.text('result'))
+  assert(afterReset.startsWith('outside reset edit\n'))
+  assert(afterReset.includes('ours 11') && afterReset.includes('theirs 139'), 'unrelated resolved blocks must survive reset')
+  assert(afterReset.includes('=======') && afterReset.includes('>>>>>>>'), 'the selected conflict must be restored as markers')
+  await page.getByRole('button', { name: '使用左侧', exact: true }).click()
+  const afterUseLeft = await page.evaluate(() => window.compareTest.text('result'))
+  await page.keyboard.press('Control+Home')
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Control+z')
+  assert.equal(await page.evaluate(() => window.compareTest.text('result')), beforeReset, 'reset and conflict choice are undoable')
+  await page.keyboard.press('Control+y')
+  await page.keyboard.press('Control+y')
+  assert.equal(await page.evaluate(() => window.compareTest.text('result')), afterUseLeft, 'reset and conflict choice are redoable')
+  console.log('mapped conflict reset preserves unrelated edits')
+  // Return to the exact resolved document used by the save assertions.
+  await page.evaluate(expected => {
+    const view = window.compareTest.view('result')
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: expected } })
+  }, resolved.join('\n') + '\n')
+  assert.equal(await page.evaluate(() => window.compareTest.text('result')), resolved.join('\n') + '\n')
   await content.click(); await page.keyboard.press('Control+Home'); await page.keyboard.type('// edited outside conflicts\n')
   await page.keyboard.press('Control+End'); await page.keyboard.type('// edited end\n')
   const expected = '// edited outside conflicts\n' + resolved.join('\n') + '\n// edited end\n'

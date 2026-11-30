@@ -146,10 +146,7 @@ class NativeToolError extends StatelessWidget {
     child: MaterialBanner(
       backgroundColor: V.danger.withValues(alpha: .1),
       dividerColor: Colors.transparent,
-      content: Text(
-        message,
-        style: TextStyle(color: V.text, fontSize: 12),
-      ),
+      content: Text(message, style: TextStyle(color: V.text, fontSize: 12)),
       actions: [
         if (onRetry != null)
           TextButton(onPressed: onRetry, child: const Text('重试')),

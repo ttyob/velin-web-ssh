@@ -66,10 +66,11 @@ type BackendInfo struct {
 }
 
 type ModelInfo struct {
-	ID              string `json:"id"`
-	OwnedBy         string `json:"ownedBy,omitempty"`
-	ContextWindow   int    `json:"contextWindow,omitempty"`
-	MaxOutputTokens int    `json:"maxOutputTokens,omitempty"`
+	ID               string   `json:"id"`
+	OwnedBy          string   `json:"ownedBy,omitempty"`
+	ContextWindow    int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens  int      `json:"maxOutputTokens,omitempty"`
+	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 }
 
 type modelToolCall struct {
@@ -473,13 +474,54 @@ func (m *Manager) Models(ctx context.Context) ([]ModelInfo, error) {
 		seen[id] = struct{}{}
 		ownedBy, _ := item["owned_by"].(string)
 		models = append(models, ModelInfo{
-			ID:              id,
-			OwnedBy:         strings.TrimSpace(ownedBy),
-			ContextWindow:   modelNumber(item, "context_window", "context_length", "max_context_length", "max_model_len", "max_input_tokens", "input_token_limit"),
-			MaxOutputTokens: modelNumber(item, "max_output_tokens", "output_token_limit", "max_tokens"),
+			ID:               id,
+			OwnedBy:          strings.TrimSpace(ownedBy),
+			ContextWindow:    modelNumber(item, "context_window", "context_length", "max_context_length", "max_model_len", "max_input_tokens", "input_token_limit"),
+			MaxOutputTokens:  modelNumber(item, "max_output_tokens", "output_token_limit", "max_tokens"),
+			ReasoningEfforts: modelReasoningEfforts(item),
 		})
 	}
 	return models, nil
+}
+
+// modelReasoningEfforts only reports values explicitly advertised by the
+// provider. The OpenAI-compatible /models shape is not standardized, so a
+// model without metadata must not be shown an invented reasoning selector.
+func modelReasoningEfforts(item map[string]any) []string {
+	allowed := map[string]bool{"low": true, "medium": true, "high": true}
+	seen := make(map[string]bool)
+	result := make([]string, 0, 3)
+	appendEffort := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if allowed[value] && !seen[value] {
+			seen[value] = true
+			result = append(result, value)
+		}
+	}
+	keys := []string{"reasoning_efforts", "reasoningEfforts", "supported_reasoning_efforts", "supportedReasoningEfforts"}
+	for _, key := range keys {
+		value, ok := item[key]
+		if !ok {
+			continue
+		}
+		switch values := value.(type) {
+		case []any:
+			for _, entry := range values {
+				if text, ok := entry.(string); ok {
+					appendEffort(text)
+				}
+			}
+		case []string:
+			for _, entry := range values {
+				appendEffort(entry)
+			}
+		case string:
+			for _, entry := range strings.Split(values, ",") {
+				appendEffort(entry)
+			}
+		}
+	}
+	return result
 }
 
 func modelNumber(item map[string]any, keys ...string) int {

@@ -30,7 +30,9 @@ class _ServiceProfilesScreenState extends State<ServiceProfilesScreen> {
     final next = await showDialog<ServiceProfile>(
       context: context,
       builder: (c) => AlertDialog(
-        title: Text(previous == null ? '添加 Jeex Terminal 服务' : '编辑 Jeex Terminal 服务'),
+        title: Text(
+          previous == null ? '添加 Jeex Terminal 服务' : '编辑 Jeex Terminal 服务',
+        ),
         content: SizedBox(
           width: 380,
           child: Form(

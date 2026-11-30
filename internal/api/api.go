@@ -198,6 +198,9 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/hosts/{id}/agent/git-status", a.agentGitStatus)
 		r.Get("/api/hosts/{id}/agent/git-branch-overview", a.agentGitBranchOverview)
 		r.Get("/api/hosts/{id}/agent/git-text", a.agentGitText)
+		r.Get("/api/hosts/{id}/agent/git-merge", a.agentGitMerge)
+		r.Get("/api/hosts/{id}/agent/git-merge/stages", a.agentGitMergeStages)
+		r.Post("/api/hosts/{id}/agent/git-merge/resolve", a.agentGitMergeResolve)
 		r.Post("/api/hosts/{id}/agent/git-index", a.agentGitIndexEdit)
 		r.Post("/api/hosts/{id}/agent/git-task", a.agentGitTaskCreate)
 		r.Get("/api/hosts/{id}/agent/git-tasks", a.agentGitTaskList)
@@ -220,6 +223,9 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/sessions/{id}/restore", a.restoreSession)
 		r.Get("/api/sessions/{id}/directory", a.sessionDirectory)
 		r.Post("/api/sessions/{id}/agent/command", a.sessionAgentCommand)
+		r.Get("/api/sessions/{id}/ai-conversation", a.sessionAIConversationInfo)
+		r.Post("/api/sessions/{id}/ai-conversation/input", a.sessionAIConversationInput)
+		r.Get("/api/sessions/{id}/ai-conversation/screen", a.sessionAIConversationScreen)
 		r.Get("/api/sessions/{id}/resources", a.sessionResources)
 		r.Get("/api/sessions/{id}/foreground", a.sessionForeground)
 		r.Get("/api/sessions/{id}/docker/status", a.sessionDockerStatus)
@@ -449,7 +455,7 @@ func (a *API) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
-		if len(a.cfg.EmbedOrigins) == 0 {
+		if len(a.cfg.EmbedOrigins) == 0 || strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("X-Frame-Options", "DENY")
 		}
 		w.Header().Set("Permissions-Policy", "clipboard-read=(self), clipboard-write=(self)")

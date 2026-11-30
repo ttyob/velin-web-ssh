@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../core/remote_api.dart';
-import 'agent_chat_screen.dart';
 import 'docker_screen.dart';
 import 'file_browser_screen.dart';
 import 'git_screen.dart';
@@ -32,63 +31,60 @@ class TerminalToolsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tools = <({
-      String id,
-      String title,
-      String detail,
-      IconData icon,
-      Color color,
-      Widget Function() page,
-    })>[
-      (
-        id: 'agent',
-        title: '会话 Agent',
-        detail: '用对话分析当前主机并执行受确认的命令',
-        icon: Icons.smart_toy_outlined,
-        color: V.accent,
-        page: () => AgentChatScreen(api: api, host: host, session: session),
-      ),
-      (
-        id: 'files',
-        title: '文件与目录',
-        detail: '浏览、上传、下载和以编辑器打开文件',
-        icon: Icons.folder_open_rounded,
-        color: V.yellow,
-        page: () => FileBrowserScreen(api: api, host: host, session: session),
-      ),
-      (
-        id: 'git',
-        title: 'Git',
-        detail: '变更、暂存、提交、历史和分支操作',
-        icon: Icons.account_tree_outlined,
-        color: V.danger,
-        page: () => GitScreen(api: api, host: host, session: session),
-      ),
-      (
-        id: 'docker',
-        title: 'Docker',
-        detail: '容器、镜像、网络和日志',
-        icon: Icons.inventory_2_outlined,
-        color: V.sky,
-        page: () => DockerScreen(api: api, host: host, session: session),
-      ),
-      (
-        id: 'monitor',
-        title: '主机监控',
-        detail: '资源、进程和 SSH 登录会话',
-        icon: Icons.monitor_heart_outlined,
-        color: V.accent,
-        page: () => HostMonitorScreen(api: api, host: host),
-      ),
-      (
-        id: 'share',
-        title: '分享会话',
-        detail: '创建只读或可操作链接，随时中止访问',
-        icon: Icons.share_outlined,
-        color: V.yellow,
-        page: () => SessionShareScreen(api: api, session: session, host: host),
-      ),
-    ];
+    final tools =
+        <
+          ({
+            String id,
+            String title,
+            String detail,
+            IconData icon,
+            Color color,
+            Widget Function() page,
+          })
+        >[
+          (
+            id: 'files',
+            title: '文件与目录',
+            detail: '浏览、上传、下载和以编辑器打开文件',
+            icon: Icons.folder_open_rounded,
+            color: V.yellow,
+            page: () =>
+                FileBrowserScreen(api: api, host: host, session: session),
+          ),
+          (
+            id: 'git',
+            title: 'Git',
+            detail: '变更、暂存、提交、历史和分支操作',
+            icon: Icons.account_tree_outlined,
+            color: V.danger,
+            page: () => GitScreen(api: api, host: host, session: session),
+          ),
+          (
+            id: 'docker',
+            title: 'Docker',
+            detail: '容器、镜像、网络和日志',
+            icon: Icons.inventory_2_outlined,
+            color: V.sky,
+            page: () => DockerScreen(api: api, host: host, session: session),
+          ),
+          (
+            id: 'monitor',
+            title: '主机监控',
+            detail: '资源、进程和 SSH 登录会话',
+            icon: Icons.monitor_heart_outlined,
+            color: V.accent,
+            page: () => HostMonitorScreen(api: api, host: host),
+          ),
+          (
+            id: 'share',
+            title: '分享会话',
+            detail: '创建只读或可操作链接，随时中止访问',
+            icon: Icons.share_outlined,
+            color: V.yellow,
+            page: () =>
+                SessionShareScreen(api: api, session: session, host: host),
+          ),
+        ];
     return Scaffold(
       appBar: AppBar(
         title: Column(
@@ -122,7 +118,11 @@ class TerminalToolsScreen extends StatelessWidget {
                   Expanded(
                     child: Text(
                       '所有工具通过当前会话直接连接主机 Agent，数据在 Flutter 原生界面中处理。',
-                      style: TextStyle(color: V.muted, fontSize: 12, height: 1.5),
+                      style: TextStyle(
+                        color: V.muted,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
                     ),
                   ),
                 ],
@@ -171,10 +171,7 @@ class TerminalToolsScreen extends StatelessWidget {
                               const SizedBox(height: 3),
                               Text(
                                 tool.detail,
-                                style: TextStyle(
-                                  color: V.muted,
-                                  fontSize: 11,
-                                ),
+                                style: TextStyle(color: V.muted, fontSize: 11),
                               ),
                             ],
                           ),

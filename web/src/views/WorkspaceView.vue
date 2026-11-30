@@ -147,6 +147,7 @@ const search = ref(""),
   sessionSearch = ref(""),
   sidebarOpen = ref(true),
   mobileSidebar = ref(false);
+const codeFocusMode = ref(false);
 const defaultSidebarWidth = 256;
 const sidebarWidth = ref(defaultSidebarWidth);
 let sidebarResizeCleanup: (() => void) | undefined;
@@ -1400,6 +1401,7 @@ function activePaneTree() {
 }
 function activate(id: string) {
   activeCodeTabID.value = "";
+  codeFocusMode.value = false;
   layout.active = id;
   clearTabAttention(id);
   mobileSidebar.value = false;
@@ -1751,6 +1753,7 @@ async function closeCodeTab(id: string) {
   codeTabOrder.value = codeTabOrder.value.filter(tab => tab !== id);
   if (activeCodeTabID.value === id) {
     activeCodeTabID.value = "";
+    codeFocusMode.value = false;
     if (source && layout.tabs.includes(source)) activate(source);
     else if (codeTabOrder.value.length) activateCodeTab(codeTabOrder.value.at(-1)!);
     else if (layout.active) activate(layout.active);
@@ -1761,6 +1764,9 @@ function returnToCodeTerminal(id: string) {
   if (source && layout.tabs.includes(source)) activate(source);
   else if (layout.active) activate(layout.active);
   else ElMessage.info("原终端标签已关闭，可以从主机列表重新连接");
+}
+function setCodeFocusMode(value: boolean) {
+  codeFocusMode.value = Boolean(value && activeCodeTabID.value);
 }
 async function openPaneCode() {
   if (openingCode.value || !layout.active) return;
@@ -2816,6 +2822,12 @@ watch(
     void nextTick(scrollActiveTabIntoView);
   },
 );
+watch(
+  [activeCodeTabID, locked],
+  ([id, isLocked]) => {
+    if (!id || isLocked) codeFocusMode.value = false;
+  },
+);
 onMounted(() => {
   try {
     const savedWidth = Number(localStorage.getItem("velin-sidebar-width"));
@@ -2848,7 +2860,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="workspace-shell" @click="closeContextMenus">
+  <main
+    class="workspace-shell"
+    :class="{ 'code-focus-mode': codeFocusMode }"
+    @click="closeContextMenus"
+  >
     <nav
       :inert="locked || undefined"
       class="app-rail desktop-only"
@@ -3450,7 +3466,7 @@ onBeforeUnmount(() => {
           >新增主机</el-button
         >
       </div>
-      <CodeWorkspace v-for="id in codeTabOrder" v-show="!locked && activeCodeTabID === id" :key="id" :ref="value => setCodeWorkspaceRef(id, value)" :host="codeTabs[id].host" :session-id="codeTabs[id].sessionID" :root-path="codeTabs[id].path" :visible="activeCodeTabID === id" :locked="locked" @dirty="codeTabs[id].dirty = $event" @terminal="returnToCodeTerminal(id)" @files="openCodeFiles(id, $event)" @dock="(target, resizing) => { codeTerminalTargets[id] = target; codeTerminalResizing[id] = resizing; }" />
+      <CodeWorkspace v-for="id in codeTabOrder" v-show="!locked && activeCodeTabID === id" :key="id" :ref="value => setCodeWorkspaceRef(id, value)" :host="codeTabs[id].host" :session-id="codeTabs[id].sessionID" :root-path="codeTabs[id].path" :visible="activeCodeTabID === id" :locked="locked" :focus-mode="codeFocusMode" @dirty="codeTabs[id].dirty = $event" @terminal="returnToCodeTerminal(id)" @files="openCodeFiles(id, $event)" @focus-mode="setCodeFocusMode" @dock="(target, resizing) => { codeTerminalTargets[id] = target; codeTerminalResizing[id] = resizing; }" />
       <div
         v-if="!locked && !activeCodeTabID && activeTree && !desktopTabs[layout.active || '']"
         class="mobile-keybar"

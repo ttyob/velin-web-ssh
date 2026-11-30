@@ -186,6 +186,12 @@
 .code-activity-bar button { position: relative; width: 42px; height: 44px; border-radius: 0; }
 .code-activity-bar button.active { background: var(--surface-2); box-shadow: inset 2px 0 var(--accent); }
 .code-activity-bar i { position: absolute; right: 3px; bottom: 4px; min-width: 14px; padding: 0 2px; border-radius: 7px; background: var(--surface-2); color: var(--text); font: normal 9px/14px inherit; }
+.code-activity-bar .code-focus-toggle { height: 40px; margin-top: auto; margin-bottom: 6px; border-top: 1px solid var(--line); border-radius: 0; }
+.code-activity-bar .code-focus-toggle::after { content: attr(data-label); position: absolute; z-index: 20; left: calc(100% + 7px); top: 50%; width: max-content; padding: 5px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface-2); color: var(--text); box-shadow: 0 5px 16px #0004; font-size: 11px; line-height: 1.4; pointer-events: none; opacity: 0; transform: translate(3px, -50%); transition: opacity .12s ease, transform .12s ease; }
+.code-activity-bar .code-focus-toggle:hover::after, .code-activity-bar .code-focus-toggle:focus-visible::after { opacity: 1; transform: translate(0, -50%); }
+.workspace-shell.code-focus-mode > .app-rail,
+.workspace-shell.code-focus-mode > .sidebar,
+.workspace-shell.code-focus-mode > .workspace-main > .tabbar { display: none !important; }
 .code-side-panel { display: flex; flex-direction: column; flex: 0 0 260px; width: 260px; min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line); background: var(--surface); }
 .code-panel-title { display: flex; align-items: center; gap: 2px; padding: 0 7px 0 14px; min-height: 35px; flex-shrink: 0; }
 .code-panel-title strong { color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: .04em; }
@@ -364,6 +370,7 @@
 .code-branch-search span { font: 9px var(--font-mono, monospace); }
 .code-branch-groups { display: grid; max-height: min(360px, 50vh); overflow-y: auto; }
 .code-branch-group { display: grid; gap: 1px; padding: 2px 0; }
+.code-branch-group:first-child { padding-top: 3px; }
 .code-branch-group + .code-branch-group { margin-top: 2px; padding-top: 4px; border-top: 1px solid var(--line); }
 .code-branch-group h4 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 7px 3px; color: var(--muted); font-size: 10px; font-weight: 500; }
 .code-branch-group h4 small { font: inherit; color: var(--text-soft, var(--muted)); }
@@ -427,6 +434,10 @@ html.code-panel-dragging, html.code-panel-dragging * { cursor: col-resize !impor
 .code-recovery-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text); }
 .code-recovery-banner > span { flex: 1; min-width: 200px; }
 .code-recovery-banner button { border: 1px solid var(--line-strong, var(--line)); }
+.code-refresh-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 5px 12px; border-bottom: 1px solid color-mix(in srgb, var(--icon-warm) 42%, var(--line)); background: color-mix(in srgb, var(--icon-warm) 8%, var(--surface)); color: var(--text); font-size: 11px; }
+.code-refresh-notice > svg { flex: 0 0 auto; color: var(--icon-warm); }
+.code-refresh-notice > span { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.code-refresh-notice > button { flex: 0 0 auto; border: 1px solid var(--line-strong, var(--line)); background: var(--surface-2); color: var(--text); }
 .code-project-search { padding: 4px 10px 16px; min-height: 0; overflow: auto; }
 .code-project-search form { display: grid; gap: 7px; }
 .code-search-query { display: flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }

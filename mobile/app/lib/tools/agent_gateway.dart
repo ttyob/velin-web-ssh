@@ -4,6 +4,116 @@ import 'dart:io';
 import 'package:uuid/uuid.dart';
 import '../core/remote_api.dart';
 
+enum AgentConversationMode { cli, model }
+
+class AiConversationCapability {
+  final bool available;
+  final String cli, label, reason, directory;
+  final bool inputAvailable, supportsFiles, supportsModel, supportsEffort;
+
+  const AiConversationCapability({
+    required this.available,
+    this.cli = '',
+    this.label = '',
+    this.reason = '',
+    this.directory = '',
+    this.inputAvailable = false,
+    this.supportsFiles = false,
+    this.supportsModel = false,
+    this.supportsEffort = false,
+  });
+
+  factory AiConversationCapability.fromJson(Object? value) {
+    final json = value is Map
+        ? Map<String, dynamic>.from(value)
+        : <String, dynamic>{};
+    return AiConversationCapability(
+      available: json['available'] == true,
+      cli: json['cli'] as String? ?? '',
+      label: json['label'] as String? ?? '',
+      reason: json['reason'] as String? ?? '',
+      directory: json['directory'] as String? ?? '',
+      inputAvailable: json['inputAvailable'] == true,
+      supportsFiles: json['supportsFiles'] == true,
+      supportsModel: json['supportsModel'] == true,
+      supportsEffort: json['supportsEffort'] == true,
+    );
+  }
+}
+
+class AgentModelInfo {
+  final String id, ownedBy;
+  final int contextWindow, maxOutputTokens;
+  final List<String> reasoningEfforts;
+
+  const AgentModelInfo({
+    required this.id,
+    this.ownedBy = '',
+    this.contextWindow = 0,
+    this.maxOutputTokens = 0,
+    this.reasoningEfforts = const [],
+  });
+
+  factory AgentModelInfo.fromJson(Map<String, dynamic> json) => AgentModelInfo(
+    id: json['id'] as String? ?? '',
+    ownedBy: json['ownedBy'] as String? ?? '',
+    contextWindow: (json['contextWindow'] as num?)?.toInt() ?? 0,
+    maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt() ?? 0,
+    reasoningEfforts: (json['reasoningEfforts'] as List? ?? const [])
+        .whereType<String>()
+        .where((value) => const ['low', 'medium', 'high'].contains(value))
+        .toList(),
+  );
+}
+
+class AgentModelCatalog {
+  final String defaultModel, warning;
+  final List<AgentModelInfo> models;
+
+  const AgentModelCatalog({
+    this.defaultModel = '',
+    this.warning = '',
+    this.models = const [],
+  });
+
+  factory AgentModelCatalog.fromJson(Object? value) {
+    final json = value is Map
+        ? Map<String, dynamic>.from(value)
+        : <String, dynamic>{};
+    return AgentModelCatalog(
+      defaultModel: json['defaultModel'] as String? ?? '',
+      warning: json['warning'] as String? ?? '',
+      models: (json['models'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (item) => AgentModelInfo.fromJson(Map<String, dynamic>.from(item)),
+          )
+          .where((item) => item.id.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+bool isInteractiveShellCommand(String value) {
+  var name = value.trim().toLowerCase();
+  if (name.startsWith('-')) name = name.substring(1);
+  name = name.split(RegExp(r'[\\/]')).last;
+  if (name.endsWith('.exe')) name = name.substring(0, name.length - 4);
+  return const {
+    'sh',
+    'bash',
+    'zsh',
+    'fish',
+    'dash',
+    'ksh',
+    'mksh',
+    'ash',
+    'busybox',
+    'pwsh',
+    'powershell',
+  }.contains(name);
+}
+
 class AgentCommandProposal {
   final String id, command, reason;
   final bool requiresApproval;
@@ -92,8 +202,9 @@ class AgentGateway {
   /// The chat itself is a normal API request. Keeping it off the private SSH
   /// WebSocket avoids a second connection just to ask for a completion.
   Future<AgentReply> chatOnly(
-    List<Map<String, String>> history, {
+    List<Map<String, dynamic>> history, {
     String model = '',
+    String reasoningEffort = '',
     String conversationID = '',
     required void Function(String) onDelta,
   }) async {
@@ -103,6 +214,7 @@ class AgentGateway {
       data: {
         'messages': history,
         if (model.isNotEmpty) 'model': model,
+        if (reasoningEffort.isNotEmpty) 'reasoningEffort': reasoningEffort,
         'backend': 'native',
         if (sessionID.isNotEmpty) 'sessionID': sessionID,
         if (conversationID.isNotEmpty) 'conversationID': conversationID,
@@ -116,7 +228,7 @@ class AgentGateway {
   }
 
   Future<AgentReply> chat(
-    List<Map<String, String>> history, {
+    List<Map<String, dynamic>> history, {
     String model = '',
     String conversationID = '',
     required void Function(String) onDelta,
@@ -138,8 +250,9 @@ class AgentGateway {
   Future<AgentCommandResult> command(
     String command, {
     required void Function(String) onDelta,
+    bool sessionScoped = true,
   }) async {
-    if (sessionID.isEmpty) {
+    if (sessionID.isEmpty || !sessionScoped) {
       final result = await _request('command', {'command': command}, onDelta);
       return AgentCommandResult(
         output: result['output'] as String? ?? '',
@@ -162,6 +275,29 @@ class AgentGateway {
       error: result['error'] as String? ?? '',
     );
   }
+
+  Future<AiConversationCapability> conversationCapability() async =>
+      AiConversationCapability.fromJson(
+        await api.request('/api/sessions/$sessionID/ai-conversation'),
+      );
+
+  Future<void> sendConversationInput(String text) async {
+    await api.request(
+      '/api/sessions/$sessionID/ai-conversation/input',
+      method: 'POST',
+      data: {'text': text},
+    );
+  }
+
+  Future<Map<String, dynamic>> conversationScreen() async {
+    final value = await api.request(
+      '/api/sessions/$sessionID/ai-conversation/screen',
+    );
+    return value is Map ? Map<String, dynamic>.from(value) : const {};
+  }
+
+  Future<AgentModelCatalog> models() async =>
+      AgentModelCatalog.fromJson(await api.request('/api/agent/models'));
 
   /// Direct API command execution for native tool actions. Agent chat still
   /// uses [command] so streamed output can be shown while it is running.

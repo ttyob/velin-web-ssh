@@ -103,8 +103,8 @@ packaging/fnos/build.sh
 构建脚本默认构建当前主机架构，也可以显式指定架构：
 
 ```bash
-VELIN_FNOS_VERSION=0.3.54 VELIN_FNOS_ARCH=amd64 packaging/fnos/build.sh
-VELIN_FNOS_VERSION=0.3.54 VELIN_FNOS_ARCH=arm64 packaging/fnos/build.sh
+VELIN_FNOS_VERSION=0.3.62 VELIN_FNOS_ARCH=amd64 packaging/fnos/build.sh
+VELIN_FNOS_VERSION=0.3.62 VELIN_FNOS_ARCH=arm64 packaging/fnos/build.sh
 ```
 
 忘记 fnOS 原生应用的管理员密码时，通过 SSH 登录 NAS 后执行：
@@ -168,7 +168,7 @@ Jeex Terminal 默认读取运行目录中的 `.env`，同名系统环境变量�
 | `VELIN_ADMIN_PASSWORD` | 空 | 首次启动管理员密码 |
 | `VELIN_DATA_DIR` | `data` | 数据库、主密钥及备份的存储目录 |
 | `VELIN_COOKIE_SECURE` | `true` | 会话 Cookie 仅通过 HTTPS 发送；纯 HTTP 内网部署必须显式设置为 `false` |
-| `VELIN_EMBED_ORIGINS` | 空 | 允许嵌入 Jeex Terminal 的可信来源，多个来源用逗号分隔，例如 `https://nas.example.com` |
+| `VELIN_EMBED_ORIGINS` | 空 | 允许嵌入 Jeex Terminal 的可信来源，多个来源用逗号分隔，例如 `https://nas.example.com`；`*` 允许任意来源，仅供飞牛原生应用壳层使用 |
 | `VELIN_TRUSTED_PROXY_CIDRS` | 空 | 可信反向代理网段，只有来自这些网段的请求才会读取 `X-Real-IP` |
 | `VELIN_HOST_PORT_ADDR` | `127.0.0.1` | 主机端口代理监听地址 |
 | `VELIN_GUACD_ADDR` | `127.0.0.1:4822` | RDP 使用的 guacd 地址 |
@@ -180,7 +180,7 @@ Jeex Terminal 默认读取运行目录中的 `.env`，同名系统环境变量�
 | `VELIN_AI_MODEL` | 空 | AI Agent 模型名称 |
 | `VELIN_AI_API_KEY` | 空 | AI API Key |
 
-公网部署请使用 Caddy、Nginx 等反向代理提供 HTTPS；同时通过防火墙限制外部直接访问 `8377` 端口。配置内嵌页面时只填写明确的 `VELIN_EMBED_ORIGINS`，不要使用通配来源。反向代理必须覆盖而不是追加 `X-Real-IP`，并将代理网段写入 `VELIN_TRUSTED_PROXY_CIDRS`。guacd 没有认证能力，Compose 已将其限制在 `127.0.0.1:4822`，不要将该端口暴露到公网。Compose 会自动为 Jeex Terminal 和 guacd 共享 RDP 磁盘映射目录。
+公网部署请使用 Caddy、Nginx 等反向代理提供 HTTPS；同时通过防火墙限制外部直接访问 `8377` 端口。飞牛原生应用包默认设置 `VELIN_EMBED_ORIGINS=*` 以兼容应用中心弹窗；安装向导填写明确来源后只放行这些来源。Docker 和普通安装默认禁止嵌入，配置内嵌页面时应填写明确来源，不要把 `*` 用于公网入口。反向代理必须覆盖而不是追加 `X-Real-IP`，并将代理网段写入 `VELIN_TRUSTED_PROXY_CIDRS`。guacd 没有认证能力，Compose 已将其限制在 `127.0.0.1:4822`，不要将该端口暴露到公网。Compose 会自动为 Jeex Terminal 和 guacd 共享 RDP 磁盘映射目录。
 
 ### 内嵌 Tailscale
 

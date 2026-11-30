@@ -46,6 +46,18 @@ func TestChatReturnsCommandProposal(t *testing.T) {
 	}
 }
 
+func TestModelReasoningEffortsRequireProviderMetadata(t *testing.T) {
+	if got := modelReasoningEfforts(map[string]any{"id": "plain"}); len(got) != 0 {
+		t.Fatalf("plain model invented reasoning efforts: %v", got)
+	}
+	got := modelReasoningEfforts(map[string]any{
+		"supported_reasoning_efforts": []any{"low", "HIGH", "invalid", "high"},
+	})
+	if strings.Join(got, ",") != "low,high" {
+		t.Fatalf("reasoning efforts=%v, want low,high", got)
+	}
+}
+
 func TestChatStreamReturnsDeltasAndReassemblesToolCalls(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {

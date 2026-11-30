@@ -2,7 +2,11 @@ package tailnet
 
 import (
 	"context"
+	"errors"
+	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ttyob/velin-web-ssh/internal/config"
 )
@@ -24,5 +28,133 @@ func TestManagerIsDisabledUntilApplied(t *testing.T) {
 	}
 	if status.Enabled || status.State != "disabled" {
 		t.Fatalf("status=%+v", status)
+	}
+}
+
+type dialCall struct {
+	route   string
+	network string
+	address string
+}
+
+func TestDialContextPrefersDirectForLocalAddress(t *testing.T) {
+	manager, calls := testDialManager(false, nil)
+	conn, err := manager.DialContext(context.Background(), "tcp", "192.168.100.10:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertRoutes(t, calls, "direct")
+}
+
+func TestDialContextFallsBackToTailscaleForLocalAddress(t *testing.T) {
+	manager, calls := testDialManager(true, map[string]error{"direct": errors.New("no route")})
+	conn, err := manager.DialContext(context.Background(), "tcp", "192.168.100.10:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertRoutes(t, calls, "direct", "tailscale")
+}
+
+func TestDialContextPrefersTailscaleForPublicAddress(t *testing.T) {
+	manager, calls := testDialManager(true, nil)
+	conn, err := manager.DialContext(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertRoutes(t, calls, "tailscale")
+}
+
+func TestDialContextFallsBackToDirectForPublicAddress(t *testing.T) {
+	manager, calls := testDialManager(true, map[string]error{"tailscale": errors.New("tailnet offline")})
+	conn, err := manager.DialContext(context.Background(), "tcp", "203.0.113.8:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertRoutes(t, calls, "tailscale", "direct")
+}
+
+func TestDialContextUsesOnlyDirectWhenTailscaleIsDisabled(t *testing.T) {
+	manager, calls := testDialManager(false, nil)
+	conn, err := manager.DialContext(context.Background(), "tcp", "example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	assertRoutes(t, calls, "direct")
+}
+
+func TestDialContextStopsAfterCancellation(t *testing.T) {
+	manager, calls := testDialManager(true, nil)
+	manager.directDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		*calls = append(*calls, dialCall{route: "direct", network: network, address: address})
+		<-ctx.Done()
+		time.Sleep(15 * time.Millisecond)
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := manager.DialContext(ctx, "tcp", "10.0.0.2:22")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error=%v, want context deadline exceeded", err)
+	}
+	assertRoutes(t, calls, "direct")
+}
+
+func TestIsLocalAddress(t *testing.T) {
+	for _, test := range []struct {
+		address string
+		local   bool
+	}{
+		{"192.168.100.10:22", true},
+		{"10.1.2.3:22", true},
+		{"172.16.0.2:22", true},
+		{"[fd00::1]:22", true},
+		{"[fe80::1%eth0]:22", true},
+		{"8.8.8.8:53", false},
+		{"example.com:443", false},
+	} {
+		if got := isLocalAddress(test.address); got != test.local {
+			t.Errorf("isLocalAddress(%q)=%v, want %v", test.address, got, test.local)
+		}
+	}
+}
+
+func testDialManager(enabled bool, failures map[string]error) (*Manager, *[]dialCall) {
+	calls := &[]dialCall{}
+	manager := &Manager{enabled: enabled}
+	manager.directDial = recordingDial("direct", calls, failures)
+	if enabled {
+		manager.tailDial = recordingDial("tailscale", calls, failures)
+	}
+	return manager, calls
+}
+
+func recordingDial(route string, calls *[]dialCall, failures map[string]error) dialFunc {
+	return func(_ context.Context, network, address string) (net.Conn, error) {
+		*calls = append(*calls, dialCall{route: route, network: network, address: address})
+		if err := failures[route]; err != nil {
+			return nil, err
+		}
+		client, server := net.Pipe()
+		_ = server.Close()
+		return client, nil
+	}
+}
+
+func assertRoutes(t *testing.T, calls *[]dialCall, want ...string) {
+	t.Helper()
+	got := make([]string, 0, len(*calls))
+	for _, call := range *calls {
+		if call.network != "tcp" || !strings.Contains(call.address, ":") {
+			t.Errorf("unexpected dial call: %+v", call)
+		}
+		got = append(got, call.route)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("routes=%v, want %v", got, want)
 	}
 }

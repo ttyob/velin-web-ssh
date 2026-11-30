@@ -17,8 +17,13 @@ class AuthBrand extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      Image.asset('assets/brand/logo-white.png', width: 46, height: 46,
-          fit: BoxFit.contain, excludeFromSemantics: true),
+      Image.asset(
+        'assets/brand/logo-white.png',
+        width: 46,
+        height: 46,
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+      ),
       const SizedBox(width: 12),
       Expanded(
         child: ShaderMask(

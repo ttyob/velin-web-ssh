@@ -105,21 +105,34 @@ class RemoteApi {
     final uri = endpoint(
       path,
     ).replace(queryParameters: query?.map((k, v) => MapEntry(k, '$v')));
-    final response = await _dio.requestUri<dynamic>(
-      uri,
-      data: data,
-      cancelToken: cancel,
-      onSendProgress: onProgress,
-      options: Options(
-        method: method,
-        headers: {
-          'Cookie': cookieHeader(uri),
-          'User-Agent': 'Jeex-Terminal-Mobile/0.1',
-          if (_csrf != null && method != 'GET') 'X-CSRF-Token': _csrf,
-          ...?headers,
-        },
-      ),
-    );
+    late final Response<dynamic> response;
+    try {
+      response = await _dio.requestUri<dynamic>(
+        uri,
+        data: data,
+        cancelToken: cancel,
+        onSendProgress: onProgress,
+        options: Options(
+          method: method,
+          headers: {
+            'Cookie': cookieHeader(uri),
+            'User-Agent': 'Jeex-Terminal-Mobile/0.1',
+            if (_csrf != null && method != 'GET') 'X-CSRF-Token': _csrf,
+            ...?headers,
+          },
+        ),
+      );
+    } on DioException catch (error) {
+      final detail = switch (error.type) {
+        DioExceptionType.connectionTimeout => '连接服务超时',
+        DioExceptionType.sendTimeout => '发送请求超时',
+        DioExceptionType.receiveTimeout => '等待服务响应超时',
+        DioExceptionType.cancel => '请求已取消',
+        DioExceptionType.connectionError => '无法连接服务',
+        _ => '网络请求失败',
+      };
+      throw ApiFailure(0, 'network_error', detail, {'reason': '$error'});
+    }
     await _capture(response);
     final body = response.data;
     if ((response.statusCode ?? 500) >= 400 ||
@@ -150,11 +163,24 @@ class RemoteApi {
           ].contains(code)) {
         onAccessRequired?.call(code);
       }
+      final status = response.statusCode ?? 500;
+      final message = details['message'] as String?;
+      final contentType =
+          response.headers.value(Headers.contentTypeHeader)?.toLowerCase() ??
+          '';
+      final responseText = body is String ? body.trimLeft().toLowerCase() : '';
+      final returnedHTML =
+          contentType.contains('text/html') ||
+          responseText.startsWith('<!doctype html') ||
+          responseText.startsWith('<html');
+      final fallbackMessage = returnedHTML
+          ? '服务返回了网页 HTTP $status，请检查服务地址是否指向 Jeex Terminal 后端'
+          : '服务返回 HTTP $status，但未提供原因';
       throw ApiFailure(
-        response.statusCode ?? 500,
+        status,
         code,
-        details['message'] as String? ?? '服务请求失败',
-        details,
+        message == null || message.trim().isEmpty ? fallbackMessage : message,
+        {...details, if (returnedHTML) 'responseFormat': 'html'},
       );
     }
     return body;
@@ -384,6 +410,24 @@ class RemoteApi {
         'trustFingerprint': trust,
         'passphrase': passphrase,
       },
+    );
+  }
+
+  /// Restores a persisted tmux session so server-side tools can inspect it.
+  /// No terminal subscription is opened, keeping this suitable for capability
+  /// checks from the AI conversation picker.
+  Future<void> restoreForInspection(RemoteSession session) async {
+    if (session.mode != 'tmux') {
+      throw ApiFailure(
+        409,
+        'session_not_restorable',
+        '普通 SSH 会话返回后无法恢复，请从终端重新打开会话',
+      );
+    }
+    await request(
+      '/api/sessions/${session.id}/restore',
+      method: 'POST',
+      data: null,
     );
   }
 

@@ -244,6 +244,37 @@ func TestSameOriginRejectsCrossOriginWebSocket(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersHonorEmbedOrigins(t *testing.T) {
+	tests := []struct {
+		name       string
+		path       string
+		origins    []string
+		wantCSP    string
+		wantXFrame string
+	}{
+		{name: "deny by default", path: "/", wantCSP: "frame-ancestors 'none'", wantXFrame: "DENY"},
+		{name: "trusted origin", path: "/", origins: []string{"https://nas.example.com"}, wantCSP: "frame-ancestors https://nas.example.com"},
+		{name: "fnOS wildcard", path: "/", origins: []string{"*"}, wantCSP: "frame-ancestors *"},
+		{name: "API never framed", path: "/api/health/ready", origins: []string{"*"}, wantCSP: "sandbox; default-src 'none'; frame-ancestors 'none'", wantXFrame: "DENY"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			api := &API{cfg: config.Config{EmbedOrigins: test.origins}}
+			handler := api.securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://velin.example"+test.path, nil))
+			if csp := recorder.Header().Get("Content-Security-Policy"); !strings.Contains(csp, test.wantCSP) {
+				t.Fatalf("CSP=%q, want %q", csp, test.wantCSP)
+			}
+			if got := recorder.Header().Get("X-Frame-Options"); got != test.wantXFrame {
+				t.Fatalf("X-Frame-Options=%q, want %q", got, test.wantXFrame)
+			}
+		})
+	}
+}
+
 func TestClientIPDoesNotTrustUnconfiguredForwardedHeader(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "http://velin.example/api/auth/login", nil)
 	request.RemoteAddr = "127.0.0.1:1234"

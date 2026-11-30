@@ -101,6 +101,46 @@ void main() {
     await server.close(force: true);
   });
   test(
+    'HTML 404 identifies a service address routed to the wrong site',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final subscription = server.listen((request) async {
+        await request.drain<void>();
+        request.response.statusCode = HttpStatus.notFound;
+        request.response.headers.contentType = ContentType.html;
+        request.response.write('<html><body>Not Found</body></html>');
+        await request.response.close();
+      });
+      final api = RemoteApi(
+        Uri.parse('http://127.0.0.1:${server.port}/'),
+        'tester',
+      );
+      try {
+        await expectLater(
+          api.request('/api/sessions'),
+          throwsA(
+            isA<ApiFailure>()
+                .having((error) => error.status, 'status', 404)
+                .having(
+                  (error) => error.message,
+                  'message',
+                  contains('服务地址是否指向 Jeex Terminal 后端'),
+                )
+                .having(
+                  (error) => error.details['responseFormat'],
+                  'responseFormat',
+                  'html',
+                ),
+          ),
+        );
+      } finally {
+        api.close();
+        await subscription.cancel();
+        await server.close(force: true);
+      }
+    },
+  );
+  test(
     'service address rejects embedded credentials and keeps path prefixes',
     () {
       expect(() => serviceURI('ftp://example.com'), throwsFormatException);
@@ -112,6 +152,45 @@ void main() {
         serviceURI('https://example.com/velin').resolve('api/csrf').path,
         '/velin/api/csrf',
       );
+    },
+  );
+  test(
+    'inspection restores tmux without opening a terminal subscription',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final paths = <String>[];
+      final subscription = server.listen((request) async {
+        paths.add(request.uri.path);
+        await request.drain<void>();
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/api/csrf') {
+          request.response.write('{"token":"csrf"}');
+        } else {
+          expect(request.contentLength, 0);
+          request.response.write('{"id":"session-a","status":"attached"}');
+        }
+        await request.response.close();
+      });
+      final api = RemoteApi(
+        Uri.parse('http://127.0.0.1:${server.port}/'),
+        'tester',
+      );
+      try {
+        await api.restoreForInspection(
+          const RemoteSession(
+            id: 'session-a',
+            hostID: 'host-a',
+            name: 'Codex task',
+            status: 'background',
+          ),
+        );
+        expect(paths, ['/api/csrf', '/api/sessions/session-a/restore']);
+        expect(paths, isNot(contains('/ws/sessions/session-a')));
+      } finally {
+        api.close();
+        await subscription.cancel();
+        await server.close(force: true);
+      }
     },
   );
 }

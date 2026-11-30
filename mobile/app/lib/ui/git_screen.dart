@@ -151,7 +151,12 @@ class GitTask {
     if (details.isEmpty || details.contains(reason)) {
       return reason;
     }
-    if (RegExp(r'^Process exited with status \d+$', caseSensitive: false).hasMatch(reason)) return details;
+    if (RegExp(
+      r'^Process exited with status \d+$',
+      caseSensitive: false,
+    ).hasMatch(reason)) {
+      return details;
+    }
     if (reason.contains(details)) return reason;
     return '$reason\n$details';
   }

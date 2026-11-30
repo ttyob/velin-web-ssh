@@ -39,6 +39,25 @@ export interface GitTaskVerification {
   verification: string;
 }
 
+export interface GitMergeStage { mode: string; oid: string }
+export interface GitMergeStages { base?: GitMergeStage; ours?: GitMergeStage; theirs?: GitMergeStage }
+export type GitMergeConflictType = "both_modified" | "both_added" | "both_deleted" | "add_delete" | "modify_delete" | "unknown";
+export interface GitMergeFile {
+  path: string;
+  status: string;
+  conflictType: GitMergeConflictType;
+  stages: GitMergeStages;
+  binary: boolean;
+}
+export interface GitMergeSession {
+  operation: "merge" | "rebase" | "cherry-pick" | "revert" | "";
+  branch: string;
+  incoming: string;
+  files: GitMergeFile[];
+  total: number;
+  remaining: number;
+}
+
 export interface GitBranchOverviewCommit { hash: string; subject: string }
 export interface GitBranchOverviewBranch { name: string; remote?: string; remoteName?: string; default?: boolean; current?: boolean; upstream?: string; ahead: number; behind: number; commits?: GitBranchOverviewCommit[] }
 export interface GitBranchMergePreview { source: string; target: string; ahead: number; behind: number; commits: GitBranchOverviewCommit[] }
@@ -90,6 +109,9 @@ export function createRemoteGit(hostID: string) {
     },
     files: async (root: string, limit = 20000, signal?: AbortSignal) => api<{ root: string; files: string[]; limited: boolean }>(`${base}/workspace-files?${new URLSearchParams({ root, limit: String(limit) })}`, { signal }),
     blob: (repository: string, path: string, revision: "HEAD" | "0") => api<{ content: string; exists: boolean }>(`${base}/git-text?${new URLSearchParams({ repository, path, revision })}`),
+    mergeSession: (repository: string) => api<GitMergeSession>(`${base}/git-merge?${new URLSearchParams({ repository })}`),
+    mergeStages: (repository: string, path: string) => api<{ stages: GitMergeStages; fingerprint: string; worktreeVersion: string }>(`${base}/git-merge/stages?${new URLSearchParams({ repository, path })}`),
+    resolveMerge: (repository: string, input: { path: string; resolution: "content" | "ours" | "theirs" | "delete"; content?: string; expectedVersion?: string; expectedStages: GitMergeStages; expectedFingerprint?: string }) => api<{ ok: boolean }>(`${base}/git-merge/resolve`, { method: "POST", body: json({ repository, ...input }) }),
     fileInfo: (repository: string, path: string, revision: "HEAD" | "0") => api<DiffFileInfo>(`${base}/git-text?${new URLSearchParams({ repository, path, revision, mode: "info" })}`),
     imageURL: (repository: string, path: string, revision: "HEAD" | "0") => `${base}/git-text?${new URLSearchParams({ repository, path, revision, mode: "image" })}`,
     stage: (root: string, path?: string) => command(root, path ? `add -- ${shellQuote(path)}` : "add -A"),
@@ -132,6 +154,8 @@ export function createRemoteGit(hostID: string) {
       method: "POST", body: json({ repository: root, action, ...input }),
     }),
     taskStatus: (taskID: string) => api<GitTask>(`/api/hosts/${encodeURIComponent(hostID)}/agent/git-task/${encodeURIComponent(taskID)}`),
+    discardPath: (root: string, path: string, originalPath?: string) => command(root,
+      `restore --worktree --source=HEAD -- ${shellQuote(path)}${originalPath && originalPath !== path ? ` ${shellQuote(originalPath)}` : ''}`),
     taskHistory: (root: string, limit = 50, filters: { status?: string; action?: string } = {}) => {
       const query = new URLSearchParams({ repository: root, limit: String(limit) });
       if (filters.status) query.set("status", filters.status);

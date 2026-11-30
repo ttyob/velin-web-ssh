@@ -273,6 +273,14 @@
   font: 11.5px var(--font-mono);
 }
 .sx-meta a { color: var(--accent-strong); }
+.sx-tailscale-error {
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, #ef4444 34%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, #ef4444 9%, transparent);
+  color: #ef4444;
+  overflow-wrap: anywhere;
+}
 .sx-list { border-top: 1px solid var(--line); }
 .sx-row {
   display: flex;

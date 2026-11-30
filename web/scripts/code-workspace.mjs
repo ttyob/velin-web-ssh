@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, lstat, writeFile, rm, symlink, rename, cp } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,6 +71,7 @@ try {
   let directoryUnavailable = false
   let aiConfigured = false
   let delayedStatus = false, statusStarted, releaseStatus
+  let delayedBranchOverview = false, branchOverviewStarted, releaseBranchOverview
   let delayedCommit = false, commitStarted, releaseCommit
   let delayedWrite = false, writeStarted, releaseWrite
   const gitTasks = new Map()
@@ -77,7 +79,7 @@ try {
     const command = (args) => execFileSync('git', ['-C', input.repository, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     if (input.action === 'fetch') command(['fetch', '--prune', ...(input.remote ? [input.remote] : [])])
     else if (input.action === 'pull') command(['pull', '--no-rebase'])
-    else if (input.action === 'push') command(input.delete && input.remote && input.branch ? ['push', input.remote, '--delete', input.branch] : input.remote && input.branch ? ['push', '--set-upstream', input.remote, input.branch] : ['push'])
+    else if (input.action === 'push') command(input.delete && input.remote && input.branch ? ['push', input.remote, '--delete', input.branch] : input.remote && input.branch ? ['push', '--set-upstream', input.remote, input.branch] : input.remote || input.branch ? (() => { throw new Error('remote and branch must be supplied together') })() : ['push'])
     else if (input.action === 'switch' || input.action === 'checkout') command([input.action, ...(input.track ? ['--track'] : []), input.branch])
     else if (input.action === 'merge') command(['merge', ...(input.mergeMode === 'no-ff' ? ['--no-ff'] : input.mergeMode === 'ff-only' ? ['--ff-only'] : []), '--no-edit', '--', input.branch])
     else if (input.action === 'create-branch') command(['switch', '-c', input.branch, '--', input.from || 'HEAD'])
@@ -86,7 +88,9 @@ try {
     else if (input.action === 'commit') {
       if (!input.stagedOnly) command(['add', '-A'])
       command(['commit', ...(input.amend ? ['--amend'] : []), '-m', input.message])
-    } else throw new Error('unsupported fixture Git task')
+    } else if (input.action === 'stash') command(['stash', 'push', '--include-untracked', '-m', input.message || 'Velin 编辑器：拉取前自动暂存'])
+    else if (input.action === 'stash-pop') command(['stash', 'pop'])
+    else throw new Error('unsupported fixture Git task')
   }
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname
@@ -109,7 +113,47 @@ try {
 	    if (delayedStatus) { delayedStatus = false; statusStarted?.(); await new Promise(resolve => { releaseStatus = resolve }) }
 	  }
 	  else if (path.endsWith('/agent/git-capabilities')) body = { version: 'git version 2.39.5', major: 2, minor: 39, capabilities: { switch: true, restore: true, pathFormat: true } }
+	  else if (path.endsWith('/agent/git-merge')) {
+	    const root = url.searchParams.get('repository')
+	    const gitDir = execFileSync('git', ['-C', root, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim()
+	    const operation = existsSync(join(gitDir, 'MERGE_HEAD')) ? 'merge' : ''
+	    const records = execFileSync('git', ['-C', root, 'ls-files', '--stage', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean)
+	    const byPath = new Map()
+	    for (const record of records) {
+	      const [meta, file] = record.split('\t'), [mode, oid, stage] = meta.split(/\s+/)
+	      if (!file || !oid || oid.startsWith('000000') || !['1', '2', '3'].includes(stage)) continue
+	      const value = byPath.get(file) || { path: file, status: 'UU', conflictType: 'both_modified', stages: {}, binary: false }
+	      value.stages[{ 1: 'base', 2: 'ours', 3: 'theirs' }[stage]] = { mode, oid }
+	      byPath.set(file, value)
+	    }
+	    body = { operation, branch: execFileSync('git', ['-C', root, 'branch', '--show-current'], { encoding: 'utf8' }).trim(), incoming: '', files: [...byPath.values()], total: byPath.size, remaining: byPath.size }
+	  }
+	  else if (path.endsWith('/agent/git-merge/stages')) {
+	    const root = url.searchParams.get('repository'), file = url.searchParams.get('path')
+	    const output = execFileSync('git', ['-C', root, 'ls-files', '--stage', '-z', '--', file], { encoding: 'utf8' }).split('\0').filter(Boolean)
+	    const stage = number => {
+	      const record = output.find(value => value.endsWith(`\t${file}`) && value.trim().split(/\s+/)[2] === String(number))
+	      if (!record) return undefined
+	      const [mode, oid] = record.split(/\s+/)
+	      return { mode, oid }
+	    }
+	    let worktreeVersion = ''
+	    try { worktreeVersion = execFileSync('git', ['-C', root, 'hash-object', '--path', file, '--', join(root, file)], { encoding: 'utf8' }).trim() } catch {}
+	    body = { stages: { base: stage(1), ours: stage(2), theirs: stage(3) }, fingerprint: digest(output.join('\0')), worktreeVersion }
+	  }
+	  else if (path.endsWith('/agent/git-merge/resolve')) {
+	    const input = request.postDataJSON(), root = input.repository, target = join(root, input.path)
+	    if (input.resolution === 'delete') { await rm(target, { force: true }); execFileSync('git', ['-C', root, 'update-index', '--force-remove', '--', input.path]) }
+	    else {
+	      const content = input.resolution === 'ours' ? execFileSync('git', ['-C', root, 'show', `:2:${input.path}`], { encoding: 'utf8' }) : input.resolution === 'theirs' ? execFileSync('git', ['-C', root, 'show', `:3:${input.path}`], { encoding: 'utf8' }) : input.content
+	      await writeFile(target, content || '')
+	      const oid = execFileSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: content || '', encoding: 'utf8' }).trim()
+	      execFileSync('git', ['-C', root, 'update-index', '--add', '--cacheinfo', `100644,${oid},${input.path}`])
+	    }
+	    body = { ok: true }
+	  }
 	  else if (path.endsWith('/agent/git-branch-overview')) {
+	    if (delayedBranchOverview) { delayedBranchOverview = false; branchOverviewStarted?.(); await new Promise(resolve => { releaseBranchOverview = resolve }) }
 	    const root = url.searchParams.get('repository')
 	    const refs = execFileSync('git', ['-C', root, 'for-each-ref', '--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(subject)', 'refs/heads', 'refs/remotes'], { encoding: 'utf8' }).split('\n').filter(Boolean)
 	    const local = [], remote = []
@@ -238,7 +282,13 @@ try {
             return { name, path: join(remotePath, name), directory: stat.isDirectory(), symlink: stat.isSymbolicLink(), size: stat.size, mode: '', modifiedAt: stat.mtime.toISOString() }
           })) }
         } else if (path.endsWith('/text')) {
-          const content = await readFile(remotePath, 'utf8')
+          let content
+          try { content = await readFile(remotePath, 'utf8') }
+          catch (error) {
+            if (error.code !== 'ENOENT') throw error
+            if (url.searchParams.get('mode') === 'info' && request.method() === 'GET') { body = { exists: false, size: 0, kind: 'text' }; return route.fulfill({ status, json: body }) }
+            throw error
+          }
           if (request.method() === 'PUT') {
             writes.push({ path: remotePath, headers: request.headers(), content: request.postData() })
             if (request.headers()['if-match'] !== `"${digest(content)}"`) { status = 409; body = { message: '远程文件已变化', code: 'file_version_conflict' } }
@@ -267,6 +317,20 @@ try {
   }
   await openCode()
   const workspace = page.locator('.code-workspace:visible')
+  const shell = page.locator('.workspace-shell')
+  const enterFocus = workspace.getByRole('button', { name: '进入专注模式', exact: true })
+  await enterFocus.click()
+  await page.locator('.workspace-shell.code-focus-mode').waitFor()
+  assert.equal(await shell.locator(':scope > .app-rail').isVisible(), false, 'focus mode hides the app rail')
+  assert.equal(await shell.locator(':scope > .sidebar').isVisible(), false, 'focus mode hides the host sidebar')
+  assert.equal(await shell.locator(':scope > .workspace-main > .tabbar').isVisible(), false, 'focus mode hides workspace tabs')
+  assert.equal(await workspace.locator('.code-activity-bar').isVisible(), true, 'focus mode keeps the editor activity bar')
+  const exitFocus = workspace.getByRole('button', { name: '退出专注模式', exact: true })
+  assert.equal(await exitFocus.getAttribute('aria-pressed'), 'true')
+  await exitFocus.click()
+  await page.locator('.workspace-shell.code-focus-mode').waitFor({ state: 'detached' })
+  assert.equal(await shell.locator(':scope > .app-rail').isVisible(), true)
+  assert.equal(await shell.locator(':scope > .workspace-main > .tabbar').isVisible(), true)
   const separator = workspace.getByRole('separator', { name: '调整侧栏宽度' })
   const initialWidth = await workspace.locator('.code-side-panel').evaluate(el => el.clientWidth)
   const handle = await separator.boundingBox()
@@ -482,7 +546,7 @@ try {
   await setDirectoryState('deep', join(repository, 'src/nested/deep'), 'true'); await treeEntry('sample.txt').waitFor()
   assert.match(await treeEntry('src').getAttribute('class'), /is-directory/)
   assert.match(await treeEntry('sample.txt').getAttribute('class'), /is-file/)
-  assert.equal(await treeEntry('src').evaluate(element => Boolean(element.querySelector('svg[class*="folder"]'))), true)
+  assert.equal(await treeEntry('src').locator('.code-folder-icon .file-type-icon[data-file-kind="folder"]').count(), 1)
   assert.equal(await treeEntry('sample.txt').locator('.file-type-icon').getAttribute('data-file-kind'), 'text')
   await setDirectoryState('src', join(repository, 'src'), 'false')
   await setDirectoryState('src', join(repository, 'src'), 'true'); await treeEntry('nested').waitFor()
@@ -814,7 +878,72 @@ try {
   const diffDialog = page.getByRole('dialog', { name: /^文件变更对比 ·/ })
   const closeDiff = async () => { await diffDialog.getByRole('button', { name: 'Close this dialog', exact: true }).click(); await diffDialog.waitFor({ state: 'hidden' }) }
   await workspace.getByRole('button', { name: '源代码管理', exact: true }).click()
-  assert.equal(await workspace.getByRole('button', { name: '更多 Git 操作', exact: true }).count(), 0)
+  assert((await workspace.getByRole('button', { name: /的更多操作/ }).count()) > 0)
+  const firstChangeMore = workspace.getByRole('button', { name: /的更多操作/ }).first()
+  await firstChangeMore.click()
+  const gitFileMenu = page.getByRole('menu', { name: /Git 文件操作 ·/ })
+  await gitFileMenu.waitFor()
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: /暂存更改|取消暂存/ }).count(), 1)
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: /放弃更改/ }).count(), 1)
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: /添加到 \.gitignore/ }).count(), 1)
+  await gitFileMenu.locator('button').first().focus(); await page.keyboard.press('Escape')
+  await gitFileMenu.waitFor({ state: 'hidden' })
+  // Exercise the destructive Git row actions against real files instead of
+  // only checking that their menu items render.
+  const stagedDiscardName = 'git-menu-staged.txt'
+  const stagedDiscardPath = join(repository, stagedDiscardName)
+  await writeFile(stagedDiscardPath, 'committed base\n')
+  // Commit only the temporary fixture. A normal `git commit` would also
+  // consume src/app.ts, which later assertions rely on remaining staged.
+  git('add', '--', stagedDiscardName); git('commit', '--only', '-m', 'Git menu discard fixture', '--', stagedDiscardName)
+  await writeFile(stagedDiscardPath, 'working content\n')
+  git('add', '--', stagedDiscardName)
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  await workspace.getByRole('button', { name: `查看已暂存 ${stagedDiscardName}`, exact: true }).waitFor()
+  const stagedDiscardRow = workspace.locator('.code-change-row').filter({ has: page.locator('.code-change-file', { hasText: stagedDiscardName }) })
+  await stagedDiscardRow.getByRole('button', { name: `查看已暂存 ${stagedDiscardName}`, exact: true }).click({ button: 'right' })
+  await gitFileMenu.getByRole('menuitem', { name: /放弃更改/ }).click()
+  await page.getByRole('dialog', { name: '放弃 Git 更改', exact: true }).getByRole('button', { name: '放弃更改', exact: true }).click()
+  await workspace.getByRole('button', { name: `查看未暂存 ${stagedDiscardName}`, exact: true }).waitFor()
+  assert.equal(await readFile(stagedDiscardPath, 'utf8'), 'working content\n', 'discarding a staged-only row must preserve the working file')
+  const unstagedDiscardRow = workspace.locator('.code-change-row').filter({ has: page.locator('.code-change-file', { hasText: stagedDiscardName }) })
+  await unstagedDiscardRow.getByRole('button', { name: `查看未暂存 ${stagedDiscardName}`, exact: true }).click({ button: 'right' })
+  await gitFileMenu.getByRole('menuitem', { name: '放弃更改', exact: true }).click()
+  await page.getByRole('dialog', { name: '放弃 Git 更改', exact: true }).getByRole('button', { name: '放弃更改', exact: true }).click()
+  await page.waitForFunction(path => !document.querySelector('.code-git-panel')?.textContent.includes(path), stagedDiscardName)
+  assert.equal(await readFile(stagedDiscardPath, 'utf8'), 'committed base\n', 'discarding an unstaged row restores HEAD')
+  await rm(stagedDiscardPath)
+  const untrackedDiscardName = 'git-menu-delete.tmp'
+  const untrackedDiscardPath = join(repository, untrackedDiscardName)
+  await writeFile(untrackedDiscardPath, 'delete this untracked file\n')
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  await workspace.getByRole('button', { name: `查看未暂存 ${untrackedDiscardName}`, exact: true }).waitFor()
+  await workspace.locator('.code-change-row').filter({ has: page.locator('.code-change-file', { hasText: untrackedDiscardName }) }).getByRole('button', { name: `查看未暂存 ${untrackedDiscardName}`, exact: true }).click({ button: 'right' })
+  await gitFileMenu.getByRole('menuitem', { name: /放弃更改（删除文件）/ }).click()
+  await page.getByRole('dialog', { name: '放弃 Git 更改', exact: true }).getByRole('button', { name: '放弃更改', exact: true }).click()
+  await page.waitForFunction(path => !document.querySelector('.code-git-panel')?.textContent.includes(path), untrackedDiscardName)
+  await assert.rejects(lstat(untrackedDiscardPath))
+  assert(fileOperations.some(operation => operation.operation === 'delete' && operation.path === untrackedDiscardPath), 'untracked discard deletes through the authorized SFTP channel')
+  const ignoredName = 'git-menu-ignored.tmp'
+  await writeFile(join(repository, ignoredName), 'ignored fixture\n')
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  await workspace.getByRole('button', { name: `查看未暂存 ${ignoredName}`, exact: true }).waitFor()
+  const ignoreRow = workspace.locator('.code-change-row').filter({ has: page.locator('.code-change-file', { hasText: ignoredName }) })
+  await ignoreRow.getByRole('button', { name: `查看未暂存 ${ignoredName}`, exact: true }).click({ button: 'right' })
+  await gitFileMenu.getByRole('menuitem', { name: /添加到 \.gitignore/ }).click()
+  await page.getByRole('dialog', { name: '添加到 .gitignore', exact: true }).getByRole('button', { name: '添加', exact: true }).click()
+  await page.waitForFunction(name => !document.querySelector('.code-git-panel')?.textContent.includes(name), ignoredName)
+  assert.equal(await readFile(join(repository, '.gitignore'), 'utf8'), `${ignoredName}\n`)
+  await rm(join(repository, ignoredName)); await rm(join(repository, '.gitignore'))
+  // Returning to the initial fixture keeps the later diff and commit checks
+  // independent of the row-action fixtures above.
+  await writeFile(application, indexed)
+  git('add', '--', 'src/app.ts')
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  await workspace.getByRole('button', { name: '查看已暂存 src/app.ts', exact: true }).waitFor()
+  await writeFile(application, working)
+  await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  await workspace.getByRole('button', { name: '查看未暂存 src/app.ts', exact: true }).waitFor()
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).waitFor()
   await workspace.getByRole('button', { name: '打开 Git 管理', exact: true }).waitFor()
   if (!await workspace.locator('.code-git-change-tree').count()) await workspace.getByRole('button', { name: '切换为按目录排列', exact: true }).first().click()
@@ -1084,9 +1213,19 @@ try {
   git('remote', 'remove', 'origin')
   await writeFile(readme, '# Project\n\nRemote code workspace.\n\nGit dialog fixture.\n')
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  const delayedFullGitStarted = new Promise(resolve => { branchOverviewStarted = resolve })
+  delayedBranchOverview = true
   await workspace.getByRole('button', { name: '打开 Git 管理', exact: true }).click()
   const fullGit = page.getByRole('dialog', { name: /^Git 管理 ·/ })
   await fullGit.waitFor()
+  // Optional branch metadata is loaded in the background. Slow or unavailable
+  // branch tracking must not leave the initial Git dialog behind its loading UI.
+  await fullGit.locator('.git-status-layout').waitFor()
+  await Promise.race([delayedFullGitStarted, new Promise((_, reject) => setTimeout(() => reject(new Error('branch overview prefetch did not start')), 12000))])
+  await fullGit.locator('.git-status-layout').waitFor()
+  assert.equal(await fullGit.locator('.git-no-repository').count(), 0, 'branch prefetch does not block the repository status view')
+  releaseBranchOverview?.()
+  await page.waitForTimeout(100)
   await fullGit.locator('.el-radio-button__inner').filter({ hasText: '提交全部' }).click()
   await fullGit.getByRole('tab', { name: '提交历史', exact: true }).click()
   assert.equal(await workspace.locator('.code-document-tab').count(), 2, 'Git management does not add editor tabs')
@@ -1139,7 +1278,7 @@ try {
   console.log('two-column Git status, AI commit messages and automatic stage-on-commit behavior verified')
   await fullGit.getByRole('tab', { name: '分支与远程', exact: true }).click()
   await fullGit.getByRole('textbox', { name: '筛选分支', exact: true }).fill('workspace')
-  assert(await fullGit.locator('[data-branch-group="current"]').count() >= 1, 'current branch group is visible before other branches')
+  assert(await fullGit.locator('[data-branch-group="recent"]').count() >= 1, 'recently used branches group is visible before other branches')
   await fullGit.getByRole('textbox', { name: '筛选分支', exact: true }).fill('')
   await fullGit.getByRole('textbox', { name: '新分支名称', exact: true }).fill('workspace-feature')
   await fullGit.getByRole('button', { name: '创建并切换', exact: true }).click()
@@ -1194,7 +1333,7 @@ try {
   const editorPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await editorPullButton.waitFor()
   await editorPullButton.click()
-  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
+  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: /拉取最新代码|暂存并拉取/, exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   await writeFile(join(repository, 'src/editor-local-change.txt'), 'local change\n')
@@ -1217,6 +1356,8 @@ try {
   await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   assert.equal(await readFile(join(repository, 'preflight-update.txt'), 'utf8'), 'preflight remote update\n')
+  assert.equal(await readFile(join(repository, 'src/editor-local-change.txt'), 'utf8'), 'local change\n', 'pulling restores local work after the automatic stash')
+  assert.equal(git('stash', 'list').trim(), '', 'a clean stash pop removes the automatic recovery entry')
   assert.equal(await workspace.getByRole('textbox', { name: '提交说明', exact: true }).inputValue(), 'pending editor commit', 'pulling keeps the pending commit message')
   // Recreate the user's case: local and remote diverge without overlapping
   // edits. A normal pull should create a merge commit rather than refusing
@@ -1324,10 +1465,14 @@ try {
   await page.getByRole('dialog', { name: '关闭合并', exact: true }).getByRole('button', { name: '取消', exact: true }).click()
   await mergeDialog.getByRole('button', { name: '保存并标记已解决', exact: true }).click()
   await mergeDialog.waitFor({ state: 'hidden' })
+  const beforeMergeCommit = git('rev-parse', 'HEAD')
   await fullGit.getByRole('button', { name: '继续合并', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.git-dialog .git-conflicts'))
   assert.equal(await readFile(join(repository, 'conflict.txt'), 'utf8'), 'current\n')
   assert.equal(git('ls-files', '-u').trim(), '')
+  assert.notEqual(git('rev-parse', 'HEAD'), beforeMergeCommit, 'continuing the merge creates the merge commit')
+  assert.match(git('log', '-1', '--pretty=%s'), /Merge branch 'conflict-feature'|合并分支/, 'the merge commit is recorded in history')
+  assert.equal(existsSync(join(repository, '.git', 'MERGE_HEAD')), false, 'MERGE_HEAD is cleared after continuing')
   await page.screenshot({ path: join(shots, 'git-workspace.png') })
   await fullGit.getByRole('button', { name: 'Close this dialog', exact: true }).click()
   await fullGit.waitFor({ state: 'hidden' })

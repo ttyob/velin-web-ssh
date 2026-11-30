@@ -110,6 +110,10 @@ func env(key, fallback string) string {
 func parseOrigins(raw string) ([]string, error) {
 	var origins []string
 	for _, value := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+		if value == "*" {
+			origins = append(origins, value)
+			continue
+		}
 		parsed, err := url.Parse(value)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
 			return nil, fmt.Errorf("VELIN_EMBED_ORIGINS contains invalid origin %q", value)

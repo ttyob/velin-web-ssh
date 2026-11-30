@@ -1,9 +1,10 @@
 export type StoredWorkspaceDraft = { workspace: string; path: string; draft: string; saved: string; version: string; updatedAt: number };
 export type WorkspaceSnapshot = { id: string; workspace: string; path: string; content: string; version: string; reason: string; createdAt: number };
 export type WorkspaceStorageUsage = { usage: number; quota: number; drafts: number; snapshots: number };
+export type StoredWorkspaceFileIndex = { workspace: string; root: string; entries: import('./remoteFiles').RemoteFileEntry[]; limited: boolean; stale: boolean; updatedAt: number };
 
 const databaseName = 'velin-editor';
-const version = 1;
+const version = 2;
 let opening: Promise<IDBDatabase> | undefined;
 let draftWrite: Promise<void> = Promise.resolve();
 
@@ -18,11 +19,28 @@ function database() {
       const db = request.result;
       if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: ['workspace', 'path'] });
       if (!db.objectStoreNames.contains('snapshots')) { const store = db.createObjectStore('snapshots', { keyPath: 'id' }); store.createIndex('workspacePath', ['workspace', 'path']); }
+      if (!db.objectStoreNames.contains('fileIndexes')) db.createObjectStore('fileIndexes', { keyPath: 'workspace' });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => { opening = undefined; reject(request.error || new Error('无法打开浏览器编辑器存储')); };
   });
   return opening;
+}
+
+export async function loadWorkspaceFileIndex(workspace: string) {
+  const db = await database(), transaction = db.transaction('fileIndexes', 'readonly');
+  return requestResult(transaction.objectStore('fileIndexes').get(workspace)) as Promise<StoredWorkspaceFileIndex | undefined>;
+}
+export async function addWorkspaceFileIndex(workspace: string, root: string, entries: import('./remoteFiles').RemoteFileEntry[], limited: boolean) {
+  const db = await database(), transaction = db.transaction('fileIndexes', 'readwrite');
+  transaction.objectStore('fileIndexes').put({ workspace, root, entries, limited, stale: false, updatedAt: Date.now() } satisfies StoredWorkspaceFileIndex);
+  await transactionDone(transaction);
+}
+export async function markWorkspaceFileIndexStale(workspace: string) {
+  const db = await database(), transaction = db.transaction('fileIndexes', 'readwrite'), store = transaction.objectStore('fileIndexes');
+  const value = await requestResult(store.get(workspace)) as StoredWorkspaceFileIndex | undefined;
+  if (value) store.put({ ...value, stale: true });
+  await transactionDone(transaction);
 }
 
 export async function listWorkspaceDrafts(workspace: string) {

@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { Minus, Plus, RotateCcw, Trash2 } from '@lucide/vue';
 import { defaultEditorSettings, editorColorThemeOptions, type EditorSettings } from '../editorPreferences';
+import { editorShortcutHelp } from '../editorKeymap';
 import type { WorkspaceStorageUsage } from '../workspaceStorage';
 const props = defineProps<{ settings: EditorSettings; usage?: WorkspaceStorageUsage; disabled?: boolean }>();
 const emit = defineEmits<{ change: [settings: EditorSettings]; clearSnapshots: [] }>();
@@ -15,6 +16,7 @@ const usageText = computed(() => {
   if (!value.usage) return `${value.drafts} 份草稿 · ${value.snapshots} 个快照`;
   return `${formatBytes(value.usage)}${value.quota ? ` / ${formatBytes(value.quota)}` : ''} · ${value.drafts} 份草稿 · ${value.snapshots} 个快照`;
 });
+const shortcutHelp = computed(() => editorShortcutHelp(props.settings.keymap));
 function formatBytes(bytes: number) { if (bytes < 1024) return `${bytes} B`; const units = ['KB', 'MB', 'GB']; let value = bytes / 1024, index = 0; while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; } return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`; }
 </script>
 <template>
@@ -32,7 +34,12 @@ function formatBytes(bytes: number) { if (bytes < 1024) return `${bytes} B`; con
       <button class="editor-preference-toggle" :aria-pressed="settings.activeLine" @click="change({ activeLine: !settings.activeLine })"><span>高亮活动行</span><small>{{ settings.activeLine ? '已开启' : '已关闭' }}</small></button>
       <button class="editor-preference-toggle" :aria-pressed="settings.scrollPastEnd" @click="change({ scrollPastEnd: !settings.scrollPastEnd })"><span>末尾滚动留白</span><small>{{ settings.scrollPastEnd ? '已开启' : '已关闭' }}</small></button>
       <button class="editor-preference-toggle" :aria-pressed="settings.autoSave" @click="change({ autoSave: !settings.autoSave })"><span>自动保存</span><small>{{ settings.autoSave ? '停止输入 1.5 秒后保存' : '仅手动保存' }}</small></button></section>
-      <details class="editor-shortcuts"><summary>PhpStorm 快捷键</summary><div><span>快速打开文件</span><kbd>Ctrl Shift N</kbd><span>最近打开</span><kbd>Ctrl E</kbd><span>查找操作</span><kbd>Ctrl Shift A</kbd><span>转到定义</span><kbd>Ctrl B</kbd><span>格式化</span><kbd>Ctrl Alt L</kbd><span>文件结构</span><kbd>Ctrl F12</kbd><span>资源管理器</span><kbd>Alt 1</kbd><span>问题面板</span><kbd>Alt 6</kbd><span>Git 面板</span><kbd>Alt 9</kbd><span>下一/上一问题</span><kbd>F8 / Shift F8</kbd><span>复制当前行</span><kbd>Ctrl D</kbd><span>注释 / 取消注释</span><kbd>Ctrl /</kbd><span>移动当前行</span><kbd>Alt ↑ / ↓</kbd><span>复制当前行到相邻位置</span><kbd>Shift Alt ↑ / ↓</kbd></div></details>
+      <section class="editor-preference-section" aria-label="快捷键与编辑体验"><header><strong>快捷键与编辑体验</strong></header>
+      <div class="editor-keymap-options" role="group" aria-label="快捷键方案"><button :aria-pressed="settings.keymap === 'phpstorm'" @click="change({ keymap: 'phpstorm' })">PhpStorm</button><button :aria-pressed="settings.keymap === 'vscode'" @click="change({ keymap: 'vscode' })">VS Code</button></div>
+      <button class="editor-preference-toggle" :aria-pressed="settings.completion" @click="change({ completion: !settings.completion })"><span>本地智能补全</span><small>{{ settings.completion ? '语言片段与当前文件符号' : '已关闭' }}</small></button>
+      <label class="editor-retained-setting"><span>保留标签编辑器</span><span class="editor-preferences-stepper"><button aria-label="减少保留编辑器" :disabled="settings.retainedEditors <= 4" @click="change({ retainedEditors: Math.max(4, settings.retainedEditors - 1) })"><Minus :size="12" /></button><b>{{ settings.retainedEditors }}</b><button aria-label="增加保留编辑器" :disabled="settings.retainedEditors >= 24" @click="change({ retainedEditors: Math.min(24, settings.retainedEditors + 1) })"><Plus :size="12" /></button></span></label>
+      </section>
+      <details class="editor-shortcuts"><summary>{{ settings.keymap === 'phpstorm' ? 'PhpStorm' : 'VS Code' }} 快捷键</summary><div><template v-for="item in shortcutHelp" :key="item.label"><span>{{ item.label }}</span><kbd>{{ item.keys }}</kbd></template><span>复制当前行</span><kbd>Ctrl D</kbd><span>注释 / 取消注释</span><kbd>Ctrl /</kbd><span>移动当前行</span><kbd>Alt ↑ / ↓</kbd><span>复制当前行到相邻位置</span><kbd>Shift Alt ↑ / ↓</kbd></div></details>
       <div class="editor-storage"><span>{{ usageText }}</span><button title="清理当前项目的文件快照" :disabled="!usage?.snapshots" @click="emit('clearSnapshots')"><Trash2 :size="12" />清理快照</button></div>
     </div>
   </el-popover>

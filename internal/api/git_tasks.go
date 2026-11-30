@@ -741,3 +741,15 @@ func gitTaskLabel(action string) string {
 	}
 	return fmt.Sprintf("Git 操作 %s", action)
 }
+
+// unstageGitPath handles repositories without a HEAD and older Git versions.
+// The HEAD probe and index update execute in one shell so callers receive one
+// deterministic command and one conflict result for the selected path.
+func unstageGitPath(repository, path string) string {
+	prefix := "git --no-optional-locks -C " + shellQuote(repository) + " --literal-pathspecs "
+	spec := "."
+	if path != "" {
+		spec = shellQuote(path)
+	}
+	return "if " + prefix + "rev-parse --verify HEAD >/dev/null 2>&1; then " + prefix + "restore --staged -- " + spec + "; else " + prefix + "rm -r --cached -- " + spec + "; fi"
+}

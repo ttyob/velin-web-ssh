@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ttyob/velin-web-ssh/internal/agent"
 	"github.com/ttyob/velin-web-ssh/internal/security"
 	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
 	"github.com/ttyob/velin-web-ssh/internal/store"
@@ -30,7 +31,35 @@ type Files interface {
 type Options struct {
 	APIBaseURL   string
 	PollInterval time.Duration
+	AI           AIService
 }
+
+// AIService is deliberately limited to focused completions. Telegram never
+// exposes the agent command tools or lets a model choose an authorized session.
+type AIService interface {
+	Configured() bool
+	Complete(context.Context, string, string) (string, error)
+}
+
+type agentAIService struct{ manager *agent.Manager }
+
+func (s agentAIService) Configured() bool {
+	return s.manager != nil && s.manager.AIConfig().Configured()
+}
+
+func (s agentAIService) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	if s.manager == nil {
+		return "", errors.New("AI model service is not configured")
+	}
+	result, err := s.manager.Complete(ctx, systemPrompt, userPrompt)
+	return strings.TrimSpace(result.Message), err
+}
+
+// NewAgentAIService adapts the workbench's configured OpenAI-compatible model.
+func NewAgentAIService(manager *agent.Manager) AIService {
+	return agentAIService{manager: manager}
+}
+
 type ConfigInput struct {
 	Enabled         bool    `json:"enabled"`
 	BotToken        string  `json:"botToken"`
@@ -38,6 +67,9 @@ type ConfigInput struct {
 	PublicURL       string  `json:"publicURL"`
 	IdleSeconds     int     `json:"idleSeconds"`
 	AutoRefreshCard bool    `json:"autoRefreshCard"`
+	AIDelegate      bool    `json:"aiDelegate"`
+	AISummary       bool    `json:"aiSummary"`
+	AISummaryPrompt string  `json:"aiSummaryPrompt"`
 }
 type config struct {
 	Enabled         bool   `json:"enabled"`
@@ -47,6 +79,9 @@ type config struct {
 	PublicURL       string `json:"publicURL"`
 	IdleSeconds     int    `json:"idleSeconds"`
 	AutoRefreshCard bool   `json:"autoRefreshCard"`
+	AIDelegate      bool   `json:"aiDelegate"`
+	AISummary       bool   `json:"aiSummary"`
+	AISummaryPrompt string `json:"aiSummaryPrompt"`
 }
 type Status struct {
 	Enabled         bool   `json:"enabled"`
@@ -56,6 +91,10 @@ type Status struct {
 	PublicURL       string `json:"publicURL"`
 	IdleSeconds     int    `json:"idleSeconds"`
 	AutoRefreshCard bool   `json:"autoRefreshCard"`
+	AIDelegate      bool   `json:"aiDelegate"`
+	AISummary       bool   `json:"aiSummary"`
+	AISummaryPrompt string `json:"aiSummaryPrompt"`
+	AIReady         bool   `json:"aiReady"`
 	State           string `json:"state"`
 	LastError       string `json:"lastError"`
 }
@@ -145,9 +184,13 @@ func (m *Module) Start() {
 }
 func (m *Module) Status() Status {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return Status{Enabled: m.cfg.Enabled, HasToken: m.cfg.Token != "", HasProxy: m.cfg.Proxy != "", Username: m.cfg.Bot.Username, PublicURL: m.cfg.PublicURL, IdleSeconds: m.cfg.IdleSeconds, AutoRefreshCard: m.cfg.AutoRefreshCard, State: m.state, LastError: m.lastError}
+	cfg, state, lastError := m.cfg, m.state, m.lastError
+	m.mu.RUnlock()
+	aiReady := m.aiConfigured()
+	return Status{Enabled: cfg.Enabled, HasToken: cfg.Token != "", HasProxy: cfg.Proxy != "", Username: cfg.Bot.Username, PublicURL: cfg.PublicURL, IdleSeconds: cfg.IdleSeconds, AutoRefreshCard: cfg.AutoRefreshCard, AIDelegate: cfg.AIDelegate, AISummary: cfg.AISummary, AISummaryPrompt: cfg.AISummaryPrompt, AIReady: aiReady, State: state, LastError: lastError}
 }
+func (m *Module) aiConfigured() bool      { return aiConfigured(m.options.AI) }
+func aiConfigured(service AIService) bool { return service != nil && service.Configured() }
 func (m *Module) setState(state, message string) {
 	m.mu.Lock()
 	m.state, m.lastError = state, message
@@ -191,6 +234,15 @@ func (m *Module) candidate(input ConfigInput) (config, string, string, error) {
 	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(input.PublicURL), "/")
 	cfg.IdleSeconds = input.IdleSeconds
 	cfg.AutoRefreshCard = input.AutoRefreshCard
+	cfg.AIDelegate = input.AIDelegate
+	cfg.AISummary = input.AISummary
+	if (cfg.AIDelegate || cfg.AISummary) && !m.aiConfigured() {
+		return cfg, "", "", errors.New("请先在设置中配置 AI 模型，再开启 Telegram AI 功能")
+	}
+	cfg.AISummaryPrompt = strings.TrimSpace(input.AISummaryPrompt)
+	if len(cfg.AISummaryPrompt) > 4000 {
+		return cfg, "", "", errors.New("AI 总结提示词不能超过 4000 个字符")
+	}
 	if cfg.IdleSeconds == 0 {
 		cfg.IdleSeconds = 90
 	}

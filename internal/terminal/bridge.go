@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -47,6 +49,87 @@ func (s *Session) BridgeDirectory(ctx context.Context) (string, error) {
 		return "", errors.New("无法获取 tmux 项目目录，请检查会话连接")
 	}
 	return strings.TrimSpace(string(data)), nil
+}
+
+// BridgeWriteFile writes through a second SFTP channel without injecting a
+// command into the interactive PTY. Agent scripts use it so prompt editing and
+// terminal echo cannot expose implementation details to attached clients.
+func (s *Session) BridgeWriteFile(ctx context.Context, remotePath string, data []byte, mode uint32) error {
+	if len(data) > 1<<20 || !strings.HasPrefix(remotePath, ".velin-") || strings.ContainsAny(remotePath, "/\\\x00\r\n") {
+		return errors.New("invalid bridge file")
+	}
+	s.mu.RLock()
+	client, closed := s.sshClient, s.closed
+	s.mu.RUnlock()
+	if closed || client == nil {
+		return errors.New("terminal connection is not available")
+	}
+	type opened struct {
+		client *sftp.Client
+		err    error
+	}
+	result := make(chan opened, 1)
+	go func() {
+		value, err := sftp.NewClient(client)
+		select {
+		case result <- opened{client: value, err: err}:
+		case <-ctx.Done():
+			if value != nil {
+				_ = value.Close()
+			}
+		}
+	}()
+	var fileClient *sftp.Client
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case value := <-result:
+		if value.err != nil {
+			return value.err
+		}
+		fileClient = value.client
+	}
+	defer fileClient.Close()
+	file, err := fileClient.OpenFile("/tmp/"+remotePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+	if err != nil {
+		return err
+	}
+	if err = file.Chmod(os.FileMode(mode)); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if _, err = file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+// BridgeRemoveFile removes an agent transport through SFTP. Normal completion
+// removes it from the sourced command; this covers submission failures and
+// request cancellation without waiting for a shell prompt.
+func (s *Session) BridgeRemoveFile(ctx context.Context, remotePath string) error {
+	if !strings.HasPrefix(remotePath, ".velin-") || strings.ContainsAny(remotePath, "/\\\x00\r\n") {
+		return errors.New("invalid bridge file")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	client, closed := s.sshClient, s.closed
+	s.mu.RUnlock()
+	if closed || client == nil {
+		return errors.New("terminal connection is not available")
+	}
+	fileClient, err := sftp.NewClient(client)
+	if err != nil {
+		return err
+	}
+	defer fileClient.Close()
+	if err = fileClient.Remove("/tmp/" + remotePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (s *Session) BridgeSnapshot(ctx context.Context, maxLines int) (BridgeSnapshot, error) {

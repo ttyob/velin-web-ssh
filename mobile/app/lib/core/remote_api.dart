@@ -6,7 +6,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'models.dart';
 
-// Only this native layer owns credentials. The terminal WebView receives bytes
+// Only this native layer owns credentials. Native terminal and tool screens
 // and display settings, never Cookies, passwords, or HTTP access.
 class RemoteApi {
   final Uri base;
@@ -160,6 +160,35 @@ class RemoteApi {
     return body;
   }
 
+  Future<List<int>> requestBytes(
+    String path, {
+    Map<String, dynamic>? query,
+    CancelToken? cancel,
+    ProgressCallback? onProgress,
+  }) async {
+    final uri = endpoint(
+      path,
+    ).replace(queryParameters: query?.map((k, v) => MapEntry(k, '$v')));
+    final response = await _dio.getUri<List<int>>(
+      uri,
+      cancelToken: cancel,
+      onReceiveProgress: onProgress,
+      options: Options(
+        responseType: ResponseType.bytes,
+        headers: {
+          'Cookie': cookieHeader(uri),
+          'User-Agent': 'Jeex-Terminal-Mobile/0.1',
+        },
+      ),
+    );
+    await _capture(response);
+    final status = response.statusCode ?? 500;
+    if (status < 200 || status >= 300 || response.data == null) {
+      throw ApiFailure(status, 'download_failed', '远端文件下载失败');
+    }
+    return response.data!;
+  }
+
   Future<Map<String, dynamic>> me() async =>
       Map<String, dynamic>.from(await request('/api/auth/me'));
   Future<Map<String, dynamic>> login(
@@ -242,7 +271,11 @@ class RemoteApi {
     final uri = endpoint(path);
     return WebSocket.connect(
       uri.replace(scheme: uri.scheme == 'https' ? 'wss' : 'ws').toString(),
-      headers: {'Cookie': cookieHeader(uri)},
+      headers: {
+        'Cookie': cookieHeader(uri),
+        'Origin': base.origin,
+        'User-Agent': 'Jeex-Terminal-Mobile-Tools/0.1',
+      },
     );
   }
 

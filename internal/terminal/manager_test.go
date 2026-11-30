@@ -99,6 +99,15 @@ func TestNormalShellDirectoryUsesMarkerWithoutInjectingShellInput(t *testing.T) 
 	}
 }
 
+func TestNormalShellForegroundCommand(t *testing.T) {
+	command := normalShellForegroundCommand("session-id")
+	for _, part := range []string{"VELIN_SESSION_ID='session-id'", "/proc/$shell/stat", "tty_nr", "/proc/$shell/comm"} {
+		if !strings.Contains(command, part) {
+			t.Fatalf("normalShellForegroundCommand missing %q: %s", part, command)
+		}
+	}
+}
+
 func TestBroadcastDoesNotDropOutputWhenSubscriberIsBusy(t *testing.T) {
 	s := &Session{subs: make(map[string]*terminalSubscriber), buffer: newRingBuffer(1 << 20)}
 	events, _, _ := s.Subscribe("client", "", 0)

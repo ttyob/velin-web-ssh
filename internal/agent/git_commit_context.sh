@@ -98,10 +98,17 @@ for file do
   fi
 done
 WORKER
-result=0
-xargs -0 sh "$tmp/worker" "$tmp" "$has_head" < "$tmp/paths" 2> "$tmp/worker-error" || result=$?
+if [ -s "$tmp/paths" ]; then
+  result=0
+  xargs -0 sh "$tmp/worker" "$tmp" "$has_head" < "$tmp/paths" 2> "$tmp/worker-error" || result=$?
+else
+  result=0
+  : > "$tmp/worker-error"
+fi
 if [ "$result" != 0 ] && [ "$result" != 124 ]; then
-  printf 'Failed to collect Git changes.\n' >&2
+  printf 'Failed to collect Git changes (exit %s):\n' "$result" >&2
+  head -c 2048 "$tmp/worker-error" >&2
+  printf '\n' >&2
   exit 1
 fi
 head -c 32768 "$tmp/context"

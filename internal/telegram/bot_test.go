@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"image/png"
 	"io"
 	"net/http"
@@ -104,6 +105,21 @@ type fakeFiles struct {
 	mu      sync.Mutex
 	uploads int
 	body    []byte
+}
+
+type fakeAI struct {
+	configured bool
+	calls      int
+	prompt     string
+	result     string
+	err        error
+}
+
+func (f *fakeAI) Configured() bool { return f.configured }
+func (f *fakeAI) Complete(_ context.Context, _ string, prompt string) (string, error) {
+	f.calls++
+	f.prompt = prompt
+	return f.result, f.err
 }
 
 func (f *fakeFiles) Upload(_ context.Context, _, _, _ string, body io.Reader) (string, error) {
@@ -267,6 +283,11 @@ func (f *fakeAPI) all() []sent {
 	return append([]sent{}, f.messages...)
 }
 func setup(t *testing.T) (*Module, *fakeSessions, *fakeAPI, Binding, sessionbridge.Token) {
+	m, f, api, b, token, _ := setupWithAI(t, &fakeAI{configured: true, result: "整理后的需求"})
+	return m, f, api, b, token
+}
+
+func setupWithAI(t *testing.T, ai *fakeAI) (*Module, *fakeSessions, *fakeAPI, Binding, sessionbridge.Token, *fakeAI) {
 	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "telegram.db"))
 	if err != nil {
@@ -298,7 +319,7 @@ func setup(t *testing.T) (*Module, *fakeSessions, *fakeAPI, Binding, sessionbrid
 		t.Fatal(err)
 	}
 	api := newFakeAPI(t)
-	m, err := New(db, vault, bridge, &fakeFiles{}, Options{APIBaseURL: api.server.URL})
+	m, err := New(db, vault, bridge, &fakeFiles{}, Options{APIBaseURL: api.server.URL, AI: ai})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +338,7 @@ func setup(t *testing.T) (*Module, *fakeSessions, *fakeAPI, Binding, sessionbrid
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m, f, api, b, token
+	return m, f, api, b, token, ai
 }
 func clientFor(t *testing.T, m *Module, api *fakeAPI) *Client {
 	t.Helper()
@@ -443,6 +464,52 @@ func TestReplyRoutingPendingSelectionAndExactlyOnceInput(t *testing.T) {
 	msg.Reply = nil
 	if err = m.incoming(ctx, c, m.cfg, b, current, msg, 15); err == nil || !strings.Contains(err.Error(), "尚未授权") {
 		t.Fatal("read-only user was offered a send target", err)
+	}
+}
+func TestAIDelegateUsesAuthorizedSessionAndDoesNotLeakFailures(t *testing.T) {
+	ai := &fakeAI{configured: true, result: "请检查登录接口，补充失败用例并运行相关测试。"}
+	m, sessions, api, b, token, _ := setupWithAI(t, ai)
+	c := clientFor(t, m, api)
+	ctx := context.Background()
+	m.cfg.AIDelegate = true
+	if err := m.card(ctx, c, m.cfg, b, token, "session-1", 0, false); err != nil {
+		t.Fatal(err)
+	}
+	card := api.all()[0]
+	msg := Message{ID: 61, From: Person{ID: 42}, Chat: Chat{ID: 42, Type: "private"}, Text: "/ai 修复登录，补测试", Reply: &Message{ID: card.ID}}
+	if err := m.aiDelegate(ctx, c, m.cfg, b, token, msg, 60); err != nil {
+		t.Fatal(err)
+	}
+	if ai.calls != 1 || sessions.count() != 1 {
+		t.Fatal("AI delegate did not call once or write once")
+	}
+	sessions.mu.Lock()
+	written := string(sessions.writes[0])
+	sessions.mu.Unlock()
+	if written != ai.result+"\r" || strings.Contains(written, "/ai") {
+		t.Fatalf("raw command was sent: %q", written)
+	}
+	last := api.all()[len(api.all())-1]
+	if !strings.Contains(last.Text, "AI 已整理并发送") || !strings.Contains(last.Text, html.EscapeString(ai.result)) {
+		t.Fatal("delegated input was not reflected in the terminal receipt", last)
+	}
+
+	ai.result = ""
+	msg.ID = 62
+	if err := m.aiDelegate(ctx, c, m.cfg, b, token, msg, 61); err == nil || !strings.Contains(err.Error(), "原始需求没有发送") {
+		t.Fatal("empty model response did not fail safely", err)
+	}
+	if sessions.count() != 1 || ai.calls != 2 {
+		t.Fatal("invalid model response reached terminal")
+	}
+	m.cfg.AIDelegate = false
+	if err := m.aiDelegate(ctx, c, m.cfg, b, token, msg, 62); err == nil || !strings.Contains(err.Error(), "未启用") {
+		t.Fatal("disabled delegate accepted", err)
+	}
+	token.Permissions = []string{sessionbridge.Read}
+	m.cfg.AIDelegate = true
+	if err := m.aiDelegate(ctx, c, m.cfg, b, token, msg, 63); err == nil || !strings.Contains(err.Error(), "发送需求") {
+		t.Fatal("input permission bypassed", err)
 	}
 }
 func TestFileTransferIsExplicitAndDoesNotSubmitPath(t *testing.T) {
@@ -737,6 +804,44 @@ func TestNotificationTransitionsDoNotClaimCompletion(t *testing.T) {
 	if event != "连接状态：连接正常" {
 		t.Fatal(event)
 	}
+}
+func TestAISummaryIncludesBoundedContextAndNotificationFallback(t *testing.T) {
+	if got := summaryPrompt("", "后端开发", "开发服务器", "连接异常", "build failed", time.Unix(0, 0)); !strings.Contains(got, "后端开发") || !strings.Contains(got, "build failed") {
+		t.Fatal("default summary prompt lost context", got)
+	}
+	if got := summaryPrompt("{session}|{host}|{status}|{output}|{time}", "s", "h", "ok", "o", time.Date(2026, 11, 30, 10, 20, 0, 0, time.Local)); !strings.Contains(got, "s|h|ok|o|2026-11-30 10:20:00") {
+		t.Fatal("summary placeholders were not expanded", got)
+	}
+	ai := &fakeAI{configured: true, result: "当前连接异常，最近输出显示构建失败。"}
+	m, _, api, _, token, _ := setupWithAI(t, ai)
+	c := clientFor(t, m, api)
+	ctx := context.Background()
+	cfg := m.cfg
+	cfg.AISummary = true
+	cfg.AISummaryPrompt = "会话={session}\n主机={host}\n状态={status}\n输出={output}"
+	s, err := m.bridge.CheckSession(ctx, token, "session-1", sessionbridge.Read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := m.summarizeTransition(ctx, cfg, token, s, "连接状态：连接异常")
+	if err != nil || summary != ai.result {
+		t.Fatal(summary, err)
+	}
+	if ai.calls != 1 || !strings.Contains(ai.prompt, "test passed") || !strings.Contains(ai.prompt, "会话=后端开发") {
+		t.Fatal("summary context missing", ai.prompt)
+	}
+	ai.err = errors.New("model unavailable")
+	if _, err = m.summarizeTransition(ctx, cfg, token, s, "连接状态：连接异常"); err == nil {
+		t.Fatal("model failure was hidden")
+	}
+	message := summaryMessage(s, "连接状态：连接异常", "总结生成失败，已保留原始状态通知。")
+	if !strings.Contains(message, "连接状态：连接异常") || !strings.Contains(message, "已保留原始状态通知") {
+		t.Fatal("fallback notification lost the factual state", message)
+	}
+	if message := summaryMessage(s, "<状态>", "<script>alert(1)</script>"); strings.Contains(message, "<script>") || !strings.Contains(message, "&lt;状态&gt;") {
+		t.Fatal("summary escaped unsafe model output", message)
+	}
+	_ = c
 }
 func waitFor(t *testing.T, predicate func() bool) {
 	t.Helper()

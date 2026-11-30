@@ -5,8 +5,8 @@
   --code-number: #bb9582;
   --code-type: #95ae9b;
   --code-function: #a9b3c2;
-  --editor-selection: color-mix(in srgb, var(--accent, #5b8cff) 46%, transparent);
-  --editor-selection-inactive: color-mix(in srgb, var(--accent, #5b8cff) 32%, transparent);
+  --editor-selection: color-mix(in srgb, var(--accent, #5b8cff) 64%, transparent);
+  --editor-selection-inactive: color-mix(in srgb, var(--accent, #5b8cff) 42%, transparent);
   --editor-selection-ink: var(--text);
   --editor-active-line: color-mix(in srgb, var(--accent, #5b8cff) 10%, var(--surface-2));
   position: relative;
@@ -42,8 +42,8 @@
   --code-number: #6897bb;
   --code-type: #a9b7c6;
   --code-function: #ffc66d;
-  --editor-selection: #214283;
-  --editor-selection-inactive: #214283a8;
+  --editor-selection: #315aa9e8;
+  --editor-selection-inactive: #315aa9b8;
   --editor-selection-ink: #d8e5f5;
   --editor-active-line: #323232;
   --code-tree-text: #a9b7c6;
@@ -102,8 +102,8 @@
   --code-number: #dfa27f;
   --code-type: #9fc7a8;
   --code-function: #bdc8dc;
-  --editor-selection: #4d78bda8;
-  --editor-selection-inactive: #4d78bd78;
+  --editor-selection: #568de4d9;
+  --editor-selection-inactive: #568de49e;
   --editor-selection-ink: #f4f8ff;
   --editor-active-line: #182940;
 }
@@ -120,8 +120,8 @@
   --code-number: #ca9b80;
   --code-type: #9fb6a4;
   --code-function: #b9c1c9;
-  --editor-selection: #697f98a8;
-  --editor-selection-inactive: #697f9878;
+  --editor-selection: #7897bad9;
+  --editor-selection-inactive: #7897baa3;
   --editor-selection-ink: #f6f7f8;
   --editor-active-line: #272b2e;
 }
@@ -138,8 +138,8 @@
   --code-number: #965b3f;
   --code-type: #527151;
   --code-function: #4c5f78;
-  --editor-selection: #7196c58c;
-  --editor-selection-inactive: #7196c55c;
+  --editor-selection: #7196c5c7;
+  --editor-selection-inactive: #7196c58c;
   --editor-selection-ink: #18212b;
   --editor-active-line: #edf0e9;
 }
@@ -156,8 +156,8 @@
   --code-number: #ffb18f;
   --code-type: #b4e0bb;
   --code-function: #e1e8f2;
-  --editor-selection: #578bd2b8;
-  --editor-selection-inactive: #578bd278;
+  --editor-selection: #578bd2e8;
+  --editor-selection-inactive: #578bd2a8;
   --editor-selection-ink: #ffffff;
   --editor-active-line: #1c222c;
 }
@@ -166,7 +166,7 @@
 .code-workspace[data-editor-theme]:not([data-editor-theme="inherit"]) .code-editor-mount,
 .code-workspace[data-editor-theme]:not([data-editor-theme="inherit"]) .remote-code-editor,
 .code-workspace[data-editor-theme]:not([data-editor-theme="inherit"]) .cm-editor { background-color: var(--code-editor-bg); }
-.code-workspace .cm-editor .cm-selectionBackground { background-color: var(--editor-selection) !important; }
+.code-workspace .cm-editor.cm-focused .cm-selectionBackground { background-color: var(--editor-selection) !important; }
 .code-workspace .cm-editor:not(.cm-focused) .cm-selectionBackground { background-color: var(--editor-selection-inactive) !important; }
 .code-workspace .cm-editor .cm-activeLine { background-color: var(--editor-active-line) !important; }
 .code-workspace .cm-editor .cm-activeLineGutter { background-color: color-mix(in srgb, var(--editor-active-line) 82%, var(--code-editor-bg, var(--bg))) !important; }

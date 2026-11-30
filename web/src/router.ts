@@ -7,9 +7,9 @@ const router = createRouter({
   routes: [
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/share/:token', component: () => import('./views/ShareView.vue'), meta: { public: true } },
-    { path: '/mobile-tools', component: () => import('./views/MobileToolsView.vue'), meta: { nativeTools: true } },
     { path: '/change-password', component: () => import('./views/ChangePasswordView.vue') },
     { path: '/workspace', component: () => import('./views/WorkspaceView.vue') },
+    { path: '/mobile-editor', component: () => import('./views/MobileEditorView.vue'), meta: { nativeTools: true } },
     { path: '/:pathMatch(.*)*', redirect: '/workspace' },
   ],
 })

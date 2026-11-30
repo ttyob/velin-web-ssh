@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -29,7 +30,20 @@ func (m *Manager) GitCommitContext(ctx context.Context, userID, hostID, reposito
 		if ctx.Err() != nil {
 			return "", len(output), ctx.Err()
 		}
-		return "", len(output), errors.New("Git 变更采集失败，请检查仓库路径、文件权限和合并冲突")
+		message := strings.TrimSpace(output)
+		if message == "" {
+			return "", 0, fmt.Errorf("Git 变更采集失败：%w", err)
+		}
+		// Keep expected, actionable remote failures distinct from arbitrary
+		// command errors while retaining bounded diagnostics for the latter.
+		switch {
+		case strings.Contains(message, "No pending changes."):
+			return "", len(output), errors.New("没有可分析的 Git 变更")
+		case strings.Contains(message, "Resolve merge conflicts before generating a commit message."):
+			return "", len(output), errors.New("请先处理合并冲突，再生成提交说明")
+		default:
+			return "", len(output), fmt.Errorf("Git 变更采集失败：%s", compactGitCollectionError(message))
+		}
 	}
 	if len(output) > GitCommitContextMaxBytes {
 		return "", len(output), errors.New("Git context exceeded remote collection budget")
@@ -41,4 +55,13 @@ func (m *Manager) GitCommitContext(ctx context.Context, userID, hostID, reposito
 		content = content[:len(content)-size]
 	}
 	return content, len(output), nil
+}
+
+func compactGitCollectionError(value string) string {
+	const maxBytes = 2048
+	value = strings.TrimSpace(value)
+	if len(value) <= maxBytes {
+		return value
+	}
+	return strings.ToValidUTF8(value[:maxBytes], "�") + "…"
 }

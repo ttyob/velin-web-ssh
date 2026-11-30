@@ -23,7 +23,7 @@ func (a *API) initTelegram() {
 	if a.sessionBridge == nil || a.vault == nil {
 		return
 	}
-	module, err := telegram.New(a.store, a.vault, a.sessionBridge, telegramFiles{a}, telegram.Options{})
+	module, err := telegram.New(a.store, a.vault, a.sessionBridge, telegramFiles{a}, telegram.Options{AI: telegram.NewAgentAIService(a.agents)})
 	if err != nil {
 		slog.Error("initialize Telegram integration", "error", err)
 		return

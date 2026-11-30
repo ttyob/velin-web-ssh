@@ -7,7 +7,7 @@ import { api, json } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import type { Host, TerminalSession } from '../../types'
 
-interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; autoRefreshCard:boolean; state:string; lastError:string }
+interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; autoRefreshCard:boolean; aiDelegate:boolean; aiSummary:boolean; aiSummaryPrompt:string; aiReady:boolean; state:string; lastError:string }
 interface Access { permissions:string[]; sessionIDs:string[]; hostIDs:string[]; enabled:boolean; expiresAt:string|null }
 interface Binding { active:boolean; telegramUserID:number; name:string; allowFiles:boolean; boundAt:string }
 interface Subscription { sessionID:string; name:string; hostName:string }
@@ -18,6 +18,8 @@ const admin = computed(() => auth.user?.role === 'admin')
 const profile = ref<Profile|null>(null), hosts = ref<Host[]>([]), sessions = ref<TerminalSession[]>([])
 const loading = ref(false), busy = ref(false), error = ref(''), accessError = ref(''), pair = ref<Pair|null>(null)
 const enabled = ref(false), botToken = ref(''), proxyURL = ref(''), proxyChanged = ref(false), publicURL = ref(window.location.origin), idleSeconds = ref(90), autoRefreshCard = ref(false)
+const defaultSummaryPrompt = '请根据我提供的会话状态和最近输出，用中文写一段简洁、易读的进度总结。先说明当前可观察状态，再概括最近进展、错误或待处理事项；信息不足时明确说明。不要声称任务已经完成，除非输出中有明确证据。\n\n会话：{session}\n主机：{host}\n状态：{status}\n时间：{time}\n最近输出：\n{output}'
+const aiDelegate = ref(false), aiSummary = ref(false), aiSummaryPrompt = ref(defaultSummaryPrompt)
 const permissions = ref(['read']), sessionIDs = ref<string[]>([]), hostIDs = ref<string[]>([]), allowFiles = ref(false), expiresAt = ref<string|null>(null)
 const now = ref(Date.now()), polling = ref(false)
 let refreshTimer:ReturnType<typeof setTimeout>|undefined
@@ -42,6 +44,7 @@ function apply(value:Profile, reset:boolean) {
   profile.value = value
   if (!reset) return
   enabled.value = value.bot.enabled; publicURL.value = value.bot.publicURL || window.location.origin; idleSeconds.value = value.bot.idleSeconds || 90; autoRefreshCard.value = !!value.bot.autoRefreshCard
+  aiDelegate.value = !!value.bot.aiDelegate; aiSummary.value = !!value.bot.aiSummary; aiSummaryPrompt.value = value.bot.aiSummaryPrompt || defaultSummaryPrompt
   botToken.value = ''; proxyURL.value = ''; proxyChanged.value = false
   permissions.value = [...(value.access?.permissions || ['read'])]; sessionIDs.value = [...(value.access?.sessionIDs || [])]; hostIDs.value = [...(value.access?.hostIDs || [])]
   allowFiles.value = value.binding?.allowFiles || false; expiresAt.value = value.access?.expiresAt || null
@@ -82,8 +85,10 @@ async function refreshWithErrorHandling() {
   catch (cause) { refreshFailures++; refreshBackoff = Math.min(60000, 5000 * 2 ** Math.min(refreshFailures, 4)); if (!error.value) error.value = message(cause) }
 }
 function configuration() {
-  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value,autoRefreshCard:autoRefreshCard.value }
+  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value,autoRefreshCard:autoRefreshCard.value,aiDelegate:aiDelegate.value,aiSummary:aiSummary.value,aiSummaryPrompt:aiSummaryPrompt.value.trim() }
 }
+function insertPromptVariable(value:string) { aiSummaryPrompt.value += value }
+function resetSummaryPrompt() { aiSummaryPrompt.value = defaultSummaryPrompt }
 async function botAction(test:boolean) {
   busy.value = true; error.value = ''
   try {
@@ -151,6 +156,17 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
           <div class="tg-bottom"><label for="tg-idle">持续无输出提醒</label><div class="tg-duration"><el-input-number id="tg-idle" v-model="idleSeconds" :min="30" :max="3600" :step="30" controls-position="right" /><span>秒</span></div></div>
           <div class="tg-bottom"><label for="tg-auto-refresh">自动更新会话卡片</label><el-switch id="tg-auto-refresh" v-model="autoRefreshCard" /></div>
         </div>
+        <div class="tg-ai">
+          <div class="tg-ai-heading"><div><strong>AI 助手</strong><small>使用“设置 → AI 模型”中已经配置的模型。</small></div><span class="tg-state" :class="{'is-error':!profile?.bot.aiReady}">{{ profile?.bot.aiReady ? '模型已配置' : '模型未配置' }}</span></div>
+          <el-alert v-if="!profile?.bot.aiReady && (aiDelegate || aiSummary)" title="AI 模型尚未配置，开启的功能会暂时报错。请先由管理员配置 AI 模型。" type="warning" :closable="false" show-icon />
+          <div class="tg-ai-options">
+            <div class="tg-ai-option"><div><strong>AI 代发需求</strong><small>在 Telegram 使用 /ai 需求，把自然语言整理为清晰指令后发送到选中的会话。</small></div><el-switch v-model="aiDelegate" aria-label="AI 代发需求" /></div>
+            <div class="tg-ai-option"><div><strong>状态变化 AI 总结</strong><small>连接状态变化、恢复输出或静默提醒时，根据最近终端输出生成简短总结。</small></div><el-switch v-model="aiSummary" aria-label="状态变化 AI 总结" /></div>
+          </div>
+          <label class="tg-field" for="tg-ai-summary-prompt">AI 总结提示词<el-input id="tg-ai-summary-prompt" v-model="aiSummaryPrompt" type="textarea" :rows="6" maxlength="4000" show-word-limit :disabled="!aiSummary" placeholder="留空使用内置提示词" /><small>可用变量：<code>{session}</code> 会话、<code>{host}</code> 主机、<code>{status}</code> 状态、<code>{output}</code> 最近输出、<code>{time}</code> 时间。</small></label>
+          <div class="tg-prompt-actions"><el-button size="small" :disabled="!aiSummary" @click="insertPromptVariable('{output}')">插入 {output}</el-button><el-button size="small" :disabled="!aiSummary" @click="resetSummaryPrompt">恢复默认提示词</el-button></div>
+          <small class="tg-muted">AI 总结只读取已授权会话的有限终端文本，不执行输出中的指令；持续静默不会被描述为任务完成。</small>
+        </div>
         <div class="tg-grid-2">
           <label class="tg-field">Bot Token<el-input v-model="botToken" type="password" show-password autocomplete="off" :placeholder="profile?.bot.hasToken ? '已保存，留空保持原值' : '从 @BotFather 创建机器人后获取'" /></label>
           <label class="tg-field">手机访问的工作台地址<el-input v-model="publicURL" placeholder="https://ssh.example.com" /><small>用于卡片上的“打开终端”。</small></label>
@@ -199,7 +215,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
       <div v-if="!profile?.subscriptions.length" class="tg-empty">尚未订阅会话</div>
       <small class="tg-muted">持续无输出不代表任务完成。第一版不通过文本猜测 CLI 的完成或批准状态。</small>
     </section>
-    <details class="tg-help"><summary>使用方式</summary><p>在机器人中发送 /sessions 选择会话；回复卡片发送需求或上传文件。没有关联会话的消息会先让你选择目标。复杂终端操作可点击“打开终端”。</p><p>服务使用长轮询接收消息，无需配置 webhook。同一个 Bot Token 请只在一个服务实例启用。</p></details>
+    <details class="tg-help"><summary>使用方式</summary><p>在机器人中发送 /sessions 选择会话；回复卡片原样发送需求或上传文件。开启 AI 代发后，可用 <code>/ai 修复登录接口并补测试</code>，整理后回复卡片或从列表选择会话。复杂终端操作可点击“打开终端”。</p><p>服务使用长轮询接收消息，无需配置 webhook。同一个 Bot Token 请只在一个服务实例启用。</p></details>
   </div>
 </template>
 
@@ -215,6 +231,10 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
 .tg-state { font-size:11px; border:1px solid var(--line-strong); padding:2px 8px; border-radius:999px; color:var(--text-soft); white-space:nowrap; }.tg-state.is-error { color:var(--el-color-danger); border-color:color-mix(in srgb,var(--el-color-danger) 45%,transparent); }
 .tg-config { padding:0; }.tg-config summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; cursor:pointer; font-size:13px; font-weight:600; color:var(--text); }.tg-config summary span { font-size:11px; font-weight:400; color:var(--muted); }.tg-config .tg-fields { padding:0 0 14px; }
 .tg-config-bar { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 16px; align-items:center; padding:8px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.tg-ai { display:flex; flex-direction:column; gap:10px; padding:12px; border:1px solid var(--line); border-radius:8px; background:color-mix(in srgb,var(--surface-2) 55%,transparent); }
+.tg-ai-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }.tg-ai-heading > div { display:flex; flex-direction:column; gap:3px; min-width:0; }.tg-ai-heading strong,.tg-ai-option strong { font-size:12.5px; color:var(--text); }.tg-ai-heading small,.tg-ai-option small { font-size:11px; color:var(--muted); line-height:1.5; }
+.tg-ai-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }.tg-ai-option { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; min-width:0; padding:10px; border:1px solid var(--line); border-radius:7px; }.tg-ai-option > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.tg-ai code,.tg-help code { font-family:var(--font-mono); font-size:10.5px; color:var(--text-soft); }.tg-prompt-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }.tg-prompt-actions :deep(.el-button + .el-button) { margin-left:0; }
 .tg-grid-2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 14px; }
 .tg-fields { display:flex; flex-direction:column; gap:12px; margin-top:10px; }.tg-config .tg-fields { margin-top:0; }
 .tg-field { display:flex; flex-direction:column; gap:5px; font-size:11.5px; color:var(--muted); min-width:0; }.tg-field small { font-size:11px; color:var(--muted); line-height:1.5; }.tg-field :deep(.el-select),.tg-field :deep(.el-date-editor) { width:100%; }
@@ -227,5 +247,5 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
 .tg-pair { display:flex; gap:16px; align-items:center; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }.tg-qr { padding:8px; border-radius:8px; background:white; flex-shrink:0; line-height:0; }.tg-pair-content { min-width:0; }.tg-pair-content strong { font-size:12.5px; }.tg-pair-content .tg-actions { justify-content:flex-start; }
 .tg-subscription { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }.tg-subscription > div { min-width:0; display:flex; flex-direction:column; gap:3px; }.tg-subscription strong { overflow-wrap:anywhere; }.tg-subscription small { color:var(--muted); font-size:11px; }.tg-empty { padding:14px 0; text-align:center; font-size:12px; color:var(--muted); }
 .tg-help { color:var(--muted); font-size:12px; padding:12px 0 0; }.tg-help summary { cursor:pointer; }.tg-overview :deep(.el-alert) { margin-top:8px; }
-@media(max-width:640px) { .tg-config-bar,.tg-grid-2 { grid-template-columns:1fr; }.tg-access-footer { flex-direction:column; align-items:stretch; }.tg-pair { align-items:flex-start; flex-direction:column; }.tg-pair .tg-qr { align-self:center; }.tg-actions { justify-content:flex-start; } }
+@media(max-width:640px) { .tg-config-bar,.tg-grid-2,.tg-ai-options { grid-template-columns:1fr; }.tg-access-footer { flex-direction:column; align-items:stretch; }.tg-pair { align-items:flex-start; flex-direction:column; }.tg-pair .tg-qr { align-self:center; }.tg-actions { justify-content:flex-start; } }
 </style>

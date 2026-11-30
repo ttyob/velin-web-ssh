@@ -12,8 +12,9 @@ import '../core/remote_api.dart';
 import '../terminal/session_controller.dart';
 import '../terminal/palettes.dart';
 import '../terminal/terminal_surface.dart';
-import '../tools/tool_gateway.dart';
-import 'terminal_tool_screen.dart';
+import 'agent_chat_screen.dart';
+import 'code_editor_screen.dart';
+import 'terminal_tools_screen.dart';
 import 'theme.dart';
 import 'upload_location_sheet.dart';
 
@@ -51,6 +52,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   Timer? _save;
   bool _recovering = false, uploading = false, expanded = false;
   bool inputOpen = false, immersive = false;
+  bool aiMode = false;
   bool _menuOpen = false;
   RemoteSession? _splitSession;
   RemoteHost? _splitHost;
@@ -119,6 +121,11 @@ class _TerminalScreenState extends State<TerminalScreen>
       focus.unfocus();
       setState(() => inputOpen = false);
       HapticFeedback.selectionClick();
+    }
+    if (terminal.selectionCopyNotice.isNotEmpty) {
+      final message = terminal.selectionCopyNotice;
+      terminal.selectionCopyNotice = '';
+      if (mounted) notice(context, message);
     }
     _wasSelecting = terminal.selection;
   }
@@ -633,13 +640,14 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   Future<void> _toolMenu() async {
-    final icons = {
-      'files': Icons.folder_open_rounded,
-      'agent': Icons.smart_toy_outlined,
-      'share': Icons.share_outlined,
-      'monitor': Icons.monitor_heart_outlined,
-      'git': Icons.account_tree_outlined,
-      'docker': Icons.inventory_2_outlined,
+    const tools = <String, String>{
+      'editor': '代码编辑器',
+      'files': '文件与目录',
+      'agent': '会话 Agent',
+      'share': '分享会话',
+      'monitor': '主机监控',
+      'git': 'Git 管理',
+      'docker': 'Docker 管理',
     };
     final tool = await showModalBottomSheet<String>(
       context: context,
@@ -650,9 +658,18 @@ class _TerminalScreenState extends State<TerminalScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               const ListTile(title: Text('终端工具')),
-              for (final entry in terminalToolNames.entries)
+              for (final entry in tools.entries)
                 ListTile(
-                  leading: Icon(icons[entry.key]),
+                  leading: Icon(switch (entry.key) {
+                    'editor' => Icons.code_rounded,
+                    'files' => Icons.folder_open_rounded,
+                    'agent' => Icons.smart_toy_outlined,
+                    'share' => Icons.share_outlined,
+                    'monitor' => Icons.monitor_heart_outlined,
+                    'git' => Icons.account_tree_outlined,
+                    'docker' => Icons.inventory_2_outlined,
+                    _ => Icons.build_outlined,
+                  }),
                   title: Text(
                     entry.key == 'files'
                         ? '打开当前目录'
@@ -684,14 +701,46 @@ class _TerminalScreenState extends State<TerminalScreen>
       notice(context, '示例模式不连接主机，请在安卓客户端连接真实服务后使用');
       return;
     }
+    if (widget.host == null) {
+      notice(context, '当前会话没有可用的主机信息');
+      return;
+    }
+    if (tool == 'editor') {
+      final path = await _sessionDirectory();
+      if (!mounted) return;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => CodeEditorScreen(
+            api: widget.api!,
+            host: widget.host!,
+            session: terminal.session,
+            path: path,
+          ),
+        ),
+      );
+      return;
+    }
+    if (tool == 'agent') {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => AgentChatScreen(
+            api: widget.api!,
+            host: widget.host!,
+            session: terminal.session,
+          ),
+        ),
+      );
+      return;
+    }
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
-        builder: (_) => TerminalToolScreen(
+        builder: (_) => TerminalToolsScreen(
           api: widget.api!,
           host: widget.host!,
           session: terminal.session,
-          tool: tool,
         ),
       ),
     );
@@ -720,6 +769,18 @@ class _TerminalScreenState extends State<TerminalScreen>
     } catch (e) {
       if (mounted) notice(context, '容器终端打开失败：$e');
     }
+  }
+
+  Future<String> _sessionDirectory() async {
+    try {
+      final value = await widget.api!.request(
+        '/api/sessions/${widget.session.id}/directory',
+      );
+      final path = value is Map ? value['path'] as String? ?? '' : '';
+      if (path.startsWith('/')) return path;
+    } catch (_) {}
+    final initial = widget.host?.directory.trim() ?? '';
+    return initial.startsWith('/') ? initial : '/';
   }
 
   Future<void> _split(Axis direction) async {
@@ -1189,172 +1250,192 @@ class _TerminalScreenState extends State<TerminalScreen>
             builder: (context, constraints) => Column(
               children: [
                 SizedBox(height: immersive ? 0 : 1, child: const Divider()),
+                if (!immersive && !widget.demo && widget.host != null)
+                  _surfaceSwitch(),
                 Expanded(
                   key: const ValueKey('terminal-output'),
-                  child: Flex(
-                    direction: _splitAxis,
+                  child: IndexedStack(
+                    index: aiMode ? 1 : 0,
                     children: [
-                      Expanded(
-                        key: const ValueKey('primary-terminal-output'),
-                        child: Stack(
-                          children: [
-                            Positioned.fill(
-                              child: TerminalSurface(port: terminal.port),
-                            ),
-                            if (terminal.controlled &&
-                                terminal.historySize > 0 &&
-                                !terminal.applicationAlternate &&
-                                !terminal.selection)
-                              Positioned(
-                                right: 0,
-                                top: 8,
-                                bottom: 8,
-                                child: _HistoryRail(
-                                  size: terminal.historySize,
-                                  position: terminal.historyPosition,
-                                  onPosition: terminal.scrollTo,
+                      Flex(
+                        direction: _splitAxis,
+                        children: [
+                          Expanded(
+                            key: const ValueKey('primary-terminal-output'),
+                            child: Stack(
+                              children: [
+                                Positioned.fill(
+                                  child: TerminalSurface(port: terminal.port),
                                 ),
-                              ),
-                            if (!terminal.following)
-                              Positioned(
-                                right: 4,
-                                bottom: 4,
-                                // Small and see-through; the tap area stays 48px.
-                                child: Semantics(
-                                  button: true,
-                                  label: '回到底部',
-                                  child: GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: terminal.bottom,
-                                    child: SizedBox(
-                                      width: 48,
-                                      height: 48,
-                                      child: Center(
-                                        child: Container(
-                                          width: 28,
-                                          height: 28,
-                                          decoration: BoxDecoration(
-                                            shape: BoxShape.circle,
-                                            color: V.surface.withValues(
-                                              alpha: .5,
-                                            ),
-                                            border: Border.all(
-                                              color: V.text.withValues(
-                                                alpha: .16,
+                                if (terminal.controlled &&
+                                    terminal.historySize > 0 &&
+                                    !terminal.applicationAlternate &&
+                                    !terminal.selection)
+                                  Positioned(
+                                    right: 0,
+                                    top: 8,
+                                    bottom: 8,
+                                    child: _HistoryRail(
+                                      size: terminal.historySize,
+                                      position: terminal.historyPosition,
+                                      onPosition: terminal.scrollTo,
+                                    ),
+                                  ),
+                                if (!terminal.following)
+                                  Positioned(
+                                    right: 4,
+                                    bottom: 4,
+                                    // Small and see-through; the tap area stays 48px.
+                                    child: Semantics(
+                                      button: true,
+                                      label: '回到底部',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: terminal.bottom,
+                                        child: SizedBox(
+                                          width: 48,
+                                          height: 48,
+                                          child: Center(
+                                            child: Container(
+                                              width: 28,
+                                              height: 28,
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                color: V.surface.withValues(
+                                                  alpha: .5,
+                                                ),
+                                                border: Border.all(
+                                                  color: V.text.withValues(
+                                                    alpha: .16,
+                                                  ),
+                                                ),
+                                              ),
+                                              child: Icon(
+                                                Icons
+                                                    .keyboard_arrow_down_rounded,
+                                                size: 18,
+                                                color: V.text.withValues(
+                                                  alpha: .7,
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          child: Icon(
-                                            Icons.keyboard_arrow_down_rounded,
-                                            size: 18,
-                                            color: V.text.withValues(alpha: .7),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
-                            if (immersive)
-                              Positioned(
-                                right: 6,
-                                top: 6,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton.filledTonal(
-                                      tooltip: '终端操作',
-                                      onPressed: _menu,
-                                      icon: const Icon(
-                                        Icons.more_horiz,
-                                        size: 22,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    IconButton.filledTonal(
-                                      tooltip: '退出全屏',
-                                      onPressed: () =>
-                                          setState(() => immersive = false),
-                                      icon: const Icon(
-                                        Icons.fullscreen_exit_rounded,
-                                        size: 22,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            if (!terminal.connected && !widget.demo)
-                              Positioned(
-                                left: 12,
-                                right: 12,
-                                top: 12,
-                                child: Material(
-                                  color: V.surface,
-                                  shape: V.cut(r: 10, color: V.danger),
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      4,
-                                      4,
-                                      4,
-                                    ),
+                                if (immersive)
+                                  Positioned(
+                                    right: 6,
+                                    top: 6,
                                     child: Row(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Expanded(
-                                          child: Text(
-                                            terminal.detail.isEmpty
-                                                ? terminal.status
-                                                : '${terminal.status}\n${terminal.detail}',
-                                            maxLines: 3,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              color: V.muted,
-                                            ),
+                                        IconButton.filledTonal(
+                                          tooltip: '终端操作',
+                                          onPressed: _menu,
+                                          icon: const Icon(
+                                            Icons.more_horiz,
+                                            size: 22,
                                           ),
                                         ),
-                                        TextButton(
-                                          onPressed: () => terminal.connect(),
-                                          child: const Text('重试'),
+                                        const SizedBox(width: 6),
+                                        IconButton.filledTonal(
+                                          tooltip: '退出全屏',
+                                          onPressed: () =>
+                                              setState(() => immersive = false),
+                                          icon: const Icon(
+                                            Icons.fullscreen_exit_rounded,
+                                            size: 22,
+                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      if (_splitSession != null) ...[
-                        SizedBox(
-                          width: _splitAxis == Axis.horizontal ? 1 : null,
-                          height: _splitAxis == Axis.vertical ? 1 : null,
-                          child: ColoredBox(color: V.line),
-                        ),
-                        Expanded(
-                          child: TerminalScreen(
-                            key: ValueKey(_splitSession!.id),
-                            api: widget.api,
-                            session: _splitSession!,
-                            host: _splitHost,
-                            device: widget.device,
-                            demo: widget.demo,
-                            preferences: widget.preferences,
-                            occupiedSessionIDs: {
-                              ...widget.occupiedSessionIDs,
-                              widget.session.id,
-                            },
-                            onClosePane: () => setState(() {
-                              _splitSession = null;
-                              _splitHost = null;
-                            }),
+                                if (!terminal.connected && !widget.demo)
+                                  Positioned(
+                                    left: 12,
+                                    right: 12,
+                                    top: 12,
+                                    child: Material(
+                                      color: V.surface,
+                                      shape: V.cut(r: 10, color: V.danger),
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          12,
+                                          4,
+                                          4,
+                                          4,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                terminal.detail.isEmpty
+                                                    ? terminal.status
+                                                    : '${terminal.status}\n${terminal.detail}',
+                                                maxLines: 3,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: V.muted,
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton(
+                                              onPressed: () =>
+                                                  terminal.connect(),
+                                              child: const Text('重试'),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                          if (_splitSession != null) ...[
+                            SizedBox(
+                              width: _splitAxis == Axis.horizontal ? 1 : null,
+                              height: _splitAxis == Axis.vertical ? 1 : null,
+                              child: ColoredBox(color: V.line),
+                            ),
+                            Expanded(
+                              child: TerminalScreen(
+                                key: ValueKey(_splitSession!.id),
+                                api: widget.api,
+                                session: _splitSession!,
+                                host: _splitHost,
+                                device: widget.device,
+                                demo: widget.demo,
+                                preferences: widget.preferences,
+                                occupiedSessionIDs: {
+                                  ...widget.occupiedSessionIDs,
+                                  widget.session.id,
+                                },
+                                onClosePane: () => setState(() {
+                                  _splitSession = null;
+                                  _splitHost = null;
+                                }),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (!widget.demo && widget.host != null)
+                        AgentChatScreen(
+                          api: widget.api!,
+                          host: widget.host!,
+                          session: terminal.session,
+                          embedded: true,
+                        )
+                      else
+                        const SizedBox.shrink(),
                     ],
                   ),
                 ),
-                if (!immersive || terminal.selection) ...[
+                if (!aiMode && (!immersive || terminal.selection)) ...[
                   if (uploading)
                     Row(
                       children: [
@@ -1403,6 +1484,46 @@ class _TerminalScreenState extends State<TerminalScreen>
     ),
     onPressed: terminal.canInput ? () => _key(label, data) : null,
     child: Text(label),
+  );
+
+  Widget _surfaceSwitch() => Container(
+    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+    decoration: BoxDecoration(
+      color: V.surface,
+      border: Border(bottom: BorderSide(color: V.line)),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(
+                value: false,
+                icon: Icon(Icons.terminal_rounded, size: 16),
+                label: Text('终端'),
+              ),
+              ButtonSegment(
+                value: true,
+                icon: Icon(Icons.auto_awesome_outlined, size: 16),
+                label: Text('AI 会话'),
+              ),
+            ],
+            selected: {aiMode},
+            showSelectedIcon: false,
+            onSelectionChanged: (value) {
+              setState(() => aiMode = value.first);
+              if (aiMode) focus.unfocus();
+            },
+          ),
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          tooltip: '切换视图',
+          onPressed: _toolMenu,
+          icon: Icon(Icons.widgets_outlined, size: 20, color: V.muted),
+        ),
+      ],
+    ),
   );
 }
 

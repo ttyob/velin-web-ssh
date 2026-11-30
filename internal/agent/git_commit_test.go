@@ -116,6 +116,25 @@ func TestGitCommitContext(t *testing.T) {
 	}
 }
 
+func TestGitCommitContextReportsExpectedFailures(t *testing.T) {
+	manager, _ := gitSSHFixture(t)
+	repository := t.TempDir()
+	if output, err := exec.Command("git", "-C", repository, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	_, _, err := manager.GitCommitContext(context.Background(), "user", "host", repository)
+	if err == nil || err.Error() != "没有可分析的 Git 变更" {
+		t.Fatalf("empty repository error = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "draft.txt"), []byte("draft\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	content, _, err := manager.GitCommitContext(context.Background(), "user", "host", repository)
+	if err != nil || !strings.Contains(content, "+draft") {
+		t.Fatalf("non-empty unborn repository: content=%q error=%v", content, err)
+	}
+}
+
 func TestGitCommitContextRemoteBudgets(t *testing.T) {
 	manager, sessions := gitSSHFixture(t)
 	repository := t.TempDir()

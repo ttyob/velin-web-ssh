@@ -85,6 +85,7 @@ type Session struct {
 	manager               *Manager
 	mu                    sync.RWMutex
 	broadcastMu           sync.Mutex
+	outputRedactor        *terminalOutputRedactor
 	historyScrollMu       sync.Mutex
 	commandMu             sync.Mutex
 	inputMu               sync.Mutex
@@ -122,14 +123,16 @@ type Session struct {
 
 type terminalSubscriber struct {
 	events       chan Event
+	rawEvents    chan Event
 	done         chan struct{}
 	doneOnce     sync.Once
 	reconnectKey string
 	canControl   bool
+	raw          bool
 }
 
 func newTerminalSubscriber(reconnectKey string, canControl bool) *terminalSubscriber {
-	return &terminalSubscriber{events: make(chan Event, 256), done: make(chan struct{}), reconnectKey: reconnectKey, canControl: canControl}
+	return &terminalSubscriber{events: make(chan Event, 256), rawEvents: make(chan Event, 256), done: make(chan struct{}), reconnectKey: reconnectKey, canControl: canControl}
 }
 
 func (s *terminalSubscriber) close() {
@@ -579,13 +582,41 @@ func (s *Session) ForegroundCommand() (string, error) {
 		return "", errors.New("terminal connection is not available")
 	}
 	if meta.SessionMode == "normal" {
-		return "", errors.New("foreground command is unavailable in normal SSH mode")
+		// A normal shell has no tmux pane metadata. The unique session marker in
+		// the shell environment lets the private command channel inspect its
+		// foreground process without injecting input into the interactive PTY.
+		out, err := run(client, normalShellForegroundCommand(meta.ID))
+		if err != nil {
+			return "", fmt.Errorf("inspect normal shell foreground process: %w", err)
+		}
+		return strings.TrimSpace(string(out)), nil
 	}
 	out, err := s.runCommand(client, fmt.Sprintf("tmux -L %s display-message -p -t %s '#{pane_current_command}'", meta.TmuxSocket, meta.TmuxName))
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func normalShellForegroundCommand(id string) string {
+	marker := "VELIN_SESSION_ID=" + shellQuote(id)
+	// Find the interactive shell by its unique environment marker, then read
+	// the foreground process from tty_nr. Login shells without /proc support
+	// return no value, which callers treat as an unconfirmed foreground state.
+	command := "self=$$; shell=''; for e in /proc/[0-9]*/environ; do " +
+		"grep -a -F -q -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
+		"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; " +
+		"shell=$p; break; " +
+		"done; [ -n \"$shell\" ] || exit 0; " +
+		"tty_nr=$(awk '{print $7}' \"/proc/$shell/stat\" 2>/dev/null) || exit 0; " +
+		"[ -n \"$tty_nr\" ] && [ \"$tty_nr\" -gt 0 ] 2>/dev/null || exit 0; " +
+		"found=''; for e in /proc/[0-9]*/stat; do " +
+		"p=${e#/proc/}; p=${p%/stat}; [ \"$p\" = \"$shell\" ] && continue; " +
+		"tty=$(awk '{print $7}' \"$e\" 2>/dev/null) || continue; " +
+		"[ \"$tty\" = \"$tty_nr\" ] && { found=$p; break; }; " +
+		"done; if [ -n \"$found\" ]; then cat \"/proc/$found/comm\" 2>/dev/null; " +
+		"else cat \"/proc/$shell/comm\" 2>/dev/null; fi"
+	return command
 }
 
 func (s *Session) Snapshot(maxLines int) []byte {
@@ -1131,21 +1162,39 @@ func (s *Session) readLoop(r io.Reader) {
 	}
 }
 func (s *Session) broadcastOutput(raw []byte) {
-	s.broadcastEvent(Event{Type: "output", Data: base64.StdEncoding.EncodeToString(raw)}, raw)
+	s.broadcastEvent(Event{Type: "output"}, raw)
 }
 func (s *Session) broadcast(ev Event) {
-	var raw []byte
+	raw := []byte(ev.Data)
 	if ev.Type == "output" {
-		raw, _ = base64.StdEncoding.DecodeString(ev.Data)
+		ev.Data = base64.StdEncoding.EncodeToString(raw)
 	}
-	s.broadcastEvent(ev, raw)
+	s.broadcastEventRaw(ev, raw, false)
 }
 func (s *Session) broadcastEvent(ev Event, raw []byte) {
+	s.broadcastEventRaw(ev, raw, true)
+}
+
+func (s *Session) broadcastEventRaw(ev Event, raw []byte, encodeVisible bool) {
 	s.broadcastMu.Lock()
 	defer s.broadcastMu.Unlock()
 	s.mu.Lock()
+	rawEvent := ev
 	if ev.Type == "output" {
-		ev.Offset = s.buffer.Write(raw)
+		visible := raw
+		if s.outputRedactor != nil {
+			visible = s.outputRedactor.Filter(raw)
+			if s.outputRedactor.Done() {
+				s.outputRedactor = nil
+			}
+		}
+		ev.Offset = s.buffer.Write(visible)
+		if encodeVisible {
+			ev.Data = base64.StdEncoding.EncodeToString(visible)
+		} else {
+			ev.Data = string(visible)
+		}
+		rawEvent.Offset = ev.Offset
 		s.lastOutputAt = time.Now().UTC()
 	}
 	subs := make([]*terminalSubscriber, 0, len(s.subs))
@@ -1154,8 +1203,14 @@ func (s *Session) broadcastEvent(ev Event, raw []byte) {
 	}
 	s.mu.Unlock()
 	for _, sub := range subs {
+		events := sub.events
+		value := ev
+		if ev.Type == "output" && sub.raw {
+			events = sub.rawEvents
+			value = rawEvent
+		}
 		select {
-		case sub.events <- ev:
+		case events <- value:
 		case <-sub.done:
 		}
 	}
@@ -1165,10 +1220,21 @@ func (s *Session) Subscribe(clientID, resumeStreamID string, resumeOffset uint64
 }
 
 func (s *Session) SubscribeReadOnly(clientID, resumeStreamID string, resumeOffset uint64) (<-chan Event, <-chan struct{}, Replay) {
-	return s.subscribe(clientID, resumeStreamID, resumeOffset, false, false)
+	return s.subscribeWithRaw(clientID, resumeStreamID, resumeOffset, false, false, false)
 }
 
 func (s *Session) subscribe(clientID, resumeStreamID string, resumeOffset uint64, canControl, autoControl bool, reconnectKeys ...string) (<-chan Event, <-chan struct{}, Replay) {
+	return s.subscribeWithRaw(clientID, resumeStreamID, resumeOffset, canControl, autoControl, false, reconnectKeys...)
+}
+
+// SubscribeRaw observes the unfiltered PTY stream. Only internal processing
+// that already holds the session command lock may use it. Interactive clients
+// continue to receive the sanitized stream and replay buffer.
+func (s *Session) SubscribeRaw(clientID, resumeStreamID string, resumeOffset uint64) (<-chan Event, <-chan struct{}, Replay) {
+	return s.subscribeWithRaw(clientID, resumeStreamID, resumeOffset, false, false, true)
+}
+
+func (s *Session) subscribeWithRaw(clientID, resumeStreamID string, resumeOffset uint64, canControl, autoControl, raw bool, reconnectKeys ...string) (<-chan Event, <-chan struct{}, Replay) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.streamID == "" {
@@ -1179,6 +1245,7 @@ func (s *Session) subscribe(clientID, resumeStreamID string, resumeOffset uint64
 		reconnectKey = reconnectKeys[0]
 	}
 	subscriber := newTerminalSubscriber(reconnectKey, canControl)
+	subscriber.raw = raw
 	s.subs[clientID] = subscriber
 	controllerSubscriber := s.subs[s.controller]
 	if autoControl && canControl && reconnectKey != "" && controllerSubscriber != nil && controllerSubscriber.reconnectKey == reconnectKey {
@@ -1196,7 +1263,11 @@ func (s *Session) subscribe(clientID, resumeStreamID string, resumeOffset uint64
 		segments, offset, truncated = s.buffer.SegmentsFrom(resumeOffset)
 	}
 	replay := Replay{StreamID: s.streamID, Offset: offset, Segments: segments, Truncated: truncated}
-	return subscriber.events, subscriber.done, replay
+	events := subscriber.events
+	if raw {
+		events = subscriber.rawEvents
+	}
+	return events, subscriber.done, replay
 }
 func (s *Session) Unsubscribe(clientID string) {
 	s.mu.Lock()

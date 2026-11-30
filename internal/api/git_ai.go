@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ func (a *API) agentGitCommitMessage(w http.ResponseWriter, r *http.Request) {
 	collectionCancel()
 	collectionMs := time.Since(start).Milliseconds()
 	if err != nil {
+		slog.Warn("collect Git commit context failed", "request_id", r.Context().Value(contextKey("request_id")), "host_id", chi.URLParam(r, "id"), "duration_ms", collectionMs, "error", err)
 		writeAgentError(w, err)
 		return
 	}

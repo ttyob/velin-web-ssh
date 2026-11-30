@@ -35,6 +35,7 @@ class SessionController extends ChangeNotifier {
       following = true,
       bracketed = false;
   String status = '正在连接', detail = '', selectionText = '';
+  String selectionCopyNotice = '';
   double fontSize = 13;
   Future<void> Function(Map<String, dynamic>)? onRecovery;
   Future<void> Function()? onContextMenu;
@@ -458,6 +459,16 @@ class SessionController extends ChangeNotifier {
 
   void _bridge(Map<String, dynamic> e) {
     switch (e['type']) {
+      case 'input':
+        // Native terminal output (keyboard, paste, IME composition and key
+        // sequences) comes back through the same acknowledged SSH input path
+        // as the native renderer. Never auto-resend on uncertainty.
+        try {
+          final bytes = base64Decode(e['data'] as String? ?? '');
+          if (bytes.isNotEmpty) unawaited(input(bytes));
+        } catch (error) {
+          detail = '输入格式异常：$error';
+        }
       case 'rendered':
         if (e['connection'] != null && e['connection'] != _connection) {
           return;
@@ -482,6 +493,9 @@ class SessionController extends ChangeNotifier {
         });
       case 'selection':
         selectionText = e['text'] as String? ?? '';
+        if (e['copied'] == true && selectionText.isNotEmpty) {
+          selectionCopyNotice = '已自动复制 ${selectionText.runes.length} 个字符';
+        }
       case 'selectionMode':
         selection = e['enabled'] == true;
         if (!selection) selectionText = '';

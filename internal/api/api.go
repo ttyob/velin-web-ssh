@@ -50,42 +50,43 @@ const cookieName = "velin_session"
 const csrfCookieName = "velin_csrf"
 
 type API struct {
-	cfg             config.Config
-	store           *store.Store
-	vault           *security.Vault
-	terminals       *terminal.Manager
-	sessionBridge   *sessionbridge.Module
-	telegram        *telegram.Module
-	forwards        *forward.Manager
-	agents          *agent.Manager
-	webProxies      *webProxyManager
-	desktops        *remotedesktop.Manager
-	tailscale       *tailnet.Manager
-	started         time.Time
-	requests        atomic.Int64
-	websockets      atomic.Int64
-	httpTotal       atomic.Uint64
-	httpErrors      atomic.Uint64
-	httpNanos       atomic.Uint64
-	http2xx         atomic.Uint64
-	http3xx         atomic.Uint64
-	http4xx         atomic.Uint64
-	http5xx         atomic.Uint64
-	wsTotal         atomic.Uint64
-	taskQueue       chan commandTaskRequest
-	backupMu        sync.Mutex
-	captchaMu       sync.Mutex
-	captchas        map[string]loginCaptcha
-	updateMu        sync.Mutex
-	updateCache     updateInfo
-	updateCheckedAt time.Time
-	updateClient    *http.Client
-	updateURL       string
-	shareMu         sync.Mutex
-	shareViewers    map[string]map[string]*shareViewerConnection
-	shareFailures   map[string]shareFailure
-	gitTasks        *gitTaskManager
-	symbolCache     sync.Map
+	cfg               config.Config
+	store             *store.Store
+	vault             *security.Vault
+	terminals         *terminal.Manager
+	sessionBridge     *sessionbridge.Module
+	telegram          *telegram.Module
+	forwards          *forward.Manager
+	agents            *agent.Manager
+	webProxies        *webProxyManager
+	desktops          *remotedesktop.Manager
+	tailscale         *tailnet.Manager
+	started           time.Time
+	requests          atomic.Int64
+	websockets        atomic.Int64
+	httpTotal         atomic.Uint64
+	httpErrors        atomic.Uint64
+	httpNanos         atomic.Uint64
+	http2xx           atomic.Uint64
+	http3xx           atomic.Uint64
+	http4xx           atomic.Uint64
+	http5xx           atomic.Uint64
+	wsTotal           atomic.Uint64
+	taskQueue         chan commandTaskRequest
+	backupMu          sync.Mutex
+	captchaMu         sync.Mutex
+	captchas          map[string]loginCaptcha
+	updateMu          sync.Mutex
+	updateCache       updateInfo
+	updateCheckedAt   time.Time
+	updateClient      *http.Client
+	updateURL         string
+	shareMu           sync.Mutex
+	shareViewers      map[string]map[string]*shareViewerConnection
+	shareFailures     map[string]shareFailure
+	gitTasks          *gitTaskManager
+	sessionAgentLocks sync.Map
+	symbolCache       sync.Map
 }
 
 type contextKey string
@@ -218,6 +219,7 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/sessions/cleanup", a.cleanupSessions)
 		r.Post("/api/sessions/{id}/restore", a.restoreSession)
 		r.Get("/api/sessions/{id}/directory", a.sessionDirectory)
+		r.Post("/api/sessions/{id}/agent/command", a.sessionAgentCommand)
 		r.Get("/api/sessions/{id}/resources", a.sessionResources)
 		r.Get("/api/sessions/{id}/foreground", a.sessionForeground)
 		r.Get("/api/sessions/{id}/docker/status", a.sessionDockerStatus)

@@ -48,7 +48,7 @@ import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWor
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
-const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean }>();
+const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string }>();
 const { host, sessionId } = props;
 const emit = defineEmits<{ dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean] }>();
 const stateKey = workspaceStateKey(useAuthStore().user?.id || "local", props.host.id, props.rootPath);
@@ -1330,6 +1330,9 @@ async function restoreWorkspace() {
     }
     const active = documents.value.find(doc => doc.path === remembered.activePath);
     if (active) activateDocument(active);
+    if (props.initialPath && props.initialPath.startsWith('/') && withinRemotePath(props.rootPath, props.initialPath)) {
+      await openFile(props.initialPath);
+    }
     if (legacyDrafts.length) {
       const merged = new Map(indexedDrafts.map(draft => [draft.path, draft]));
       for (const draft of legacyDrafts) merged.set(draft.path, draft);

@@ -174,7 +174,7 @@ func (m *Module) watchOnce(ctx context.Context, c *Client, cfg config) {
 		if ctx.Err() != nil {
 			return
 		}
-		opCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		opCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		m.watchSession(opCtx, c, cfg, item.user, item.id, item.raw)
 		cancel()
 	}
@@ -214,7 +214,19 @@ func (m *Module) watchSession(ctx context.Context, c *Client, cfg config, userID
 		if link := workspaceURL(cfg, id); link != "" {
 			buttons = append(buttons, []Button{{Text: "打开终端", URL: link}})
 		}
-		message, err := c.send(ctx, b.ChatID, "<b>"+sessionLabel(s)+"</b>\n"+esc(notice), Keyboard{Rows: buttons})
+		content := summaryMessage(s, notice, "")
+		if cfg.AISummary && m.aiConfigured() {
+			// A model outage must never suppress the factual state notification.
+			summaryCtx, cancelSummary := context.WithTimeout(ctx, 30*time.Second)
+			summary, summaryErr := m.summarizeTransition(summaryCtx, cfg, token, s, notice)
+			cancelSummary()
+			if summaryErr == nil {
+				content = summaryMessage(s, notice, summary)
+			} else {
+				content = summaryMessage(s, notice, "总结生成失败，已保留原始状态通知。")
+			}
+		}
+		message, err := c.send(ctx, b.ChatID, content, Keyboard{Rows: buttons})
 		if err != nil {
 			return
 		}

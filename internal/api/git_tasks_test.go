@@ -210,3 +210,12 @@ func TestGitFetchReuseKeySeparatesRemotes(t *testing.T) {
 		t.Fatal("fetch cache keys for different remotes must differ")
 	}
 }
+
+func TestUnstageGitPathHandlesInitialRepository(t *testing.T) {
+	command := unstageGitPath("/repo", "src/main.go")
+	for _, part := range []string{"rev-parse --verify HEAD", "restore --staged", "rm -r --cached", "--literal-pathspecs"} {
+		if !strings.Contains(command, part) {
+			t.Fatalf("unstage command missing %q: %s", part, command)
+		}
+	}
+}

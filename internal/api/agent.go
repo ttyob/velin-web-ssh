@@ -201,6 +201,7 @@ type agentChatInput struct {
 	ReasoningEffort string              `json:"reasoningEffort"`
 	Backend         string              `json:"backend"`
 	ConversationID  string              `json:"conversationID"`
+	SessionID       string              `json:"sessionID"`
 }
 
 type agentWSRequest struct {
@@ -208,6 +209,7 @@ type agentWSRequest struct {
 	RequestID       string              `json:"requestID"`
 	Command         string              `json:"command"`
 	Messages        []agent.ChatMessage `json:"messages"`
+	SessionID       string              `json:"sessionID"`
 	Model           string              `json:"model"`
 	ReasoningEffort string              `json:"reasoningEffort"`
 	Backend         string              `json:"backend"`
@@ -241,7 +243,7 @@ func (a *API) agentChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextWithAgentTimeout(r, 95*time.Second)
 	defer cancel()
-	hostContext, options := agentChatContext(user.ID, hostID, status, input)
+	hostContext, options := a.agentChatContext(user.ID, hostID, status, input)
 	value, err := a.agents.Chat(ctx, input.Messages, hostContext, options)
 	if err != nil {
 		if strings.Contains(err.Error(), "not configured") {
@@ -375,9 +377,9 @@ func (a *API) runAgentWSChat(ctx context.Context, userID, hostID string, input a
 	}
 	chatInput := agentChatInput{
 		Messages: input.Messages, Model: input.Model, ReasoningEffort: input.ReasoningEffort,
-		Backend: input.Backend, ConversationID: input.ConversationID,
+		Backend: input.Backend, ConversationID: input.ConversationID, SessionID: input.SessionID,
 	}
-	hostContext, options := agentChatContext(userID, hostID, status, chatInput)
+	hostContext, options := a.agentChatContext(userID, hostID, status, chatInput)
 	value, err := a.agents.ChatStream(ctx, input.Messages, hostContext, func(delta string) error {
 		return writeEvent(agentWSEvent{Type: "delta", Kind: "chat", RequestID: input.RequestID, Delta: delta})
 	}, options)
@@ -406,8 +408,16 @@ func (a *API) runAgentWSCommand(ctx context.Context, userID, hostID string, inpu
 	_ = writeEvent(event)
 }
 
-func agentChatContext(userID, hostID string, status agent.Status, input agentChatInput) (string, agent.ChatOptions) {
+func (a *API) agentChatContext(userID, hostID string, status agent.Status, input agentChatInput) (string, agent.ChatOptions) {
 	hostContext := fmt.Sprintf("hostname=%s os=%s arch=%s kernel=%s", status.Hostname, status.OS, status.Arch, status.Kernel)
+	if sessionID := strings.TrimSpace(input.SessionID); sessionID != "" {
+		if live, err := a.terminals.Get(userID, sessionID); err == nil && live.Meta().HostID == hostID {
+			hostContext += " interactiveTerminalSession=" + sessionID
+			if directory, directoryErr := live.BridgeDirectory(context.Background()); directoryErr == nil && directory != "" {
+				hostContext += " currentDirectory=" + directory
+			}
+		}
+	}
 	workspaceKey := userID + ":" + hostID
 	if strings.TrimSpace(input.ConversationID) != "" && len(input.ConversationID) <= 128 && !strings.ContainsRune(input.ConversationID, '\x00') {
 		workspaceKey += ":" + strings.TrimSpace(input.ConversationID)

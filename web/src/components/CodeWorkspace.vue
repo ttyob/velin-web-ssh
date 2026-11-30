@@ -7,7 +7,7 @@ import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
 import { contextMenuKey, contextMenuPosition } from "../contextMenu";
 import EditorStatusControls from "./EditorStatusControls.vue";
-import { gitTaskFailureDetail, operationLabel } from "../operationFeedback";
+import { gitTaskFailureDetail, gitTaskMayChangeWorktree, operationLabel } from "../operationFeedback";
 import { detectIndent, loadEditorSettings, saveEditorSettings, withLineEnding, type EditorIndent, type EditorSettings } from "../editorPreferences";
 import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
 import { diagnosticCoverage } from "../codeDiagnostics";
@@ -130,6 +130,7 @@ const gitLoading = ref(false);
 const gitError = ref("");
 const gitBusy = ref("");
 const gitProgress = ref(""), gitOperationError = ref("");
+let pendingGitConflict: GitChange | undefined;
 const fileSaveStatus = computed(() => { const doc = activeDocument.value; if (!doc) return ""; return doc.loading ? "读取中…" : doc.saving ? "保存中…" : doc.remoteMissing ? "远程已删除" : doc.conflict || doc.remoteChanged ? "远程已更新" : doc.saveError ? "保存失败" : doc.readOnly ? "只读预览" : isDirty(doc) ? "未保存" : doc.savedAt ? "已保存" : ""; });
 const failedSaveCount = computed(() => documents.value.filter(doc => doc.kind === 'file' && Boolean(doc.saveError || doc.conflict || doc.remoteMissing)).length);
 const remoteCheckLabel = ref('');
@@ -714,7 +715,15 @@ async function gitOperation(key: string, operation: () => Promise<unknown>, succ
     gitOperationError.value = message(error);
     await gitChanged();
   }
-  finally { gitBusy.value = ""; gitProgress.value = ""; }
+  finally {
+    gitBusy.value = ""; gitProgress.value = "";
+    const conflict = pendingGitConflict;
+    pendingGitConflict = undefined;
+    if (conflict && !disposed && !props.locked) {
+      await nextTick();
+      void openGitManager("status", conflict);
+    }
+  }
 }
 function wait(milliseconds: number) {
   return new Promise<void>(resolve => window.setTimeout(resolve, milliseconds));
@@ -728,6 +737,14 @@ async function runGitTask(action: string, input: Record<string, unknown> = {}, p
     await wait(task.status === "queued" ? 350 : task.status === "cancel_requested" ? 1_000 : 650);
     if (disposed || props.locked) throw new Error("编辑器已关闭；Git 任务会继续在后台执行，可在 Git 管理的任务记录中查看");
     task = await git.taskStatus(task.id);
+  }
+  if (task.status === "failed" && gitTaskMayChangeWorktree(action)) {
+    const latest = await git.status(repository.value);
+    updateGitStatus(latest);
+    if (conflicts.value.length) {
+      pendingGitConflict = conflicts.value[0];
+      throw new Error(`${operationLabel(action)}产生 ${conflicts.value.length} 个冲突，请在 Git 管理中逐个处理并完成合并。`);
+    }
   }
   if (task.status === "failed") throw new Error(gitTaskFailureDetail(task.error, task.output) || `${operationLabel(action)}失败`);
   if (task.status === "unknown") throw new Error(task.error || "Git 操作状态未知，请刷新仓库后确认结果");
@@ -881,7 +898,7 @@ function commitPrimary() {
 function commitMenuAction(action: CommitAction) { commitDropdown.value?.handleClose(); void commit(action); }
 async function sync(direction: "pull" | "push") {
   try {
-    await ElMessageBox.confirm(direction === "pull" ? `从“${gitStatus.value?.tracking || "上游分支"}”拉取最新代码，仅允许快进合并。` : `推送分支“${gitStatus.value?.branch}”到上游？`, direction === "pull" ? "拉取更新" : "推送提交", { confirmButtonText: direction === "pull" ? "拉取最新代码" : "确认", cancelButtonText: "取消", closeOnClickModal: false });
+    await ElMessageBox.confirm(direction === "pull" ? `从“${gitStatus.value?.tracking || "上游分支"}”拉取最新代码。可快进时直接更新，已分叉时创建合并提交；如有冲突，将打开冲突文件手动处理。` : `推送分支“${gitStatus.value?.branch}”到上游？`, direction === "pull" ? "拉取更新" : "推送提交", { confirmButtonText: direction === "pull" ? "拉取最新代码" : "确认", cancelButtonText: "取消", closeOnClickModal: false });
   } catch { return; }
   if (direction === "pull" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再拉取更新");
   await gitOperation(direction, async () => {

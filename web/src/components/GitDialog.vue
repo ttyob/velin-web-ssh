@@ -52,7 +52,7 @@ import {
 import type { GitBranchOverview, GitBranchOverviewBranch } from "../remoteGit";
 import type { AgentStatus, Host } from "../types";
 import OperationFeedback from "./OperationFeedback.vue";
-import { gitTaskFailureDetail, operationLabel } from "../operationFeedback";
+import { gitTaskFailureDetail, gitTaskHasConflict, gitTaskMayChangeWorktree, operationLabel } from "../operationFeedback";
 import { getActivePinia } from "pinia";
 import { useAuthStore } from "../stores/auth";
 import GitSurface from "./GitSurface.vue";
@@ -407,7 +407,7 @@ function pollTask(taskID: string) {
         operationError.value = friendlyTaskError(gitTaskFailureDetail(task.error, task.output));
       }
       await refresh(true);
-      if (conflicts.value.length && (["merge", "rebase", "cherry-pick", "revert", "switch", "checkout"].includes(task.action) || /conflict|conflicts|合并冲突/i.test(`${task.error || ""} ${task.output || ""}`))) {
+      if (conflicts.value.length && (gitTaskMayChangeWorktree(task.action) || gitTaskHasConflict(`${task.error || ""}\n${task.output || ""}`))) {
         activeTab.value = "status";
         const firstConflict = conflicts.value[0];
         if (firstConflict && !changePreviewOpen.value) editConflict(firstConflict);

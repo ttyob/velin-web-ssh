@@ -23,3 +23,11 @@ export function gitTaskFailureDetail(error?: string, output?: string) {
   if (reason.includes(details)) return reason;
   return `${reason}\n${details}`;
 }
+
+export function gitTaskMayChangeWorktree(action: string) {
+  return ['pull', 'merge', 'rebase', 'cherry-pick', 'revert', 'switch', 'checkout'].includes(action);
+}
+
+export function gitTaskHasConflict(output?: string) {
+  return /(?:^|\n)\s*(?:CONFLICT|\w+ conflicts?)\b|automatic merge failed|fix conflicts|merge conflict|conflict \(content\):/i.test(output || '');
+}

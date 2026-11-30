@@ -148,12 +148,11 @@ class GitTask {
   String get failureDetail {
     final reason = error.trim(), details = output.trim();
     if (reason.isEmpty) return details;
-    if (details.isEmpty ||
-        RegExp(r'^Process exited with status \d+$', caseSensitive: false).hasMatch(reason) ||
-        details.contains(reason) ||
-        reason.contains(details)) {
+    if (details.isEmpty || details.contains(reason)) {
       return reason;
     }
+    if (RegExp(r'^Process exited with status \d+$', caseSensitive: false).hasMatch(reason)) return details;
+    if (reason.contains(details)) return reason;
     return '$reason\n$details';
   }
 }

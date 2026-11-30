@@ -18,7 +18,8 @@ export function gitTaskFailureDetail(error?: string, output?: string) {
   const reason = (error || '').trim();
   const details = (output || '').trim();
   if (!reason) return details;
-  if (!details || /^process exited with status \d+$/i.test(reason) || details.includes(reason)) return reason;
+  if (!details || details.includes(reason)) return reason;
+  if (/^process exited with status \d+$/i.test(reason)) return details;
   if (reason.includes(details)) return reason;
   return `${reason}\n${details}`;
 }

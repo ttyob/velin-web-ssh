@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -257,6 +258,68 @@ func TestAuthCookiesCoexistAcrossPorts(t *testing.T) {
 	request(first.URL, http.MethodGet, "/api/auth/me", "", "", http.StatusUnauthorized)
 	request(second.URL, http.MethodGet, "/api/auth/me", "", "", http.StatusOK)
 	request(second.URL, http.MethodPost, "/api/auth/logout", "{}", csrfSecond, http.StatusOK)
+}
+
+func TestHTTPLoginPersistsCSRFCookieWithoutSecureAttribute(t *testing.T) {
+	database, err := store.Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	hash, err := security.HashPassword("test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.CreateUser("user", "tester", hash, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	a := &API{store: database, cfg: config.Config{CookieSecure: false, DeploymentID: "fnos-http"}}
+	server := httptest.NewServer(a.Router())
+	defer server.Close()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+
+	bootstrap, err := client.Get(server.URL + "/api/csrf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bootstrap.Body.Close()
+	if bootstrap.StatusCode != http.StatusOK {
+		t.Fatalf("CSRF bootstrap status=%d", bootstrap.StatusCode)
+	}
+	request, err := http.NewRequest(http.MethodGet, server.URL+"/api/csrf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrfCookies := bootstrap.Cookies()
+	if len(csrfCookies) != 1 || csrfCookies[0].Name != a.csrfCookieName(request) || csrfCookies[0].Secure {
+		t.Fatalf("unexpected CSRF cookie: %+v", csrfCookies)
+	}
+	var token struct {
+		Token string `json:"token"`
+	}
+	if err = json.NewDecoder(bootstrap.Body).Decode(&token); err != nil || token.Token == "" {
+		t.Fatalf("invalid CSRF response: token=%q error=%v", token.Token, err)
+	}
+
+	loginRequest, err := http.NewRequest(http.MethodPost, server.URL+"/api/auth/login", strings.NewReader(`{"username":"tester","password":"test-password"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginRequest.Header.Set("Content-Type", "application/json")
+	loginRequest.Header.Set("X-CSRF-Token", token.Token)
+	login, err := client.Do(loginRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer login.Body.Close()
+	if login.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(login.Body)
+		t.Fatalf("HTTP login status=%d body=%s", login.StatusCode, body)
+	}
 }
 
 func TestSessionCookieLifecycleIsolatesOtherAddresses(t *testing.T) {

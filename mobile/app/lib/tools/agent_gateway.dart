@@ -4,12 +4,11 @@ import 'dart:io';
 import 'package:uuid/uuid.dart';
 import '../core/remote_api.dart';
 
-enum AgentConversationMode { cli, model }
-
 class AiConversationCapability {
   final bool available;
   final String cli, label, reason, directory;
   final bool inputAvailable, supportsFiles, supportsModel, supportsEffort;
+  final AgentContextSummary context;
 
   const AiConversationCapability({
     required this.available,
@@ -21,6 +20,7 @@ class AiConversationCapability {
     this.supportsFiles = false,
     this.supportsModel = false,
     this.supportsEffort = false,
+    this.context = const AgentContextSummary(),
   });
 
   factory AiConversationCapability.fromJson(Object? value) {
@@ -37,8 +37,66 @@ class AiConversationCapability {
       supportsFiles: json['supportsFiles'] == true,
       supportsModel: json['supportsModel'] == true,
       supportsEffort: json['supportsEffort'] == true,
+      context: AgentContextSummary.fromJson(json['context']),
     );
   }
+}
+
+class AgentContextSummary {
+  final String sessionID, directory, terminalSource;
+  final bool terminalIncluded, terminalTruncated;
+  final int terminalLines, terminalBytes, attachmentCount;
+  final List<String> attachmentPaths;
+
+  const AgentContextSummary({
+    this.sessionID = '',
+    this.directory = '',
+    this.terminalSource = '',
+    this.terminalIncluded = false,
+    this.terminalTruncated = false,
+    this.terminalLines = 0,
+    this.terminalBytes = 0,
+    this.attachmentCount = 0,
+    this.attachmentPaths = const [],
+  });
+
+  factory AgentContextSummary.fromJson(Object? value) {
+    final json = value is Map
+        ? Map<String, dynamic>.from(value)
+        : <String, dynamic>{};
+    return AgentContextSummary(
+      sessionID: json['sessionID'] as String? ?? '',
+      directory: json['directory'] as String? ?? '',
+      terminalSource: json['terminalSource'] as String? ?? '',
+      terminalIncluded: json['terminalIncluded'] == true,
+      terminalTruncated: json['terminalTruncated'] == true,
+      terminalLines: (json['terminalLines'] as num?)?.toInt() ?? 0,
+      terminalBytes: (json['terminalBytes'] as num?)?.toInt() ?? 0,
+      attachmentCount: (json['attachmentCount'] as num?)?.toInt() ?? 0,
+      attachmentPaths: (json['attachmentPaths'] as List? ?? const [])
+          .whereType<String>()
+          .where((item) => item.startsWith('/'))
+          .toList(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    if (sessionID.isNotEmpty) 'sessionID': sessionID,
+    if (directory.isNotEmpty) 'directory': directory,
+    if (terminalSource.isNotEmpty) 'terminalSource': terminalSource,
+    'terminalIncluded': terminalIncluded,
+    'terminalTruncated': terminalTruncated,
+    if (terminalLines > 0) 'terminalLines': terminalLines,
+    if (terminalBytes > 0) 'terminalBytes': terminalBytes,
+    if (attachmentCount > 0) 'attachmentCount': attachmentCount,
+    if (attachmentPaths.isNotEmpty) 'attachmentPaths': attachmentPaths,
+  };
+
+  bool get isEmpty =>
+      sessionID.isEmpty &&
+      directory.isEmpty &&
+      !terminalIncluded &&
+      attachmentCount == 0;
 }
 
 class AgentModelInfo {
@@ -135,10 +193,12 @@ class AgentCommandProposal {
 class AgentReply {
   final String message;
   final List<AgentCommandProposal> commands;
-  const AgentReply(this.message, this.commands);
+  final AgentContextSummary? context;
+  const AgentReply(this.message, this.commands, {this.context});
   factory AgentReply.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const AgentReply('', []);
     final commands = json['commands'];
+    final context = json['context'];
     return AgentReply(
       json['message'] as String? ?? '',
       commands is List
@@ -152,6 +212,7 @@ class AgentReply {
                 .where((item) => item.command.isNotEmpty)
                 .toList()
           : const [],
+      context: context is Map ? AgentContextSummary.fromJson(context) : null,
     );
   }
 }
@@ -292,6 +353,19 @@ class AgentGateway {
   Future<Map<String, dynamic>> conversationScreen() async {
     final value = await api.request(
       '/api/sessions/$sessionID/ai-conversation/screen',
+    );
+    return value is Map ? Map<String, dynamic>.from(value) : const {};
+  }
+
+  /// Reads the active Codex/Claude resume transcript. [since] is the previous
+  /// opaque signature; the server still returns its bounded snapshot when the
+  /// client reconnects without one.
+  Future<Map<String, dynamic>> conversationTranscript({
+    String since = '',
+  }) async {
+    final value = await api.request(
+      '/api/sessions/$sessionID/ai-conversation/stream',
+      query: {if (since.isNotEmpty) 'since': since},
     );
     return value is Map ? Map<String, dynamic>.from(value) : const {};
   }

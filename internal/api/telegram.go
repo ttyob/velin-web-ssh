@@ -29,6 +29,11 @@ func (a *API) initTelegram() {
 		return
 	}
 	a.telegram = module
+	if a.terminals != nil {
+		module.SetActivitySource(func(listener func(string, string)) func() {
+			return a.terminals.SubscribeActivity(listener)
+		})
+	}
 }
 
 // StartIntegrations is called after binding the HTTP listener. Failed or
@@ -48,6 +53,8 @@ func (a *API) registerTelegramRoutes(r chi.Router) {
 	r.Put("/api/telegram/access", a.telegramAccess)
 	r.Post("/api/telegram/pair", a.telegramPair)
 	r.Delete("/api/telegram/binding", a.telegramUnbind)
+	r.Post("/api/telegram/subscriptions/{sessionID}/pause", a.telegramPause)
+	r.Delete("/api/telegram/subscriptions/{sessionID}/pause", a.telegramResume)
 	r.Delete("/api/telegram/subscriptions/{sessionID}", a.telegramUnsubscribe)
 	r.Group(func(r chi.Router) {
 		r.Use(a.adminOnly)
@@ -159,6 +166,37 @@ func (a *API) telegramUnsubscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.telegram.Unsubscribe(currentUser(r).ID, chi.URLParam(r, "sessionID")); err != nil {
 		telegramError(w, errors.New("关闭通知失败"))
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+func (a *API) telegramPause(w http.ResponseWriter, r *http.Request) {
+	if !a.telegramAvailable(w) {
+		return
+	}
+	var input struct {
+		Minutes int `json:"minutes"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Minutes < 1 || input.Minutes > 7*24*60 {
+		telegramError(w, errors.New("暂停时长须为 1 分钟至 7 天"))
+		return
+	}
+	until := time.Now().Add(time.Duration(input.Minutes) * time.Minute)
+	if err := a.telegram.Pause(currentUser(r).ID, chi.URLParam(r, "sessionID"), until); err != nil {
+		telegramError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "pausedUntil": until})
+}
+func (a *API) telegramResume(w http.ResponseWriter, r *http.Request) {
+	if !a.telegramAvailable(w) {
+		return
+	}
+	if err := a.telegram.Resume(currentUser(r).ID, chi.URLParam(r, "sessionID")); err != nil {
+		telegramError(w, errors.New("恢复通知失败"))
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})

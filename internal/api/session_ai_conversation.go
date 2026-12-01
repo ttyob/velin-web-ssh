@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"hash/fnv"
+	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/pkg/sftp"
 	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
 )
 
@@ -15,18 +19,19 @@ import (
 // supported interactive AI CLI in front. Detection uses process command lines,
 // never the user-selected session name or model output.
 type sessionAIConversation struct {
-	Available       bool     `json:"available"`
-	CLI             string   `json:"cli,omitempty"`
-	Label           string   `json:"label,omitempty"`
-	Reason          string   `json:"reason,omitempty"`
-	Directory       string   `json:"directory,omitempty"`
-	InputAvailable  bool     `json:"inputAvailable"`
-	InputMethod     string   `json:"inputMethod,omitempty"`
-	SupportsFiles   bool     `json:"supportsFiles"`
-	SupportsModel   bool     `json:"supportsModel"`
-	SupportsEffort  bool     `json:"supportsEffort"`
-	Foreground      []string `json:"foreground,omitempty"`
-	SessionDetected bool     `json:"sessionDetected"`
+	Available       bool                    `json:"available"`
+	CLI             string                  `json:"cli,omitempty"`
+	Label           string                  `json:"label,omitempty"`
+	Reason          string                  `json:"reason,omitempty"`
+	Directory       string                  `json:"directory,omitempty"`
+	InputAvailable  bool                    `json:"inputAvailable"`
+	InputMethod     string                  `json:"inputMethod,omitempty"`
+	SupportsFiles   bool                    `json:"supportsFiles"`
+	SupportsModel   bool                    `json:"supportsModel"`
+	SupportsEffort  bool                    `json:"supportsEffort"`
+	Foreground      []string                `json:"foreground,omitempty"`
+	SessionDetected bool                    `json:"sessionDetected"`
+	Context         agentChatContextSummary `json:"context"`
 }
 
 var supportedAICLIs = []struct {
@@ -123,24 +128,27 @@ func (a *API) sessionAIConversationInfo(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	lines, processErr := live.ForegroundCommandLines(ctx)
 	cli, label := detectAICLI(lines)
+	transcriptSupported := cli == "codex" || cli == "claude"
 	result := sessionAIConversation{
-		Available:       cli != "",
+		Available:       transcriptSupported,
 		CLI:             cli,
 		Label:           label,
 		InputAvailable:  cli != "",
 		InputMethod:     "terminal-paste",
-		SupportsFiles:   true,
-		SessionDetected: cli != "",
+		SupportsFiles:   transcriptSupported,
+		SessionDetected: transcriptSupported,
 		Foreground:      lines,
 	}
 	if directory, directoryErr := live.BridgeDirectory(ctx); directoryErr == nil {
-		result.Directory = directory
+		result.Directory = strings.TrimSpace(directory)
 	}
 	if processErr != nil {
 		result.Reason = "无法确认当前前台 AI CLI：" + processErr.Error()
 	} else if !result.Available {
 		if len(lines) == 0 {
 			result.Reason = "当前终端没有可识别的 AI CLI 进程"
+		} else if cli != "" {
+			result.Reason = "AI 对话当前只读取 Codex 和 Claude Code 的 Resume 会话"
 		} else {
 			result.Reason = "当前前台进程不是受支持的 AI CLI"
 		}
@@ -204,14 +212,74 @@ func (a *API) sessionAIConversationScreen(w http.ResponseWriter, r *http.Request
 	maxLines := 160
 	text := ""
 	if snapshot.Capture != nil {
-		text, _ = boundAIConversationText(*snapshot.Capture, maxLines)
+		plain, _ := boundAIConversationText(terminalPlainText(*snapshot.Capture), maxLines)
+		text = terminalPlainText(plain)
 	} else {
-		text, _ = boundAIConversationText(sessionbridge.RenderText(snapshot.Raw, snapshot.Cols, snapshot.Rows, maxLines), maxLines)
+		plain, _ := boundAIConversationText(terminalPlainText(sessionbridge.RenderText(snapshot.Raw, snapshot.Cols, snapshot.Rows, maxLines)), maxLines)
+		text = terminalPlainText(plain)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"cli": cli, "label": label, "text": text, "source": snapshot.Source,
 		"truncated": snapshot.Truncated, "rows": snapshot.Rows, "cols": snapshot.Cols,
 	})
+}
+
+// sessionAIConversationStream returns the CLI's own resume transcript. The TUI
+// is only a renderer; JSONL records contain the exact user/assistant Markdown.
+func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request) {
+	live, err := a.terminals.Get(currentUser(r).ID, chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "session_not_attached", "终端当前未连接")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	lines, err := live.ForegroundCommandLines(ctx)
+	cli, label := detectAICLI(lines)
+	if err != nil || cli == "" {
+		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI")
+		return
+	}
+	directory, directoryErr := live.BridgeDirectory(ctx)
+	if directoryErr != nil {
+		writeError(w, http.StatusBadGateway, "directory_unavailable", "无法读取 CLI 当前目录")
+		return
+	}
+	client := live.SSHClient()
+	if client == nil {
+		writeError(w, http.StatusNotFound, "session_not_attached", "终端当前未连接")
+		return
+	}
+	sftpClient, err := sftp.NewClient(client)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "transcript_unavailable", "无法读取 CLI 会话记录")
+		return
+	}
+	defer sftpClient.Close()
+	scope := client.User() + "@" + client.RemoteAddr().String()
+	messages, transcriptPath, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, lines)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
+		return
+	}
+	since := strings.TrimSpace(r.URL.Query().Get("since"))
+	signature := transcriptSignature(messages)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"changed": signature != since, "signature": signature, "cli": cli,
+		"label": label, "directory": directory, "messages": messages,
+		"record": filepath.Base(transcriptPath),
+	})
+}
+
+func transcriptSignature(messages []aiTranscriptMessage) string {
+	hash := fnv.New64a()
+	for _, message := range messages {
+		_, _ = io.WriteString(hash, message.ID)
+		_, _ = io.WriteString(hash, "\x00")
+		_, _ = io.WriteString(hash, message.Content)
+		_, _ = io.WriteString(hash, "\x00")
+	}
+	return strconv.FormatUint(hash.Sum64(), 10)
 }
 
 func boundAIConversationText(value string, maxLines int) (string, bool) {

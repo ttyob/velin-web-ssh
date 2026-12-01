@@ -1,7 +1,7 @@
 name: velin_mobile
 description: "Jeex Terminal 手机 SSH 与 AI CLI 开发客户端"
 publish_to: 'none'
-version: 0.1.9+10
+version: 0.1.13+14
 
 environment:
   sdk: ^3.9.2
@@ -22,6 +22,7 @@ dependencies:
   web: 1.1.1
   cupertino_icons: 1.0.8
   xterm: ^4.0.0
+  flutter_markdown_plus: 1.0.12
 
 dev_dependencies:
   flutter_test:

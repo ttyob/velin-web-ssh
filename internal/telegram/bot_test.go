@@ -26,13 +26,15 @@ import (
 const fixtureToken = "123456:abcdefghijklmnopqrstuvwxyz_123456789"
 
 type fakeSessions struct {
-	mu       sync.Mutex
-	sessions []sessionbridge.Session
-	writes   [][]byte
-	offset   uint64
-	output   string
-	last     time.Time
-	captures int
+	mu         sync.Mutex
+	sessions   []sessionbridge.Session
+	writes     [][]byte
+	offset     uint64
+	output     string
+	last       time.Time
+	lastInput  time.Time
+	foreground []string
+	captures   int
 }
 
 func (f *fakeSessions) Sessions(_ context.Context, user string) ([]sessionbridge.Session, error) {
@@ -53,7 +55,7 @@ func (f *fakeSessions) Snapshot(_ context.Context, _, _ string, lines int) (sess
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	value := f.output
-	snapshot := sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "stream", Offset: f.offset}, LastOutputAt: f.last, Source: "tmux-capture"}
+	snapshot := sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "stream", Offset: f.offset}, LastOutputAt: f.last, LastInputAt: f.lastInput, Source: "tmux-capture"}
 	if lines > 0 {
 		f.captures++
 		snapshot.Capture = &value
@@ -64,7 +66,12 @@ func (f *fakeSessions) Screen(_ context.Context, _, _ string) (sessionbridge.Sna
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	value := f.output
-	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "stream", Offset: f.offset}, Raw: []byte("\x1b[32m" + value + "\x1b[0m"), Capture: &value, Rows: 8, Cols: 40, LastOutputAt: f.last, Source: "tmux-screen"}, nil
+	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "stream", Offset: f.offset}, Raw: []byte("\x1b[32m" + value + "\x1b[0m"), Capture: &value, Rows: 8, Cols: 40, LastOutputAt: f.last, LastInputAt: f.lastInput, Source: "tmux-screen"}, nil
+}
+func (f *fakeSessions) ForegroundProcesses(context.Context, string, string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.foreground...), nil
 }
 func (f *fakeSessions) WriteInput(ctx context.Context, _, _ string, data []byte) (int, error) {
 	if ctx.Err() != nil {
@@ -193,6 +200,21 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 				t.Error(err)
 				w.WriteHeader(400)
 				return
+			}
+			if method == "editMessageText" && body.ID != 0 {
+				f.mu.Lock()
+				exists := false
+				for _, item := range f.messages {
+					if item.ID == body.ID {
+						exists = true
+						break
+					}
+				}
+				f.mu.Unlock()
+				if !exists {
+					result = map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: message to edit not found"}
+					break
+				}
 			}
 			var markup Keyboard
 			_ = json.Unmarshal(body.Markup, &markup)
@@ -346,6 +368,8 @@ func clientFor(t *testing.T, m *Module, api *fakeAPI) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.sendInterval = 0
+	c.editInterval = 0
 	t.Cleanup(c.close)
 	return c
 }
@@ -775,34 +799,37 @@ func TestSessionListFiltersCancelAndSecondaryPanels(t *testing.T) {
 func TestNotificationTransitionsDoNotClaimCompletion(t *testing.T) {
 	now := time.Now()
 	session := sessionbridge.Session{Attached: true, Status: "attached"}
-	initial := watchState{Connected: true, Status: "连接正常", Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 1}, LastOutput: now.Add(-time.Minute), Active: true, ActiveSince: now.Add(-time.Minute), LastPush: now}
+	initial := watchState{Connected: true, Status: "连接正常", Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 1}, LastOutput: now.Add(-time.Minute), Phase: watchPhaseIdle}
 	active, event := transition(initial, session, sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 2}, LastOutputAt: now}, now, 90*time.Second)
-	if event != "" || !active.Active {
-		t.Fatal("activity generated noisy notification", event)
+	if event != "started" || active.Phase != watchPhaseActive {
+		t.Fatal("activity start was not detected", event, active)
 	}
+	active.NotificationMessageID = 12
 	idle, event := transition(active, session, sessionbridge.Snapshot{Cursor: active.Cursor}, now.Add(91*time.Second), 90*time.Second)
-	if !idle.Idle || !strings.Contains(event, "不代表任务完成") {
-		t.Fatal("quiet misclassified", event)
+	if event != "idle" || idle.Phase != watchPhaseIdle || idle.NotificationMessageID != 12 {
+		t.Fatal("quiet period was not finalized", event, idle)
 	}
 	_, event = transition(idle, session, sessionbridge.Snapshot{Cursor: idle.Cursor}, now.Add(100*time.Second), 90*time.Second)
 	if event != "" {
 		t.Fatal("idle spammed")
 	}
-	_, event = transition(idle, session, sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 3}, LastOutputAt: now.Add(130 * time.Second)}, now.Add(130*time.Second), 90*time.Second)
-	if event != "会话收到新输出" {
+	resumed, event := transition(idle, session, sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: "s", Offset: 3}, LastOutputAt: now.Add(130 * time.Second)}, now.Add(130*time.Second), 90*time.Second)
+	if event != "started" || resumed.NotificationMessageID != 0 {
 		t.Fatal("resume not notified", event)
+	}
+	inputOnly, event := transition(initial, session, sessionbridge.Snapshot{Cursor: initial.Cursor, LastInputAt: now}, now, 90*time.Second)
+	if event != "started" || inputOnly.Phase != watchPhaseActive {
+		t.Fatal("input-only activity was not detected", event)
 	}
 	session.Attached = false
 	session.Status = "error"
-	disconnected, event := transition(idle, session, sessionbridge.Snapshot{}, now.Add(140*time.Second), 90*time.Second)
-	if event != "连接状态：连接异常" {
-		t.Fatal(event)
+	disconnected, event := transition(active, session, sessionbridge.Snapshot{}, now.Add(140*time.Second), 90*time.Second)
+	if event != "" || disconnected.Phase != watchPhaseIdle || disconnected.NotificationMessageID != 0 {
+		t.Fatal("connection status created a noisy notification", event, disconnected)
 	}
-	session.Attached = true
-	session.Status = "attached"
-	_, event = transition(disconnected, session, sessionbridge.Snapshot{Cursor: idle.Cursor}, now.Add(150*time.Second), 90*time.Second)
-	if event != "连接状态：连接正常" {
-		t.Fatal(event)
+	message := notificationMessage(session, "idle", "build failed\n<unsafe>", "", idle, now)
+	if !strings.Contains(message, "静默不代表任务完成") || !strings.Contains(message, "&lt;unsafe&gt;") {
+		t.Fatal("idle content was not accurate or escaped", message)
 	}
 }
 func TestAISummaryIncludesBoundedContextAndNotificationFallback(t *testing.T) {

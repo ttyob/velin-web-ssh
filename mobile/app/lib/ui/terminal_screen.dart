@@ -79,7 +79,9 @@ class _TerminalScreenState extends State<TerminalScreen>
             demo: widget.demo,
           )
           ..onRecovery = _recover
-          ..onContextMenu = _menu;
+          ..onContextMenu = _menu
+          ..onFontSizeChanged = (size) =>
+              widget.preferences.setDouble('mobile.fontSize', size);
     terminal.fontSize = widget.preferences.getDouble('mobile.fontSize') ?? 13;
     terminal.port.background = _palette['background'];
     terminal.addListener(_selectionChanged);
@@ -528,8 +530,8 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
                 ListTile(
                   leading: const Icon(Icons.fit_screen_rounded),
-                  title: const Text('终端适配手机宽度'),
-                  subtitle: const Text('接管后调整远端尺寸'),
+                  title: const Text('终端原列宽与缩放'),
+                  subtitle: const Text('左右拖动浏览；双指或双击调整字号'),
                   onTap: () => Navigator.pop(c, 'fit'),
                 ),
                 if (terminal.controlled)
@@ -580,12 +582,8 @@ class _TerminalScreenState extends State<TerminalScreen>
       return;
     }
     if (action == 'fit') {
-      if (terminal.controlled) {
-        terminal.port.push({'type': 'fit'});
-      } else {
-        if (!mounted) return;
-        notice(context, '请先接管终端');
-      }
+      if (!mounted) return;
+      notice(context, '当前终端固定使用远端列宽，可左右拖动或用双指缩放字号');
     }
     if (action == 'release') terminal.release();
     if (action == 'select') _toggleSelection();

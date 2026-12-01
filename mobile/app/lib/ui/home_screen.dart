@@ -63,6 +63,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _aiValidating = false,
       _aiInvalidNoticeShown = false;
   bool _aiHasContent = false;
+  bool _aiChromeVisible = true;
   int _previousTab = 0;
   String get scope => '${widget.api?.base}|${widget.api?.account ?? 'demo'}';
   AiConversationStore get _aiStore =>
@@ -1023,6 +1024,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _setAiChromeVisible(bool value) {
+    if (mounted && value != _aiChromeVisible) {
+      setState(() => _aiChromeVisible = value);
+    }
+  }
+
   void _selectTab(int value) {
     if (value == 1) {
       _openAiTab();
@@ -1052,7 +1059,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 8),
             Text(
-              '只显示服务端确认正在运行 Codex、Claude Code 等 AI CLI 的会话。绑定后可在真实 CLI 与独立模型之间切换。',
+              '只显示服务端确认正在运行 Codex 或 Claude Code 的会话。绑定后会读取同一个 Resume 会话，过滤工具与终端 TUI，只按手机 Markdown 展示对话。',
               textAlign: TextAlign.center,
               style: TextStyle(color: V.muted, fontSize: 12, height: 1.5),
             ),
@@ -1133,8 +1140,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             store: _aiStore,
             initiallyValidated: _aiValidated,
             initialCapability: _aiCapability,
-            initialMode: _aiStore.mode,
             onContentStateChanged: _setAiContent,
+            onChromeVisibilityChanged: _setAiChromeVisible,
+            onChangeSession: _chooseAiSession,
             onSessionInvalid: (reason) async {
               await _invalidateAiBinding(reason, showNotice: true);
             },
@@ -1830,118 +1838,142 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final compactAi = tab == 1 && _aiHasContent;
+    final hideAiChrome = compactAi && !_aiChromeVisible;
     return Scaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
       resizeToAvoidBottomInset: !compactAi,
-      appBar: AppBar(
-        toolbarHeight: 52,
-        backgroundColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        shape: const Border(),
-        leading: compactAi
-            ? IconButton(
-                key: const ValueKey('ai-back'),
-                tooltip: '返回',
-                onPressed: () => setState(() => tab = _previousTab),
-                icon: const Icon(Icons.arrow_back_rounded, size: 22),
-              )
-            : null,
-        leadingWidth: compactAi ? 48 : null,
-        title: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
-          child: compactAi
-              ? Row(
-                  key: const ValueKey('compact-ai-title'),
-                  children: [
-                    Icon(Icons.smart_toy_outlined, size: 16, color: V.accent),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        _aiSession == null
-                            ? 'AI 对话'
-                            : _sessionTitle(_aiSession!),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
+      appBar: PreferredSize(
+        preferredSize: Size.fromHeight(compactAi && !_aiChromeVisible ? 0 : 52),
+        child: ClipRect(
+          child: AnimatedSlide(
+            key: ValueKey(
+              hideAiChrome
+                  ? 'ai-chrome-slide-hidden'
+                  : 'ai-chrome-slide-visible',
+            ),
+            offset: hideAiChrome ? const Offset(0, -1) : Offset.zero,
+            duration: const Duration(milliseconds: 180),
+            child: AppBar(
+              toolbarHeight: 52,
+              backgroundColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+              shape: const Border(),
+              leading: compactAi
+                  ? IconButton(
+                      key: const ValueKey('ai-back'),
+                      tooltip: '返回',
+                      onPressed: () => setState(() {
+                        tab = _previousTab;
+                        _aiChromeVisible = true;
+                      }),
+                      icon: const Icon(Icons.arrow_back_rounded, size: 22),
+                    )
+                  : null,
+              leadingWidth: compactAi ? 48 : null,
+              title: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                child: compactAi
+                    ? Row(
+                        key: const ValueKey('compact-ai-title'),
+                        children: [
+                          Icon(
+                            Icons.smart_toy_outlined,
+                            size: 16,
+                            color: V.accent,
+                          ),
+                          const SizedBox(width: 7),
+                          Flexible(
+                            child: Text(
+                              _aiSession == null
+                                  ? 'AI 对话'
+                                  : _sessionTitle(_aiSession!),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Row(
+                        key: const ValueKey('regular-title'),
+                        children: [
+                          Icon(Icons.auto_awesome, size: 16, color: V.accent),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              tab == 0 && widget.demo
+                                  ? '会话 · 示例'
+                                  : _titles[tab],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 1.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              actions: compactAi && _aiSession != null
+                  ? [
+                      IconButton(
+                        key: const ValueKey('ai-session-menu'),
+                        tooltip: '会话详情与操作',
+                        onPressed: () {
+                          final host = _host(_aiSession!.hostID);
+                          if (host == null) return;
+                          _showAiSessionMenu(_aiSession!, host);
+                        },
+                        icon: SoftBadge(
+                          Icons.smart_toy_outlined,
+                          color: _aiSession!.status == 'attached'
+                              ? V.accent
+                              : V.yellow,
+                          size: 34,
                         ),
                       ),
-                    ),
-                  ],
-                )
-              : Row(
-                  key: const ValueKey('regular-title'),
-                  children: [
-                    Icon(Icons.auto_awesome, size: 16, color: V.accent),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        tab == 0 && widget.demo ? '会话 · 示例' : _titles[tab],
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1.5,
+                    ]
+                  : tab > 2 || tab == 1 && _aiSession != null
+                  ? null
+                  : [
+                      if (tab == 0) Center(child: _filterPill()),
+                      IconButton(
+                        tooltip: searchOpen ? '收起搜索' : '搜索',
+                        onPressed: () => setState(() {
+                          searchOpen = !searchOpen;
+                          if (!searchOpen) {
+                            search = '';
+                            searchController.clear();
+                          }
+                        }),
+                        icon: Icon(
+                          searchOpen
+                              ? Icons.search_off_rounded
+                              : Icons.search_rounded,
+                          size: 20,
                         ),
                       ),
-                    ),
-                  ],
-                ),
+                      IconButton(
+                        tooltip: tab == 2 ? '添加 SSH 主机' : '新建会话',
+                        onPressed: () {
+                          if (tab == 2) {
+                            _editHost();
+                          } else {
+                            setState(() => tab = 2);
+                          }
+                        },
+                        icon: const Icon(Icons.add_rounded, size: 22),
+                      ),
+                    ],
+            ),
+          ),
         ),
-        actions: compactAi && _aiSession != null
-            ? [
-                IconButton(
-                  key: const ValueKey('ai-session-menu'),
-                  tooltip: '会话详情与操作',
-                  onPressed: () {
-                    final host = _host(_aiSession!.hostID);
-                    if (host == null) return;
-                    _showAiSessionMenu(_aiSession!, host);
-                  },
-                  icon: SoftBadge(
-                    Icons.smart_toy_outlined,
-                    color: _aiSession!.status == 'attached'
-                        ? V.accent
-                        : V.yellow,
-                    size: 34,
-                  ),
-                ),
-              ]
-            : tab > 2 || tab == 1 && _aiSession != null
-            ? null
-            : [
-                if (tab == 0) Center(child: _filterPill()),
-                IconButton(
-                  tooltip: searchOpen ? '收起搜索' : '搜索',
-                  onPressed: () => setState(() {
-                    searchOpen = !searchOpen;
-                    if (!searchOpen) {
-                      search = '';
-                      searchController.clear();
-                    }
-                  }),
-                  icon: Icon(
-                    searchOpen
-                        ? Icons.search_off_rounded
-                        : Icons.search_rounded,
-                    size: 20,
-                  ),
-                ),
-                IconButton(
-                  tooltip: tab == 2 ? '添加 SSH 主机' : '新建会话',
-                  onPressed: () {
-                    if (tab == 2) {
-                      _editHost();
-                    } else {
-                      setState(() => tab = 2);
-                    }
-                  },
-                  icon: const Icon(Icons.add_rounded, size: 22),
-                ),
-              ],
       ),
       bottomNavigationBar: compactAi
           ? null

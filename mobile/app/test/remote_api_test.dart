@@ -124,12 +124,26 @@ void main() {
                 .having(
                   (error) => error.message,
                   'message',
-                  contains('服务地址是否指向 Jeex Terminal 后端'),
+                  allOf(
+                    contains('返回了网页 HTTP 404'),
+                    contains('/api/sessions'),
+                    contains('http://192.168.0.111/'),
+                  ),
                 )
                 .having(
                   (error) => error.details['responseFormat'],
                   'responseFormat',
                   'html',
+                )
+                .having(
+                  (error) => error.details['requestUri'],
+                  'requestUri',
+                  contains('/api/sessions'),
+                )
+                .having(
+                  (error) => error.details['contentType'],
+                  'contentType',
+                  contains('text/html'),
                 ),
           ),
         );

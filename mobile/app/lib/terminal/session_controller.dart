@@ -39,6 +39,7 @@ class SessionController extends ChangeNotifier {
   double fontSize = 13;
   Future<void> Function(Map<String, dynamic>)? onRecovery;
   Future<void> Function()? onContextMenu;
+  Future<void> Function(double size)? onFontSizeChanged;
   SessionController(this.api, this.session, this.device, {this.demo = false})
     : port = TerminalPort(session.id) {
     port.onMessage = _bridge;
@@ -229,10 +230,14 @@ class SessionController extends ChangeNotifier {
         _streamID = helloStream;
         _streamEnd = (e['offset'] as num?)?.toInt() ?? 0;
         _resumeStream = '';
+        // The local emulator keeps the server's authoritative grid. Rendering
+        // a phone-width viewport here reflows long lines and permanently loses
+        // the original terminal layout.
         port.push({
           'type': 'setViewport',
           'rows': e['rows'] ?? 30,
           'cols': e['cols'] ?? 120,
+          'lockColumns': true,
         });
         if (e['truncated'] == true) detail = '服务端历史已截断，仅恢复当前保留的内容';
         if (e['status'] == 'host_key_required' ||
@@ -289,6 +294,7 @@ class SessionController extends ChangeNotifier {
           'type': 'setViewport',
           'rows': e['rows'],
           'cols': e['cols'],
+          'lockColumns': true,
         });
       case 'controller':
       case 'control_granted':
@@ -503,6 +509,9 @@ class SessionController extends ChangeNotifier {
         unawaited(onContextMenu?.call());
       case 'following':
         following = e['enabled'] == true;
+      case 'fontSizeChanged':
+        fontSize = ((e['size'] as num?)?.toDouble() ?? fontSize).clamp(10, 24);
+        unawaited(onFontSizeChanged?.call(fontSize));
       case 'fit':
         if (controlled) {
           send({'type': 'resize', 'rows': e['rows'], 'cols': e['cols']});

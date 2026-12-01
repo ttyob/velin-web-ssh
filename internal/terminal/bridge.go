@@ -26,6 +26,7 @@ type BridgeSnapshot struct {
 	Truncated    bool
 	Rows, Cols   int
 	LastOutputAt time.Time
+	LastInputAt  time.Time
 	Source       string
 }
 
@@ -211,7 +212,7 @@ func (s *Session) BridgeSnapshot(ctx context.Context, maxLines int) (BridgeSnaps
 	}
 	s.mu.RLock()
 	geometry := s.geometryLocked()
-	result := BridgeSnapshot{StreamID: s.streamID, Offset: s.buffer.End(), Rows: geometry.Rows, Cols: geometry.Cols, LastOutputAt: s.lastOutputAt, Source: "terminal-replay"}
+	result := BridgeSnapshot{StreamID: s.streamID, Offset: s.buffer.End(), Rows: geometry.Rows, Cols: geometry.Cols, LastOutputAt: s.lastOutputAt, LastInputAt: s.lastInputAt, Source: "terminal-replay"}
 	client, meta, closed, safe := s.sshClient, s.meta, s.closed, s.tmuxCaptureSafe
 	s.mu.RUnlock()
 	if maxLines == 0 {
@@ -258,7 +259,7 @@ func (s *Session) BridgeScreenSnapshot(ctx context.Context) (BridgeSnapshot, err
 	}
 	s.mu.RLock()
 	geometry := s.geometryLocked()
-	result := BridgeSnapshot{StreamID: s.streamID, Offset: s.buffer.End(), Rows: geometry.Rows, Cols: geometry.Cols, LastOutputAt: s.lastOutputAt, Source: "terminal-replay"}
+	result := BridgeSnapshot{StreamID: s.streamID, Offset: s.buffer.End(), Rows: geometry.Rows, Cols: geometry.Cols, LastOutputAt: s.lastOutputAt, LastInputAt: s.lastInputAt, Source: "terminal-replay"}
 	client, meta, closed, safe := s.sshClient, s.meta, s.closed, s.tmuxCaptureSafe
 	s.mu.RUnlock()
 	if !closed && client != nil && meta.SessionMode != "normal" && safe {
@@ -430,6 +431,7 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 		if err == nil && n != len(data) {
 			err = io.ErrShortWrite
 		}
+		s.recordInputActivity(n)
 		done <- written{n, err}
 	}()
 	select {

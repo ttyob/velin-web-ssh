@@ -185,8 +185,17 @@ func interactiveShell(value string) bool {
 }
 
 func stripTerminalEscapes(value string) string {
-	value = strings.ReplaceAll(value, "\r", "")
-	return terminalEscape.ReplaceAllString(value, "")
+	value = terminalEscape.ReplaceAllString(value, "")
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	// Terminals commonly redraw one line by returning the cursor and printing a
+	// replacement. Keep the last pass instead of joining both passes together.
+	lines := strings.Split(value, "\n")
+	for index, line := range lines {
+		if at := strings.LastIndexByte(line, '\r'); at >= 0 {
+			lines[index] = line[at+1:]
+		}
+	}
+	return strings.ReplaceAll(strings.Join(lines, "\n"), "\x00", "")
 }
 
 func parseSessionAgentOutput(value, begin, end string) (string, int, bool) {

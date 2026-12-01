@@ -62,6 +62,42 @@ type Manager struct {
 	mu           sync.RWMutex
 	tmuxLocks    sync.Map
 	sessions     map[string]*Session
+	activityMu   sync.RWMutex
+	activity     []func(userID, sessionID string)
+}
+
+// SubscribeActivity receives an ID-only signal after accepted terminal input or
+// output. It never exposes terminal contents, and callbacks run outside locks.
+func (m *Manager) SubscribeActivity(listener func(userID, sessionID string)) func() {
+	if listener == nil {
+		return func() {}
+	}
+	m.activityMu.Lock()
+	index := len(m.activity)
+	m.activity = append(m.activity, listener)
+	m.activityMu.Unlock()
+	return func() {
+		m.activityMu.Lock()
+		defer m.activityMu.Unlock()
+		if index < len(m.activity) {
+			m.activity[index] = nil
+		}
+	}
+}
+
+func (s *Session) notifyActivity() {
+	if s.manager == nil {
+		return
+	}
+	meta := s.Meta()
+	s.manager.activityMu.RLock()
+	listeners := append([]func(string, string){}, s.manager.activity...)
+	s.manager.activityMu.RUnlock()
+	for _, listener := range listeners {
+		if listener != nil {
+			listener(meta.UserID, meta.ID)
+		}
+	}
 }
 
 func (m *Manager) DialSaved(ctx context.Context, userID, hostID string) (*ssh.Client, store.Host, error) {
@@ -104,6 +140,7 @@ type Session struct {
 	buffer                *ringBuffer
 	streamID              string
 	lastOutputAt          time.Time
+	lastInputAt           time.Time
 	tmuxCaptureSafe       bool
 	tmuxHistoryMode       bool
 	tmuxHistoryPos        int
@@ -394,8 +431,19 @@ func (s *Session) WriteTask(data []byte) error {
 	if closed || w == nil {
 		return errors.New("terminal not attached")
 	}
-	_, err := w.Write(data)
+	n, err := w.Write(data)
+	s.recordInputActivity(n)
 	return err
+}
+
+func (s *Session) recordInputActivity(n int) {
+	if n <= 0 {
+		return
+	}
+	s.mu.Lock()
+	s.lastInputAt = time.Now().UTC()
+	s.mu.Unlock()
+	s.notifyActivity()
 }
 
 func (m *Manager) Rename(userID, id, name string) error {
@@ -1214,6 +1262,9 @@ func (s *Session) broadcastEventRaw(ev Event, raw []byte, encodeVisible bool) {
 		case <-sub.done:
 		}
 	}
+	if ev.Type == "output" {
+		s.notifyActivity()
+	}
 }
 func (s *Session) Subscribe(clientID, resumeStreamID string, resumeOffset uint64, reconnectKeys ...string) (<-chan Event, <-chan struct{}, Replay) {
 	return s.subscribe(clientID, resumeStreamID, resumeOffset, true, true, reconnectKeys...)
@@ -1443,6 +1494,7 @@ func (s *Session) writeBytes(clientID string, data []byte) (int, error) {
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
+	s.recordInputActivity(n)
 	return n, err
 }
 

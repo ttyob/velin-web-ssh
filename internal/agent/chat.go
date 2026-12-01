@@ -48,6 +48,7 @@ type ChatResponse struct {
 	PromptTokens     int               `json:"promptTokens,omitempty"`
 	CompletionTokens int               `json:"completionTokens,omitempty"`
 	TotalTokens      int               `json:"totalTokens,omitempty"`
+	Context          any               `json:"context,omitempty"`
 }
 
 type ChatOptions struct {

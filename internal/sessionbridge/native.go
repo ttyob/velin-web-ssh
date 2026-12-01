@@ -73,6 +73,15 @@ func (m *Module) ScreenSnapshot(ctx context.Context, token Token, id string) (Sn
 	return m.backend.Screen(ctx, token.UserID, id)
 }
 
+// ForegroundProcesses reads the active TTY process list after enforcing the
+// token's read scope. It does not acquire the browser terminal or send input.
+func (m *Module) ForegroundProcesses(ctx context.Context, token Token, id string) ([]string, error) {
+	if _, err := m.CheckSession(ctx, token, id, Read); err != nil {
+		return nil, err
+	}
+	return m.backend.ForegroundProcesses(ctx, token.UserID, id)
+}
+
 func (m *Module) SendInput(ctx context.Context, token Token, args inputArgs) (mutationResult, error) {
 	if err := m.revalidate(token, Input, nil); err != nil {
 		return mutationResult{}, err

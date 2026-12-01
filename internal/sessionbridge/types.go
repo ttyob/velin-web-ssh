@@ -96,6 +96,7 @@ type Snapshot struct {
 	Truncated    bool
 	Rows, Cols   int
 	LastOutputAt time.Time
+	LastInputAt  time.Time
 	Source       string
 }
 
@@ -112,6 +113,7 @@ type Backend interface {
 	Hosts(context.Context, string) ([]Host, error)
 	Snapshot(context.Context, string, string, int) (Snapshot, error)
 	Screen(context.Context, string, string) (Snapshot, error)
+	ForegroundProcesses(context.Context, string, string) ([]string, error)
 	WriteInput(context.Context, string, string, []byte) (int, error)
 	Create(context.Context, string, string, string, string) (Session, error)
 	Restore(context.Context, string, string) (Session, error)

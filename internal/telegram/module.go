@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"strings"
@@ -66,7 +67,6 @@ type ConfigInput struct {
 	ProxyURL        *string `json:"proxyURL"`
 	PublicURL       string  `json:"publicURL"`
 	IdleSeconds     int     `json:"idleSeconds"`
-	AutoRefreshCard bool    `json:"autoRefreshCard"`
 	AIDelegate      bool    `json:"aiDelegate"`
 	AISummary       bool    `json:"aiSummary"`
 	AISummaryPrompt string  `json:"aiSummaryPrompt"`
@@ -78,7 +78,6 @@ type config struct {
 	Bot             Bot    `json:"bot"`
 	PublicURL       string `json:"publicURL"`
 	IdleSeconds     int    `json:"idleSeconds"`
-	AutoRefreshCard bool   `json:"autoRefreshCard"`
 	AIDelegate      bool   `json:"aiDelegate"`
 	AISummary       bool   `json:"aiSummary"`
 	AISummaryPrompt string `json:"aiSummaryPrompt"`
@@ -90,7 +89,6 @@ type Status struct {
 	Username        string `json:"username"`
 	PublicURL       string `json:"publicURL"`
 	IdleSeconds     int    `json:"idleSeconds"`
-	AutoRefreshCard bool   `json:"autoRefreshCard"`
 	AIDelegate      bool   `json:"aiDelegate"`
 	AISummary       bool   `json:"aiSummary"`
 	AISummaryPrompt string `json:"aiSummaryPrompt"`
@@ -131,7 +129,30 @@ type Module struct {
 	state, lastError string
 	busy             sync.Map
 	run              *runtime
+	activity         chan activitySignal
+	unsubscribe      func()
 	closed           bool
+}
+
+type activitySignal struct {
+	userID, sessionID string
+}
+
+// SetActivitySource connects the terminal manager's lightweight activity
+// signal to Telegram. Polling remains the fallback for dropped signals.
+func (m *Module) SetActivitySource(subscribe func(func(string, string)) func()) {
+	if subscribe == nil {
+		return
+	}
+	unsubscribe := subscribe(func(userID, sessionID string) {
+		select {
+		case m.activity <- activitySignal{userID: userID, sessionID: sessionID}:
+		default:
+		}
+	})
+	m.mu.Lock()
+	m.unsubscribe = unsubscribe
+	m.mu.Unlock()
 }
 
 func New(s *store.Store, vault *security.Vault, bridge *sessionbridge.Module, files Files, options Options) (*Module, error) {
@@ -156,14 +177,19 @@ CREATE TABLE IF NOT EXISTS telegram_actions (
 );
 CREATE TABLE IF NOT EXISTS telegram_subscriptions (
  user_id TEXT NOT NULL REFERENCES telegram_bindings(user_id) ON DELETE CASCADE,
- session_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(user_id,session_id)
+ session_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT '{}',
+ paused_until TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,session_id)
 );
 CREATE TABLE IF NOT EXISTS telegram_runtime (bot_id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL DEFAULT 0);
 `)
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{store: s, vault: vault, bridge: bridge, files: files, options: options, state: "stopped", cfg: config{IdleSeconds: 90}}
+	// Existing installations predate temporary notification pauses.
+	if _, err = s.DB.Exec("ALTER TABLE telegram_subscriptions ADD COLUMN paused_until TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return nil, fmt.Errorf("add notification pause state: %w", err)
+	}
+	m := &Module{store: s, vault: vault, bridge: bridge, files: files, options: options, state: "stopped", cfg: config{IdleSeconds: 90}, activity: make(chan activitySignal, 256)}
 	if err = s.SystemSetting("telegram_bot", &m.cfg); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -187,7 +213,7 @@ func (m *Module) Status() Status {
 	cfg, state, lastError := m.cfg, m.state, m.lastError
 	m.mu.RUnlock()
 	aiReady := m.aiConfigured()
-	return Status{Enabled: cfg.Enabled, HasToken: cfg.Token != "", HasProxy: cfg.Proxy != "", Username: cfg.Bot.Username, PublicURL: cfg.PublicURL, IdleSeconds: cfg.IdleSeconds, AutoRefreshCard: cfg.AutoRefreshCard, AIDelegate: cfg.AIDelegate, AISummary: cfg.AISummary, AISummaryPrompt: cfg.AISummaryPrompt, AIReady: aiReady, State: state, LastError: lastError}
+	return Status{Enabled: cfg.Enabled, HasToken: cfg.Token != "", HasProxy: cfg.Proxy != "", Username: cfg.Bot.Username, PublicURL: cfg.PublicURL, IdleSeconds: cfg.IdleSeconds, AIDelegate: cfg.AIDelegate, AISummary: cfg.AISummary, AISummaryPrompt: cfg.AISummaryPrompt, AIReady: aiReady, State: state, LastError: lastError}
 }
 func (m *Module) aiConfigured() bool      { return aiConfigured(m.options.AI) }
 func aiConfigured(service AIService) bool { return service != nil && service.Configured() }
@@ -233,7 +259,6 @@ func (m *Module) candidate(input ConfigInput) (config, string, string, error) {
 	cfg.Enabled = input.Enabled
 	cfg.PublicURL = strings.TrimRight(strings.TrimSpace(input.PublicURL), "/")
 	cfg.IdleSeconds = input.IdleSeconds
-	cfg.AutoRefreshCard = input.AutoRefreshCard
 	cfg.AIDelegate = input.AIDelegate
 	cfg.AISummary = input.AISummary
 	if (cfg.AIDelegate || cfg.AISummary) && !m.aiConfigured() {
@@ -365,9 +390,10 @@ func (m *Module) start(cfg config) error {
 		defer close(r.done)
 		defer client.close()
 		var wg sync.WaitGroup
-		wg.Add(2)
+		wg.Add(3)
 		go func() { defer wg.Done(); m.poll(ctx, client, cfg) }()
 		go func() { defer wg.Done(); m.watch(ctx, client, cfg) }()
+		go func() { defer wg.Done(); m.watchActivity(ctx, client, cfg) }()
 		wg.Wait()
 	}()
 	return nil
@@ -382,6 +408,10 @@ func (m *Module) stop() {
 func (m *Module) Close() {
 	m.control.Lock()
 	defer m.control.Unlock()
+	if m.unsubscribe != nil {
+		m.unsubscribe()
+		m.unsubscribe = nil
+	}
 	m.closed = true
 	m.stop()
 	m.setState("stopped", "")

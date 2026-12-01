@@ -35,7 +35,7 @@ try {
   const errors=[];page.on('pageerror',error=>errors.push(error.message))
   const changes=[]
   let failLoad=false,failTest=false
-  const profile={bot:{enabled:false,hasToken:false,hasProxy:false,username:'',publicURL:'',idleSeconds:90,autoRefreshCard:false,aiDelegate:false,aiSummary:false,aiSummaryPrompt:'',aiReady:true,state:'stopped',lastError:''},binding:null,access:null,subscriptions:[]}
+  const profile={bot:{enabled:false,hasToken:false,hasProxy:false,username:'',publicURL:'',idleSeconds:90,aiDelegate:false,aiSummary:false,aiSummaryPrompt:'',aiReady:true,state:'stopped',lastError:''},binding:null,access:null,subscriptions:[]}
   const pair={url:'https://t.me/velin_fixture_bot?start=fixture_binding_code',command:'/start fixture_binding_code',expiresAt:new Date(Date.now()+600000).toISOString()}
   await page.route('**/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname,method=req.method()
@@ -49,7 +49,7 @@ try {
       changes.push({method,path,body,csrf:req.headers()['x-csrf-token']})
       if(path==='/api/admin/telegram/test'){if(failTest){status=400;data={message:'无法连接 Telegram，请检查代理'}}else data={username:'velin_fixture_bot'}}
       else if(path==='/api/admin/telegram'){
-        Object.assign(profile.bot,{enabled:body.enabled,hasToken:true,username:'velin_fixture_bot',publicURL:body.publicURL,idleSeconds:body.idleSeconds,autoRefreshCard:body.autoRefreshCard,aiDelegate:body.aiDelegate,aiSummary:body.aiSummary,aiSummaryPrompt:body.aiSummaryPrompt,state:body.enabled?'running':'stopped'})
+        Object.assign(profile.bot,{enabled:body.enabled,hasToken:true,username:'velin_fixture_bot',publicURL:body.publicURL,idleSeconds:body.idleSeconds,aiDelegate:body.aiDelegate,aiSummary:body.aiSummary,aiSummaryPrompt:body.aiSummaryPrompt,state:body.enabled?'running':'stopped'})
         if(Object.hasOwn(body,'proxyURL'))profile.bot.hasProxy=!!body.proxyURL
         data=profile.bot
       }
@@ -69,14 +69,13 @@ try {
   await page.getByRole('button',{name:'保存会话授权',exact:true}).click()
   await page.getByText('请选择至少一个会话或 SSH 主机',{exact:true}).waitFor()
   await page.getByLabel('Bot Token',{exact:true}).fill('123456:fixture_bot_token_123456789012345')
-  assert.equal(await page.getByLabel('自动更新会话卡片',{exact:true}).getAttribute('aria-checked'),'false','Automatic card refresh defaults to off')
   assert.equal(await page.getByLabel('AI 代发需求',{exact:true}).getAttribute('aria-checked'),'false','AI delegation defaults to off')
-  assert.equal(await page.getByLabel('状态变化 AI 总结',{exact:true}).getAttribute('aria-checked'),'false','AI summaries default to off')
+  assert.equal(await page.getByLabel('静止 AI 总结',{exact:true}).getAttribute('aria-checked'),'false','AI summaries default to off')
   await page.getByText('启用机器人',{exact:true}).locator('..').locator('.el-switch').click()
   await page.getByLabel('手机访问的工作台地址',{exact:false}).fill('https://ssh.example.com')
   await page.getByLabel('Telegram 代理',{exact:false}).fill('socks5://127.0.0.1:1080')
   await page.locator('.tg-ai-option').filter({hasText:'AI 代发需求'}).locator('.el-switch').click()
-  await page.locator('.tg-ai-option').filter({hasText:'状态变化 AI 总结'}).locator('.el-switch').click()
+  await page.locator('.tg-ai-option').filter({hasText:'静止 AI 总结'}).locator('.el-switch').click()
   await page.locator('#tg-ai-summary-prompt').fill('会话 {session} {status}\n{output}')
   failTest=true
   await page.getByRole('button',{name:'测试连接',exact:true}).click()
@@ -89,7 +88,6 @@ try {
   assert.equal(await page.getByLabel('Bot Token',{exact:true}).inputValue(),'','Saved secret is cleared')
   const savedConfig=changes.find(c=>c.path==='/api/admin/telegram')
   assert.equal(savedConfig.body.proxyURL,'socks5://127.0.0.1:1080')
-  assert.equal(savedConfig.body.autoRefreshCard,false)
   assert.equal(savedConfig.body.aiDelegate,true)
   assert.equal(savedConfig.body.aiSummary,true)
   assert.equal(savedConfig.body.aiSummaryPrompt,'会话 {session} {status}\n{output}')
@@ -124,7 +122,8 @@ try {
   await page.setViewportSize({width:390,height:844})
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Telegram settings overflow on mobile')
   await page.screenshot({path:fileURLToPath(new URL('settings-mobile.png',artifacts)),fullPage:true})
-  await page.getByRole('button',{name:'关闭通知',exact:true}).click()
+  await page.getByRole('button',{name:'通知操作',exact:true}).click()
+  await page.getByText('关闭通知',{exact:true}).click()
   await page.getByText('尚未订阅会话',{exact:true}).waitFor()
   await page.evaluate(()=>window.harnessRole('user'))
   assert.equal(await page.locator('.tg-config').count(),0,'Normal user cannot edit bot configuration')

@@ -55,6 +55,17 @@ func TestBridgeObservationAndSerializedInput(t *testing.T) {
 	if writer.Len() != 20 || s.controller != "browser" {
 		t.Fatal("inputs lost or control changed", writer.Len())
 	}
+	if s.lastInputAt.IsZero() {
+		t.Fatal("external input activity was not recorded")
+	}
+	beforeInput := s.lastInputAt
+	time.Sleep(time.Millisecond)
+	if err := s.WriteTask([]byte("task input")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.lastInputAt.After(beforeInput) {
+		t.Fatal("task input activity was not recorded")
+	}
 	if _, err = s.WriteExternal(context.Background(), []byte("\x1b[200~a\nb\x1b[201~")); err != nil {
 		t.Fatal(err)
 	}

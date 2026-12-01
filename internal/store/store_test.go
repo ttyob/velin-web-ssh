@@ -389,7 +389,7 @@ func TestHostMigrationAndConnectionMetadata(t *testing.T) {
 		t.Fatalf("session mode=%q err=%v", host.SessionMode, err)
 	}
 	var version int
-	if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 16 {
+	if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 18 {
 		t.Fatalf("user_version=%d err=%v", version, err)
 	}
 }
@@ -423,6 +423,36 @@ func TestTerminalShareWithLegacyRecordingColumns(t *testing.T) {
 	loaded, err := s.TerminalShareByTokenHash(share.TokenHash)
 	if err != nil || loaded.ID != share.ID || loaded.Permission != "view" || loaded.SessionName != "shell" {
 		t.Fatalf("legacy share=%+v err=%v", loaded, err)
+	}
+}
+
+func TestFileShareManagementFieldsAndDelete(t *testing.T) {
+	s := testStore(t)
+	if err := s.CreateUser("u1", "owner", "hash", "user"); err != nil {
+		t.Fatal(err)
+	}
+	share := FileShare{
+		ID: "share-1", UserID: "u1", HostID: "host-1", FileName: "report.txt", RemotePath: "/srv/report.txt",
+		FileSize: 12345, TokenHash: "token-hash", TokenEnc: "token-enc", ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now(),
+	}
+	if err := s.CreateFileShare(share); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IncrementFileShareDownload(share.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.FileShareByID("u1", share.ID)
+	if err != nil || stored.FileSize != 12345 || stored.DownloadCount != 1 {
+		t.Fatalf("stored share=%+v err=%v", stored, err)
+	}
+	if err := s.DeleteFileShare("u2", share.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("cross-user delete error=%v", err)
+	}
+	if err := s.DeleteFileShare("u1", share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.FileShareByID("u1", share.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("deleted share error=%v", err)
 	}
 }
 

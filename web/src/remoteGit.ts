@@ -99,6 +99,7 @@ export function createRemoteGit(hostID: string) {
         method: "POST", body: json({ repository: root }), signal,
       });
     },
+    rootCommand: (repository: string, args: string, signal?: AbortSignal) => command(repository, args, signal),
     editIndex: (repository: string, path: string, expected: string, exists: boolean, content: string, remove: boolean) => api(`${base}/git-index`, { method: "POST", body: json({ repository, path, expected, exists, content, remove }) }),
     root: async (path: string) => (await command(path, "rev-parse --show-toplevel")).trim(),
     status: async (root: string) => parseGitStatus((await api<{ status: string }>(`${base}/git-status?${new URLSearchParams({ repository: root })}`)).status),
@@ -109,6 +110,7 @@ export function createRemoteGit(hostID: string) {
     },
     files: async (root: string, limit = 20000, signal?: AbortSignal) => api<{ root: string; files: string[]; limited: boolean }>(`${base}/workspace-files?${new URLSearchParams({ root, limit: String(limit) })}`, { signal }),
     blob: (repository: string, path: string, revision: "HEAD" | "0") => api<{ content: string; exists: boolean }>(`${base}/git-text?${new URLSearchParams({ repository, path, revision })}`),
+    historyText: (repository: string, path: string, revision: string) => api<{ content: string; exists: boolean }>(`${base}/git-history-text?${new URLSearchParams({ repository, path, revision })}`),
     mergeSession: (repository: string) => api<GitMergeSession>(`${base}/git-merge?${new URLSearchParams({ repository })}`),
     mergeStages: (repository: string, path: string) => api<{ stages: GitMergeStages; fingerprint: string; worktreeVersion: string }>(`${base}/git-merge/stages?${new URLSearchParams({ repository, path })}`),
     resolveMerge: (repository: string, input: { path: string; resolution: "content" | "ours" | "theirs" | "delete"; content?: string; expectedVersion?: string; expectedStages: GitMergeStages; expectedFingerprint?: string }) => api<{ ok: boolean }>(`${base}/git-merge/resolve`, { method: "POST", body: json({ repository, ...input }) }),

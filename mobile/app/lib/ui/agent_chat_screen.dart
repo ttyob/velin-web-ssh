@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:dio/dio.dart';
@@ -12,7 +11,9 @@ import '../core/models.dart';
 import '../core/remote_api.dart';
 import '../tools/agent_gateway.dart';
 import '../tools/ai_conversation_store.dart';
+import 'mobile_markdown.dart';
 import 'theme.dart';
+import 'terminal_text.dart';
 
 enum _ChatRole { user, assistant, command }
 
@@ -46,10 +47,10 @@ class _Attachment {
 
 class _ChatMessage {
   final _ChatRole role;
-  final AgentConversationMode mode;
   String content;
   bool running;
   bool? success;
+  String transcriptID;
   final List<_Attachment> attachments;
 
   _ChatMessage(
@@ -57,43 +58,53 @@ class _ChatMessage {
     this.content, {
     this.running = false,
     this.success,
-    this.mode = AgentConversationMode.model,
+    this.transcriptID = '',
     List<_Attachment> attachments = const [],
-  }) : attachments = List.of(attachments);
+  }) : attachments = List.of(attachments) {
+    content = role == _ChatRole.command ? cleanTerminalText(content) : content;
+  }
 
   Map<String, dynamic> toJson() => {
     'role': role.name,
-    'mode': mode.name,
     'content': content,
     'success': success,
+    if (transcriptID.isNotEmpty) 'transcriptID': transcriptID,
     if (attachments.isNotEmpty)
       'attachments': attachments.map((item) => item.toJson()).toList(),
   };
 
-  static _ChatMessage? fromJson(
-    Object? value, {
-    AgentConversationMode fallbackMode = AgentConversationMode.model,
-  }) {
+  static _ChatMessage? fromJson(Object? value) {
     if (value is! Map) return null;
     final roleName = value['role'] as String? ?? '';
     final role = _ChatRole.values
         .where((role) => role.name == roleName)
         .firstOrNull;
     if (role == null) return null;
+    // Older builds stored a separate terminal transcript. It is intentionally
+    // excluded from the unified model conversation.
+    if (value['mode'] == 'cli') return null;
     return _ChatMessage(
       role,
       value['content'] as String? ?? '',
       success: value['success'] as bool?,
-      mode: switch (value['mode']) {
-        'cli' => AgentConversationMode.cli,
-        'model' => AgentConversationMode.model,
-        _ => fallbackMode,
-      },
+      transcriptID: value['transcriptID'] as String? ?? '',
       attachments: (value['attachments'] as List? ?? const [])
           .map(_Attachment.fromJson)
           .whereType<_Attachment>()
           .toList(),
     );
+  }
+
+  static _ChatMessage? fromTranscript(Map value) {
+    final role = value['role'] == 'user'
+        ? _ChatRole.user
+        : value['role'] == 'assistant'
+        ? _ChatRole.assistant
+        : null;
+    final content = value['content'] as String? ?? '';
+    final id = value['id'] as String? ?? '';
+    if (role == null || content.trim().isEmpty || id.isEmpty) return null;
+    return _ChatMessage(role, content, transcriptID: id);
   }
 }
 
@@ -105,10 +116,11 @@ class AgentChatScreen extends StatefulWidget {
   final bool embedded;
   final AiConversationStore? store;
   final bool initiallyValidated;
-  final AgentConversationMode initialMode;
   final AiConversationCapability? initialCapability;
   final Future<void> Function(String reason)? onSessionInvalid;
   final ValueChanged<bool>? onContentStateChanged;
+  final ValueChanged<bool>? onChromeVisibilityChanged;
+  final VoidCallback? onChangeSession;
 
   const AgentChatScreen({
     super.key,
@@ -119,10 +131,11 @@ class AgentChatScreen extends StatefulWidget {
     this.embedded = false,
     this.store,
     this.initiallyValidated = false,
-    this.initialMode = AgentConversationMode.cli,
     this.initialCapability,
     this.onSessionInvalid,
     this.onContentStateChanged,
+    this.onChromeVisibilityChanged,
+    this.onChangeSession,
   });
 
   @override
@@ -133,10 +146,12 @@ class AgentChatScreenState extends State<AgentChatScreen> {
   final input = TextEditingController(), scroll = ScrollController();
   final messages = <_ChatMessage>[];
   final history = <Map<String, dynamic>>[];
-  final proposals = <AgentCommandProposal>[];
   final pendingAttachments = <_Attachment>[];
   AgentGateway? gateway;
-  Timer? _saveTimer;
+  Timer? _saveTimer, _cliPoll;
+  String _transcriptSignature = '';
+  bool _transcriptRefreshing = false;
+  String _transcriptRecord = '';
   bool busy = false;
   bool _invalidReported = false;
   int _generation = 0;
@@ -145,38 +160,27 @@ class AgentChatScreenState extends State<AgentChatScreen> {
   bool get interactive => widget.demo || widget.initiallyValidated;
   bool _hasContent = false;
   bool _showJumpToBottom = false;
-  late AgentConversationMode mode;
   AiConversationCapability? capability;
-  AgentModelCatalog modelCatalog = const AgentModelCatalog();
-  String selectedModel = '', reasoningEffort = '';
-  bool modelsLoading = false, attachmentsBusy = false;
-  String cliScreen = '', cliSource = '', modelError = '';
-  Timer? _cliPoll;
+  bool attachmentsBusy = false;
 
-  List<_ChatMessage> get _visibleMessages =>
-      messages.where((item) => item.mode == mode).toList();
+  List<_ChatMessage> get _visibleMessages => messages;
 
-  List<AgentCommandProposal> get _visibleProposals =>
-      mode == AgentConversationMode.model ? proposals : const [];
+  bool get _hasVisibleContent => _visibleMessages.isNotEmpty;
 
-  bool get _hasVisibleContent =>
-      _visibleMessages.isNotEmpty ||
-      _visibleProposals.isNotEmpty ||
-      (mode == AgentConversationMode.cli && cliScreen.isNotEmpty);
+  bool get _shouldFollowOutput =>
+      !scroll.hasClients ||
+      scroll.position.maxScrollExtent - scroll.position.pixels < 180;
 
   @override
   void initState() {
     super.initState();
-    mode = widget.initialMode;
     capability = widget.initialCapability;
-    _restore(savedModeFallback: widget.initialMode);
+    _restore();
     _hasContent = _hasVisibleContent;
     if (!widget.demo && widget.api != null) {
       gateway = AgentGateway(widget.api!, widget.host.id, widget.session.id);
     }
     unawaited(_connect());
-    if (mode == AgentConversationMode.model) unawaited(_loadModels());
-    if (mode == AgentConversationMode.cli) _startCliPolling();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onContentStateChanged?.call(_hasContent);
     });
@@ -195,45 +199,36 @@ class AgentChatScreenState extends State<AgentChatScreen> {
       unawaited(gateway?.close());
       messages.clear();
       history.clear();
-      proposals.clear();
       pendingAttachments.clear();
+      _stopCliPolling();
+      _transcriptSignature = '';
+      _transcriptRecord = '';
       _invalidReported = false;
       busy = false;
       error = '';
       gateway = widget.demo || widget.api == null
           ? null
           : AgentGateway(widget.api!, widget.host.id, widget.session.id);
-      _restore(savedModeFallback: widget.initialMode);
+      _restore();
       capability = widget.initialCapability;
-      _cliPoll?.cancel();
       _hasContent = _hasVisibleContent;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onContentStateChanged?.call(_hasContent);
       });
       unawaited(_connect());
-      if (mode == AgentConversationMode.model) unawaited(_loadModels());
-      if (mode == AgentConversationMode.cli) _startCliPolling();
     } else if (oldWidget.initiallyValidated != widget.initiallyValidated) {
       _generation++;
       unawaited(_connect());
-      _startCliPolling();
     }
   }
 
-  void _restore({AgentConversationMode? savedModeFallback}) {
+  void _restore() {
     final saved = widget.store?.loadChat(widget.session.id);
     if (saved == null) return;
-    final savedMode = switch (saved['mode']) {
-      'cli' => AgentConversationMode.cli,
-      'model' => AgentConversationMode.model,
-      _ => savedModeFallback ?? mode,
-    };
     final savedMessages = saved['messages'];
     if (savedMessages is List) {
       messages.addAll(
-        savedMessages
-            .map((item) => _ChatMessage.fromJson(item, fallbackMode: savedMode))
-            .whereType<_ChatMessage>(),
+        savedMessages.map(_ChatMessage.fromJson).whereType<_ChatMessage>(),
       );
     }
     final savedHistory = saved['history'];
@@ -252,21 +247,8 @@ class AgentChatScreenState extends State<AgentChatScreen> {
         savedAttachments.map(_Attachment.fromJson).whereType<_Attachment>(),
       );
     }
-    selectedModel = saved['selectedModel'] as String? ?? '';
-    reasoningEffort = saved['reasoningEffort'] as String? ?? '';
-    final savedProposals = saved['proposals'];
-    if (savedProposals is List) {
-      proposals.addAll(
-        savedProposals
-            .whereType<Map>()
-            .map(
-              (item) => AgentCommandProposal.fromJson(
-                Map<String, dynamic>.from(item),
-              ),
-            )
-            .where((item) => item.command.isNotEmpty),
-      );
-    }
+    _transcriptSignature = saved['transcriptSignature'] as String? ?? '';
+    _transcriptRecord = saved['transcriptRecord'] as String? ?? '';
   }
 
   Future<void> _connect() async {
@@ -299,28 +281,21 @@ class AgentChatScreenState extends State<AgentChatScreen> {
         );
         return;
       }
-      final agent = await api.request('/api/hosts/${widget.host.id}/agent');
       if (!mounted ||
           generation != _generation ||
           hostID != widget.host.id ||
           sessionID != widget.session.id) {
         return;
       }
-      if (agent is Map && agent['state'] != 'connected') {
-        await api.request(
-          '/api/hosts/${widget.host.id}/agent/connect',
-          method: 'POST',
-          data: const <String, dynamic>{},
-        );
-      }
       if (mounted && generation == _generation) {
         setState(() {
           capability = checked;
-          status = mode == AgentConversationMode.cli
-              ? '${checked.label} · 真实终端对话'
-              : '独立模型 · ${checked.label} 会话上下文';
+          status = '${checked.label} · Resume 会话';
         });
       }
+      await _refreshTranscript(immediate: true);
+      _startCliPolling();
+      _startCliPolling();
     } catch (e) {
       if (mounted && generation == _generation) {
         setState(() => status = '连接失败：$e');
@@ -330,110 +305,104 @@ class AgentChatScreenState extends State<AgentChatScreen> {
 
   void _startCliPolling() {
     _cliPoll?.cancel();
-    if (!interactive || widget.demo || mode != AgentConversationMode.cli) {
-      return;
-    }
-    unawaited(_refreshCliScreen());
+    if (!interactive || widget.demo || gateway == null) return;
+    unawaited(_refreshTranscript(immediate: true));
     _cliPoll = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (mounted && !busy) unawaited(_refreshCliScreen());
+      if (mounted) unawaited(_refreshTranscript());
     });
   }
 
-  Future<void> _refreshCliScreen() async {
+  void _stopCliPolling() {
+    _cliPoll?.cancel();
+    _cliPoll = null;
+  }
+
+  Future<void> _refreshTranscript({bool immediate = false}) async {
     final activeGateway = gateway;
-    if (activeGateway == null || widget.demo || busy) return;
+    if (activeGateway == null || widget.demo || _transcriptRefreshing) return;
+    _transcriptRefreshing = true;
     try {
-      final value = await activeGateway.conversationScreen();
-      if (!mounted || mode != AgentConversationMode.cli) return;
-      final text = value['text'] as String? ?? '';
-      final source = value['source'] as String? ?? '';
-      if (text == cliScreen && source == cliSource) return;
-      final hadContent = _hasVisibleContent;
+      final value = await activeGateway.conversationTranscript(
+        since: _transcriptSignature,
+      );
+      if (!mounted || value['changed'] != true) return;
+      final messagesRaw = value['messages'];
+      if (messagesRaw is! List) return;
+      final transcript = messagesRaw
+          .whereType<Map>()
+          .map((item) => _ChatMessage.fromTranscript(item))
+          .whereType<_ChatMessage>()
+          .toList();
+      final signature = value['signature'] as String? ?? '';
+      if (signature.isEmpty || signature == _transcriptSignature) return;
+      final changed = _mergeTranscript(transcript);
       setState(() {
-        cliScreen = text;
-        cliSource = source;
+        _transcriptSignature = signature;
+        _transcriptRecord = value['record'] as String? ?? _transcriptRecord;
+        if (changed && capability != null) {
+          status = '${capability!.label} · Resume 会话';
+        }
       });
-      final hasContent = _hasVisibleContent;
-      if (hadContent != hasContent) {
-        _hasContent = hasContent;
-        widget.onContentStateChanged?.call(hasContent);
+      if (changed) {
+        _contentChanged();
+        _scheduleSave();
       }
+      if (changed && _shouldFollowOutput) _scrollBottom();
     } catch (error) {
-      if (!mounted) return;
       final message = '$error';
       if (message.contains('ai_cli_not_running') ||
           message.contains('没有运行受支持的 AI CLI')) {
         await _reportInvalid('当前 AI CLI 已退出或返回了 Shell');
-      } else if (mounted) {
-        setState(() => status = '终端画面读取失败，稍后重试');
+      } else if (mounted && status == '正在读取会话上下文') {
+        setState(() => status = '等待 Resume 会话写入首条消息');
       }
-    }
-  }
-
-  Future<void> _loadModels() async {
-    final api = widget.api;
-    if (api == null || widget.demo || modelsLoading) {
-      if (widget.demo && mounted) {
-        setState(() {
-          modelCatalog = const AgentModelCatalog(
-            defaultModel: 'demo-codex',
-            models: [
-              AgentModelInfo(
-                id: 'demo-codex',
-                reasoningEfforts: ['low', 'medium', 'high'],
-              ),
-              AgentModelInfo(id: 'demo-fast'),
-            ],
-          );
-          selectedModel = 'demo-codex';
-        });
-      }
-      return;
-    }
-    setState(() {
-      modelsLoading = true;
-      modelError = '';
-    });
-    try {
-      final catalog = await AgentGateway(
-        api,
-        widget.host.id,
-        widget.session.id,
-      ).models();
-      if (!mounted) return;
-      final ids = catalog.models.map((item) => item.id).toSet();
-      setState(() {
-        modelCatalog = catalog;
-        if (selectedModel.isNotEmpty && !ids.contains(selectedModel)) {
-          selectedModel = '';
-        }
-        if (selectedModel.isEmpty) {
-          selectedModel = ids.contains(catalog.defaultModel)
-              ? catalog.defaultModel
-              : catalog.models.firstOrNull?.id ?? '';
-        }
-        final efforts =
-            modelCatalog.models
-                .where((item) => item.id == selectedModel)
-                .firstOrNull
-                ?.reasoningEfforts ??
-            const [];
-        if (!efforts.contains(reasoningEffort)) reasoningEffort = '';
-        modelError = catalog.warning;
-      });
-    } catch (error) {
-      if (mounted) setState(() => modelError = '$error');
     } finally {
-      if (mounted) setState(() => modelsLoading = false);
+      _transcriptRefreshing = false;
     }
   }
 
-  List<String> get _reasoningChoices =>
-      modelCatalog.models
-          .where((item) => item.id == selectedModel)
-          .firstOrNull
-          ?.reasoningEfforts ??
-      const [];
+  bool _mergeTranscript(List<_ChatMessage> transcript) {
+    final known = messages
+        .where((message) => message.transcriptID.isNotEmpty)
+        .map((message) => message.transcriptID)
+        .toSet();
+    final additions = <_ChatMessage>[];
+    var matched = false;
+    for (final incoming in transcript) {
+      if (known.contains(incoming.transcriptID)) continue;
+      if (incoming.role == _ChatRole.user) {
+        final local = messages
+            .where(
+              (message) =>
+                  message.role == _ChatRole.user &&
+                  message.transcriptID.isEmpty &&
+                  _normalizedMessage(message.content) ==
+                      _normalizedMessage(incoming.content),
+            )
+            .firstOrNull;
+        if (local != null) {
+          local.transcriptID = incoming.transcriptID;
+          known.add(incoming.transcriptID);
+          matched = true;
+          continue;
+        }
+      }
+      additions.add(incoming);
+      known.add(incoming.transcriptID);
+    }
+    if (additions.isEmpty) return matched;
+    // A CLI reply is authoritative. Remove the temporary pending bubble before
+    // inserting the exact Markdown text saved by Codex/Claude.
+    messages.removeWhere(
+      (message) => message.running && message.role == _ChatRole.assistant,
+    );
+    messages.addAll(additions);
+    busy = false;
+    return true;
+  }
+
+  String _normalizedMessage(String value) =>
+      value.replaceAll('\r\n', '\n').trim();
 
   String get _composedPrompt {
     if (pendingAttachments.isEmpty) return input.text.trim();
@@ -531,30 +500,13 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     }
   }
 
-  Future<void> _setMode(AgentConversationMode next) async {
-    if (next == mode) return;
-    setState(() {
-      mode = next;
-      error = '';
-      status = next == AgentConversationMode.cli
-          ? '${capability?.label ?? 'AI CLI'} · 真实终端对话'
-          : '独立模型 · 当前会话上下文';
-    });
-    await widget.store?.setMode(next);
-    if (next == AgentConversationMode.cli) {
-      _startCliPolling();
-    } else {
-      _cliPoll?.cancel();
-      await _loadModels();
-    }
-    _scheduleSave();
-  }
-
   void _scrollBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!scroll.hasClients) return;
+      final target = scroll.position.maxScrollExtent;
+      if ((target - scroll.position.pixels).abs() < 1) return;
       scroll.animateTo(
-        scroll.position.maxScrollExtent,
+        target,
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOut,
       );
@@ -563,7 +515,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
   }
 
   bool _handleScroll(ScrollNotification notification) {
-    if (notification.depth != 0 || !scroll.hasClients) return false;
+    if (!scroll.hasClients) return false;
     final show = scroll.position.maxScrollExtent - scroll.position.pixels > 120;
     if (show != _showJumpToBottom && mounted) {
       setState(() => _showJumpToBottom = show);
@@ -598,9 +550,8 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     return {
       'version': 1,
       'updatedAt': DateTime.now().toUtc().toIso8601String(),
-      'mode': mode.name,
-      'selectedModel': selectedModel,
-      'reasoningEffort': reasoningEffort,
+      'transcriptSignature': _transcriptSignature,
+      'transcriptRecord': _transcriptRecord,
       'pendingAttachments': pendingAttachments
           .map((item) => item.toJson())
           .toList(),
@@ -633,16 +584,6 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                     : content,
               };
             }).toList(),
-      'proposals': proposals
-          .map(
-            (item) => {
-              'id': item.id,
-              'command': item.command,
-              'reason': item.reason,
-              'requiresApproval': item.requiresApproval,
-            },
-          )
-          .toList(),
     };
   }
 
@@ -664,44 +605,27 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     final text = _composedPrompt;
     if (text.isEmpty || busy) return;
     final sentAttachments = List<_Attachment>.of(pendingAttachments);
-    final visibleText = input.text.trim();
     input.clear();
     pendingAttachments.clear();
     setState(() {
       busy = true;
       error = '';
       messages.add(
-        _ChatMessage(
-          _ChatRole.user,
-          text,
-          mode: mode,
-          attachments: sentAttachments,
-        ),
+        _ChatMessage(_ChatRole.user, text, attachments: sentAttachments),
       );
-      messages.add(
-        _ChatMessage(_ChatRole.assistant, '', running: true, mode: mode),
-      );
+      messages.add(_ChatMessage(_ChatRole.assistant, '', running: true));
     });
     _contentChanged();
     history.add({'role': 'user', 'content': text});
     _scheduleSave();
     final reply = messages.last;
     _scrollBottom();
-    var received = false;
     try {
       if (widget.demo) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        if (reply.mode == AgentConversationMode.cli) {
-          cliScreen =
-              '› $visibleText${sentAttachments.isEmpty ? '' : '\n  已附带 ${sentAttachments.length} 个文件'}\n\n$cliScreen';
-          messages.remove(reply);
-          busy = false;
-          _contentChanged();
-          _scheduleSave();
-          return;
-        }
         reply.running = false;
-        reply.content = '这是示例 AI 会话。连接真实服务器并绑定一个已连接终端后，Agent 会读取当前目录并执行受确认的命令。';
+        reply.content =
+            '这是示例 AI 会话。连接真实服务器并绑定一个已连接终端后，页面会读取同一个 Codex / Claude Resume 会话并按手机 Markdown 排版。';
         history.add({'role': 'assistant', 'content': reply.content});
         if (mounted) {
           setState(() {
@@ -714,58 +638,13 @@ class AgentChatScreenState extends State<AgentChatScreen> {
       }
       final activeGateway = gateway;
       if (activeGateway == null) throw StateError('Agent 服务连接不可用');
-      if (reply.mode == AgentConversationMode.cli) {
-        await activeGateway.sendConversationInput(text);
-        messages.remove(reply);
-        reply.running = false;
-        busy = false;
-        _contentChanged();
-        _scrollBottom();
-        await Future<void>.delayed(const Duration(milliseconds: 700));
-        await _refreshCliScreen();
-        return;
+      await activeGateway.sendConversationInput(text);
+      if (mounted) {
+        setState(() => status = '${capability?.label ?? 'CLI'} 正在处理…');
       }
-      final value = await activeGateway.chatOnly(
-        history.length > 40 ? history.sublist(history.length - 40) : history,
-        model: selectedModel,
-        reasoningEffort: reasoningEffort,
-        conversationID: widget.session.id,
-        onDelta: (delta) {
-          received = true;
-          reply.content += delta;
-          if (mounted) setState(() {});
-          _scheduleSave();
-          _scrollBottom();
-        },
-      );
-      if (value.message.isEmpty &&
-          value.commands.isEmpty &&
-          reply.content.trim().isEmpty) {
-        reply.running = false;
-        reply.content = '已停止';
-        _scheduleSave();
-        return;
-      }
-      if (!received && value.message.isNotEmpty) reply.content = value.message;
-      reply.running = false;
-      if (reply.content.trim().isEmpty) {
-        reply.content = value.commands.isEmpty
-            ? 'Agent 未返回文字结果'
-            : '已生成需要确认的终端操作。';
-      }
-      history.add({'role': 'assistant', 'content': reply.content});
-      if (reply.mode == AgentConversationMode.model) {
-        proposals.addAll(value.commands.where((item) => item.requiresApproval));
-      }
-      _contentChanged();
-      _scheduleSave();
-      if (reply.mode == AgentConversationMode.model) {
-        for (final item in value.commands.where(
-          (item) => !item.requiresApproval,
-        )) {
-          await _execute(item, confirmed: false);
-        }
-      }
+      // The CLI writes its final assistant message to the resume JSONL. Poll
+      // that data source rather than scraping or converting the TUI screen.
+      unawaited(_refreshTranscript(immediate: true));
     } catch (failure) {
       reply.running = false;
       if (failure is ApiFailure &&
@@ -778,9 +657,9 @@ class AgentChatScreenState extends State<AgentChatScreen> {
         reply.content = '请求失败：$failure';
         error = '$failure';
       }
+      if (mounted) setState(() => busy = false);
       _scheduleSave();
     } finally {
-      if (mounted) setState(() => busy = false);
       _scrollBottom();
     }
   }
@@ -801,155 +680,31 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     setState(() {
       messages.clear();
       history.clear();
-      proposals.clear();
       pendingAttachments.clear();
-      cliScreen = '';
+      _transcriptSignature = '';
+      _transcriptRecord = '';
       error = '';
     });
     _contentChanged();
     await _save();
   }
 
-  Future<void> _confirm(AgentCommandProposal proposal) async {
-    final allow = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('在当前终端执行命令？'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (proposal.reason.isNotEmpty) Text(proposal.reason),
-              const SizedBox(height: 8),
-              Text(
-                '命令会写入当前交互终端，并保留当前目录和环境变量。',
-                style: TextStyle(color: V.muted, fontSize: 12),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: V.bg,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: V.line),
-                ),
-                child: SelectableText(
-                  proposal.command,
-                  style: const TextStyle(fontFamily: V.mono, fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('执行'),
-          ),
-        ],
-      ),
-    );
-    if (allow == true) await _execute(proposal, confirmed: true);
-  }
-
-  Future<void> _execute(
-    AgentCommandProposal proposal, {
-    required bool confirmed,
-  }) async {
-    if (!proposals.contains(proposal) && confirmed) return;
-    if (confirmed && !await _validateBeforeCommand()) return;
-    setState(() => proposals.remove(proposal));
-    final item = _ChatMessage(
-      _ChatRole.command,
-      '\$ ${proposal.command}\n',
-      running: true,
-      mode: AgentConversationMode.model,
-    );
-    messages.add(item);
-    _scheduleSave();
-    _scrollBottom();
-    try {
-      final activeGateway = gateway;
-      if (activeGateway == null) throw StateError('Agent 服务连接不可用');
-      final result = await activeGateway.command(
-        proposal.command,
-        sessionScoped: true,
-        onDelta: (delta) {
-          item.content += delta;
-          if (mounted) setState(() {});
-          _scrollBottom();
-        },
-      );
-      final output = result.output.trim();
-      if (output.isNotEmpty) item.content = '\$ ${proposal.command}\n$output';
-      item.success = result.success;
-      item.running = false;
-      history.add({
-        'role': 'user',
-        'content':
-            '用户已确认并在当前交互终端执行命令：\n${proposal.command}\n\n执行结果（success=${result.success}）：\n${output.isEmpty ? result.error : output.substring(0, math.min(output.length, 24000))}',
-      });
-    } catch (e) {
-      item.running = false;
-      item.success = false;
-      item.content += '\n$e';
-      final message = '$e';
-      if (message.contains('终端当前未连接') ||
-          message.contains('终端状态') ||
-          message.contains('终端连接已断开') ||
-          message.contains('前台程序')) {
-        await _reportInvalid(message);
-      }
-    }
-    _scheduleSave();
-    if (mounted) setState(() {});
-  }
-
-  Future<bool> _validateBeforeCommand() async {
-    if (widget.demo) return false;
-    if (widget.api == null) return false;
-    try {
-      final selected = widget.session.id;
-      final value = await widget.api!.request(
-        '/api/sessions/$selected/foreground',
-      );
-      final command = value is Map ? value['command'] as String? ?? '' : '';
-      if (isInteractiveShellCommand(command)) {
-        return true;
-      }
-      await _reportInvalid('终端当前没有停在 Shell 提示符，请重新连接会话');
-      return false;
-    } catch (error) {
-      await _reportInvalid('$error');
-      return false;
-    }
-  }
-
   Widget _bubble(_ChatMessage message) {
     final user = message.role == _ChatRole.user;
-    final command = message.role == _ChatRole.command;
     return Align(
       alignment: user ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.sizeOf(context).width * .88,
+          maxWidth: MediaQuery.sizeOf(context).width * (user ? .86 : 1),
         ),
         margin: const EdgeInsets.only(bottom: 10),
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: user ? V.accent.withValues(alpha: .16) : V.surface,
+          color: user
+              ? V.accent.withValues(alpha: .16)
+              : V.surface.withValues(alpha: .62),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: command
-                ? (message.success == false ? V.danger : V.line)
-                : V.line.withValues(alpha: .65),
-          ),
+          border: Border.all(color: V.line.withValues(alpha: .65)),
         ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -959,22 +714,18 @@ class AgentChatScreenState extends State<AgentChatScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 2, right: 8),
                 child: Icon(
-                  command ? Icons.terminal : Icons.smart_toy_outlined,
+                  Icons.smart_toy_outlined,
                   size: 16,
-                  color: command ? V.sky : V.accent,
+                  color: V.accent,
                 ),
               ),
             ],
-            Flexible(
-              child: SelectableText(
-                message.content.isEmpty && message.running
-                    ? '思考中…'
-                    : message.content,
-                style: TextStyle(
-                  color: V.text,
-                  height: 1.45,
-                  fontSize: command ? 12 : 14,
-                  fontFamily: command ? V.mono : null,
+            Expanded(
+              child: MobileMarkdown(
+                data: wrapLongMarkdownLines(
+                  message.content.isEmpty && message.running
+                      ? 'CLI 正在处理…'
+                      : message.content,
                 ),
               ),
             ),
@@ -987,6 +738,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
   @override
   void dispose() {
     _saveTimer?.cancel();
+    _stopCliPolling();
     unawaited(_save());
     unawaited(gateway?.close() ?? Future<void>.value());
     input.dispose();
@@ -1039,7 +791,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                         const SizedBox(height: 8),
                         Text(
                           interactive
-                              ? 'Agent 会读取当前主机与终端目录，执行命令前会请求确认。'
+                              ? '直接读取 Codex / Claude 的 Resume 会话，工具输出和 TUI 方框不会进入消息。'
                               : '请等待会话校验完成，或点“更换”选择其他会话。',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: V.muted, fontSize: 12),
@@ -1048,46 +800,29 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                     ),
                   ),
                 )
-              : NotificationListener<ScrollNotification>(
+              : NotificationListener<UserScrollNotification>(
                   onNotification: _handleScroll,
-                  child: ListView(
-                    key: const ValueKey('ai-message-list'),
-                    controller: scroll,
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      12,
-                      12,
-                      interactive
-                          ? 92 + keyboard + safeBottom
-                          : 20 + safeBottom,
+                  child: Listener(
+                    onPointerMove: (event) {
+                      if (event.delta.dy > 1 && scroll.position.pixels > 48) {
+                        widget.onChromeVisibilityChanged?.call(false);
+                      } else if (event.delta.dy < -1) {
+                        widget.onChromeVisibilityChanged?.call(true);
+                      }
+                    },
+                    child: ListView(
+                      key: const ValueKey('ai-message-list'),
+                      controller: scroll,
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        12,
+                        12,
+                        interactive
+                            ? 92 + keyboard + safeBottom
+                            : 20 + safeBottom,
+                      ),
+                      children: _visibleMessages.map(_bubble).toList(),
                     ),
-                    children: [
-                      if (mode == AgentConversationMode.cli &&
-                          cliScreen.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: V.bg.withValues(alpha: .72),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(color: V.line),
-                            ),
-                            child: SelectableText(
-                              cliScreen,
-                              style: TextStyle(
-                                fontFamily: V.mono,
-                                fontSize: 12,
-                                height: 1.45,
-                                color: V.text,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ..._visibleMessages.map(_bubble),
-                      ..._visibleProposals.map(_commandProposalCard),
-                    ],
                   ),
                 ),
         ),
@@ -1114,13 +849,13 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                     ),
                   ),
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
+                  borderRadius: BorderRadius.circular(24),
                   child: BackdropFilter(
                     filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
                     child: Container(
                       decoration: BoxDecoration(
-                        color: V.surface.withValues(alpha: .62),
-                        borderRadius: BorderRadius.circular(18),
+                        color: V.surface.withValues(alpha: .45),
+                        borderRadius: BorderRadius.circular(24),
                         border: Border.all(
                           color: V.accent.withValues(alpha: .34),
                         ),
@@ -1132,74 +867,10 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                           ),
                         ],
                       ),
-                      padding: const EdgeInsets.fromLTRB(8, 6, 6, 6),
+                      padding: const EdgeInsets.fromLTRB(7, 5, 5, 5),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Row(
-                            children: [
-                              SegmentedButton<AgentConversationMode>(
-                                segments: const [
-                                  ButtonSegment(
-                                    value: AgentConversationMode.cli,
-                                    label: Text('终端对话'),
-                                    icon: Icon(
-                                      Icons.terminal_rounded,
-                                      size: 15,
-                                    ),
-                                  ),
-                                  ButtonSegment(
-                                    value: AgentConversationMode.model,
-                                    label: Text('独立模型'),
-                                    icon: Icon(Icons.memory_rounded, size: 15),
-                                  ),
-                                ],
-                                selected: {mode},
-                                onSelectionChanged: busy
-                                    ? null
-                                    : (value) => _setMode(value.single),
-                                showSelectedIcon: false,
-                                style: ButtonStyle(
-                                  visualDensity: VisualDensity.compact,
-                                  textStyle: WidgetStatePropertyAll(
-                                    TextStyle(fontSize: 11),
-                                  ),
-                                ),
-                              ),
-                              const Spacer(),
-                              if (pendingAttachments.isNotEmpty)
-                                Text(
-                                  '${pendingAttachments.length} 个附件',
-                                  style: TextStyle(
-                                    color: V.muted,
-                                    fontSize: 10,
-                                  ),
-                                ),
-                              IconButton(
-                                key: const ValueKey('ai-attach'),
-                                tooltip: '添加文件',
-                                onPressed: busy || attachmentsBusy
-                                    ? null
-                                    : _pickAttachments,
-                                icon: attachmentsBusy
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(
-                                        Icons.attach_file_rounded,
-                                        size: 19,
-                                      ),
-                              ),
-                            ],
-                          ),
-                          if (mode == AgentConversationMode.model &&
-                              (modelCatalog.models.isNotEmpty ||
-                                  modelError.isNotEmpty))
-                            _modelControls(),
                           if (pendingAttachments.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.only(bottom: 4),
@@ -1219,11 +890,14 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                                       ),
                                       onDeleted: busy
                                           ? null
-                                          : () => setState(() {
-                                              pendingAttachments.removeAt(
-                                                index,
-                                              );
-                                            }),
+                                          : () {
+                                              setState(() {
+                                                pendingAttachments.removeAt(
+                                                  index,
+                                                );
+                                              });
+                                              _contentChanged();
+                                            },
                                     );
                                   },
                                 ),
@@ -1232,26 +906,70 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              IconButton(
+                                key: const ValueKey('ai-attach'),
+                                tooltip: '添加文件',
+                                onPressed: busy || attachmentsBusy
+                                    ? null
+                                    : _pickAttachments,
+                                icon: attachmentsBusy
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.add_rounded, size: 25),
+                              ),
                               Expanded(
                                 child: TextField(
                                   controller: input,
+                                  onChanged: (_) => setState(() {}),
                                   minLines: 1,
                                   maxLines: 4,
                                   textInputAction: TextInputAction.newline,
                                   decoration: InputDecoration(
-                                    hintText: mode == AgentConversationMode.cli
-                                        ? '发送到 ${capability?.label ?? '当前 AI CLI'}…'
-                                        : '使用当前目录和会话上下文提问…',
+                                    hintText: '输入需求，直接发送到当前 CLI…',
                                     border: InputBorder.none,
                                     isDense: true,
                                   ),
                                 ),
                               ),
-                              IconButton.filled(
-                                onPressed: busy ? _cancel : _send,
-                                icon: busy
-                                    ? const Icon(Icons.stop, size: 19)
-                                    : const Icon(Icons.arrow_upward, size: 19),
+                              IconButton(
+                                tooltip: '语音输入',
+                                onPressed: () =>
+                                    notice(context, '请使用手机键盘的语音输入按钮'),
+                                icon: const Icon(
+                                  Icons.mic_none_rounded,
+                                  size: 21,
+                                ),
+                              ),
+                              IconButton(
+                                key: const ValueKey('ai-composer-session'),
+                                tooltip: '更换 AI 会话',
+                                onPressed: widget.onChangeSession,
+                                icon: const Icon(
+                                  Icons.swap_horiz_rounded,
+                                  size: 21,
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(left: 2),
+                                child: IconButton.filled(
+                                  onPressed: busy
+                                      ? _cancel
+                                      : (input.text.trim().isEmpty &&
+                                                pendingAttachments.isEmpty
+                                            ? null
+                                            : _send),
+                                  icon: busy
+                                      ? const Icon(Icons.stop, size: 19)
+                                      : const Icon(
+                                          Icons.arrow_upward_rounded,
+                                          size: 20,
+                                        ),
+                                ),
                               ),
                             ],
                           ),
@@ -1264,143 +982,6 @@ class AgentChatScreenState extends State<AgentChatScreen> {
             ),
           ),
       ],
-    );
-  }
-
-  Widget _modelControls() {
-    final models = modelCatalog.models;
-    final efforts = _reasoningChoices;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(2, 0, 2, 5),
-      child: Row(
-        children: [
-          Expanded(
-            child: DropdownButtonFormField<String>(
-              initialValue: models.any((item) => item.id == selectedModel)
-                  ? selectedModel
-                  : null,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: '模型',
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-              items: models
-                  .map(
-                    (item) => DropdownMenuItem(
-                      value: item.id,
-                      child: Text(item.id, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: busy || modelsLoading
-                  ? null
-                  : (value) => setState(() {
-                      selectedModel = value ?? '';
-                      final available =
-                          models
-                              .where((item) => item.id == selectedModel)
-                              .firstOrNull
-                              ?.reasoningEfforts ??
-                          const [];
-                      if (!available.contains(reasoningEffort)) {
-                        reasoningEffort = '';
-                      }
-                      _scheduleSave();
-                    }),
-            ),
-          ),
-          if (efforts.isNotEmpty) ...[
-            const SizedBox(width: 6),
-            SizedBox(
-              width: 92,
-              child: DropdownButtonFormField<String>(
-                initialValue: efforts.contains(reasoningEffort)
-                    ? reasoningEffort
-                    : '',
-                isDense: true,
-                decoration: const InputDecoration(
-                  labelText: '推理',
-                  isDense: true,
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('默认')),
-                  ...efforts.map(
-                    (value) => DropdownMenuItem(
-                      value: value,
-                      child: Text(
-                        const {'low': '低', 'medium': '中', 'high': '高'}[value] ??
-                            value,
-                      ),
-                    ),
-                  ),
-                ],
-                onChanged: busy
-                    ? null
-                    : (value) => setState(() {
-                        reasoningEffort = value ?? '';
-                        _scheduleSave();
-                      }),
-              ),
-            ),
-          ],
-          IconButton(
-            tooltip: '同步模型',
-            onPressed: busy || modelsLoading ? null : _loadModels,
-            icon: modelsLoading
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh_rounded, size: 18),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _commandProposalCard(AgentCommandProposal proposal) {
-    return Card(
-      color: V.raised,
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.shield_outlined, size: 17, color: V.yellow),
-                const SizedBox(width: 7),
-                const Expanded(child: Text('等待确认的终端命令')),
-              ],
-            ),
-            if (proposal.reason.isNotEmpty) ...[
-              const SizedBox(height: 7),
-              Text(
-                proposal.reason,
-                style: TextStyle(color: V.muted, fontSize: 12),
-              ),
-            ],
-            const SizedBox(height: 9),
-            SelectableText(
-              proposal.command,
-              style: const TextStyle(fontFamily: V.mono, fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.icon(
-                onPressed: busy ? null : () => _confirm(proposal),
-                icon: const Icon(Icons.play_arrow, size: 17),
-                label: const Text('执行'),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 

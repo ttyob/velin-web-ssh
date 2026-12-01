@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitMerge, GitPullRequest, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
 import FloatingTerminalPanel from "./FloatingTerminalPanel.vue";
 import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
@@ -42,6 +42,7 @@ import CodeOutline from "./CodeOutline.vue";
 import EditorPreferencesPopover from "./EditorPreferencesPopover.vue";
 import CodeFormatPreviewDialog from "./CodeFormatPreviewDialog.vue";
 import CodeHistoryDialog from "./CodeHistoryDialog.vue";
+import CodeGitTraceDialog from "./CodeGitTraceDialog.vue";
 import CommandPalette, { type PaletteItem } from "./CommandPalette.vue";
 import { useDialogFocusTrap } from "../composables/useDialogFocusTrap";
 import CodeProblems from "./CodeProblems.vue";
@@ -102,6 +103,7 @@ const editorUsage = ref<WorkspaceStorageUsage>();
 const commandPaletteOpen = ref(false);
 const indexProgress = ref({ directories: 0, files: 0, mode: "", ignored: ".git、node_modules、build、dist、缓存目录" });
 const historyOpen = ref(false);
+const gitTraceOpen = ref(false);
 const formatOpen = ref(false), formatBusy = ref(false), formatBefore = ref(''), formatAfter = ref('');
 const formatContext = ref<{ documentID: string; path: string; version: string; originalContent: string; from: number; to: number; selected: string; formatterName: string; parser?: string; scope: 'selection' | 'file' }>();
 const autoSaveTimers = new Map<string, number>();
@@ -1630,6 +1632,7 @@ function applyFormat() {
   formatOpen.value = false; formatContext.value = undefined; ElMessage.success('格式化结果已应用到未保存内容');
 }
 function openHistory() { if (activeDocument.value && !activeDocument.value.readOnly) { historyOpen.value = true; void refreshStorageUsage(); } }
+function openGitTrace() { if (activeDocument.value) gitTraceOpen.value = true; }
 function restoreHistory(content: string, _version: string) {
   const doc = activeDocument.value; if (!doc) return;
   doc.content = content; doc.conflict = false; doc.remoteChanged = true; historyOpen.value = false;
@@ -1654,7 +1657,8 @@ const paletteItems = computed<PaletteItem[]>(() => [
   { id: 'editor-save-all', group: '编辑器', title: '保存全部', hint: keyHint('save-all'), run: () => void saveAll() },
   { id: 'editor-format', group: '编辑器', title: '格式化当前文件或选区', hint: keyHint('format'), run: () => void formatActive() },
   { id: 'editor-outline', group: '编辑器', title: '显示文件大纲', hint: keyHint('outline'), run: () => showPanel('outline') },
-  { id: 'editor-history', group: '编辑器', title: '查看当前文件历史', run: openHistory },
+  { id: 'editor-history', group: '编辑器', title: '查看当前文件快照', run: openHistory },
+  { id: 'editor-git-trace', group: '编辑器', title: '查看当前行 Git 追溯', hint: 'Git', run: openGitTrace },
   { id: 'editor-search', group: '编辑器', title: '项目全文搜索', hint: keyHint('project-search'), run: () => showPanel('search') },
   { id: 'editor-quick-open', group: '编辑器', title: '快速打开文件', hint: keyHint('quick-open'), run: () => showQuickOpen() },
   { id: 'editor-quick-recent', group: '编辑器', title: '最近打开的文件', hint: keyHint('recent-files'), run: () => showQuickOpen(true) },
@@ -1805,6 +1809,7 @@ function updateKeyboardInset() {
 }
 watch(() => dirtyDocuments.value.length > 0 || fullGitDirty.value, dirty => emit("dirty", dirty));
 watch(() => props.locked, locked => { if (locked) { quickOpen.value = false; gitDialogOpen.value = false; diffOpen.value = false; analysisOpen.value = false; indexController?.abort(); symbolController?.abort(); } });
+watch(() => activeDocument.value?.path, (path, previous) => { if (path !== previous) gitTraceOpen.value = false; });
 onMounted(() => {
   window.addEventListener("beforeunload", beforeUnload);
   window.addEventListener("pagehide", persistWorkspace);
@@ -1907,7 +1912,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
           </div>
         </nav>
         <template v-if="activeDocument">
-          <div class="code-breadcrumb"><span :title="activeDocument.path"><button v-for="(segment, index) in relativeRemotePath(rootPath, activeDocument.path).split('/')" :key="`${segment}:${index}`" @click="openBreadcrumb(segment)">{{ segment }}</button><button v-if="currentSymbol" class="symbol" @click="currentSymbol && openOutlineSymbol(currentSymbol)">{{ currentSymbol.name }}</button></span><div><button v-if="markdownDocument" class="code-markdown-preview-toggle" :aria-label="markdownSplitVisible ? '关闭 Markdown 预览' : '打开 Markdown 预览'" :aria-pressed="markdownSplitVisible" :title="markdownSplitVisible ? '关闭预览 (Ctrl+Shift+V)' : '编辑与预览两栏 (Ctrl+Shift+V)'" @click="toggleMarkdownPreview(activeDocument)"><EyeOff v-if="markdownSplitVisible" :size="14" /><Eye v-else :size="14" /><span>预览</span></button><button title="格式化当前文件或选区，并先预览差异" aria-label="格式化当前文件或选区" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.saving || activeDocument.readOnly || fileMutationBusy" @click="formatActive"><WandSparkles :size="14" /></button><button title="查看自动保存的文件快照" aria-label="查看文件历史" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.readOnly" @click="openHistory"><History :size="14" /></button><button title="分析当前文件的错误和潜在问题" aria-label="AI 分析当前文件" :disabled="activeDocument.loading || !!activeDocument.error" @click="analyzeFile(activeDocument)"><Sparkles :size="14" /><span class="code-analysis-label">AI 分析</span></button><button title="文件内查找" aria-label="文件内查找" @click="editorRefs.get(activeID)?.search()"><Search :size="14" /></button><button title="重新加载文件" aria-label="重新加载文件" :disabled="activeDocument.loading || activeDocument.saving || fileMutationBusy" @click="reloadDocument(activeDocument)"><RefreshCw :size="14" /></button><button :disabled="activeDocument.readOnly || !isDirty(activeDocument) || activeDocument.saving || fileMutationBusy" aria-label="保存文件" @click="saveDocument(activeDocument)"><Save :size="14" />{{ activeDocument.saving ? '保存中' : '保存' }}</button></div></div>
+          <div class="code-breadcrumb"><span :title="activeDocument.path"><button v-for="(segment, index) in relativeRemotePath(rootPath, activeDocument.path).split('/')" :key="`${segment}:${index}`" @click="openBreadcrumb(segment)">{{ segment }}</button><button v-if="currentSymbol" class="symbol" @click="currentSymbol && openOutlineSymbol(currentSymbol)">{{ currentSymbol.name }}</button></span><div><button v-if="markdownDocument" class="code-markdown-preview-toggle" :aria-label="markdownSplitVisible ? '关闭 Markdown 预览' : '打开 Markdown 预览'" :aria-pressed="markdownSplitVisible" :title="markdownSplitVisible ? '关闭预览 (Ctrl+Shift+V)' : '编辑与预览两栏 (Ctrl+Shift+V)'" @click="toggleMarkdownPreview(activeDocument)"><EyeOff v-if="markdownSplitVisible" :size="14" /><Eye v-else :size="14" /><span>预览</span></button><button title="格式化当前文件或选区，并先预览差异" aria-label="格式化当前文件或选区" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.saving || activeDocument.readOnly || fileMutationBusy" @click="formatActive"><WandSparkles :size="14" /></button><button title="查看自动保存的文件快照" aria-label="查看文件历史" :disabled="activeDocument.loading || !!activeDocument.error || activeDocument.readOnly" @click="openHistory"><History :size="14" /></button><button title="查看当前行 Git 追溯" aria-label="查看当前行 Git 追溯" :disabled="activeDocument.loading || !!activeDocument.error || !repository" @click="openGitTrace"><GitCommitHorizontal :size="14" /></button><button title="分析当前文件的错误和潜在问题" aria-label="AI 分析当前文件" :disabled="activeDocument.loading || !!activeDocument.error" @click="analyzeFile(activeDocument)"><Sparkles :size="14" /><span class="code-analysis-label">AI 分析</span></button><button title="文件内查找" aria-label="文件内查找" @click="editorRefs.get(activeID)?.search()"><Search :size="14" /></button><button title="重新加载文件" aria-label="重新加载文件" :disabled="activeDocument.loading || activeDocument.saving || fileMutationBusy" @click="reloadDocument(activeDocument)"><RefreshCw :size="14" /></button><button :disabled="activeDocument.readOnly || !isDirty(activeDocument) || activeDocument.saving || fileMutationBusy" aria-label="保存文件" @click="saveDocument(activeDocument)"><Save :size="14" />{{ activeDocument.saving ? '保存中' : '保存' }}</button></div></div>
           <OperationFeedback v-if="activeDocument.saveError && !activeDocument.conflict && !activeDocument.remoteMissing" :error="activeDocument.saveError" hint="修改仍保留在编辑器中，请检查连接后重试保存。" retry-label="重试保存" @retry="saveDocument(activeDocument)" @dismiss="activeDocument.saveError = ''" />
           <div v-if="activeDocument.remoteMissing" class="code-conflict-banner code-remote-missing"><span>远程文件已删除。当前缓冲区仍保留，可恢复本地历史快照或另存为新文件。</span><button @click="restoreMissingHistory">恢复历史快照</button><button @click="saveMissingAsNew(activeDocument)">另存为新文件</button><button @click="closeDocument(activeDocument)">关闭</button></div>
           <div v-if="activeDocument.conflict || activeDocument.remoteChanged" class="code-conflict-banner"><span>{{ activeDocument.conflict ? '远程版本已变化，当前修改尚未保存。' : '远程文件在你编辑期间已更新，保存前会再次校验。' }}</span><button @click="compareRemote(activeDocument)">比较远程版本</button><button @click="adoptRemote(activeDocument)">采用远程版本</button><button @click="reloadDocument(activeDocument)">重新加载</button></div>
@@ -1961,6 +1966,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
     <CodeFileAnalysis v-if="analysisDocument && !locked" v-model="analysisOpen" :path="analysisDocument.path" :content="analysisDocument.content" :dirty="isDirty(analysisDocument)" @locate="locateAnalysis" @diagnostics="(path, content, diagnostics, summary) => receiveAnalysis(analysisDocument!, content, diagnostics, summary)" />
     <CodeFormatPreviewDialog v-if="!locked" v-model="formatOpen" :path="activeDocument?.path || ''" :before="formatBefore" :after="formatAfter" :busy="formatBusy" :formatter-name="formatContext?.formatterName" :parser="formatContext?.parser" :scope="formatContext?.scope" @apply="applyFormat" />
     <CodeHistoryDialog v-if="activeDocument && !locked" v-model="historyOpen" :workspace="stateKey" :path="activeDocument.path" :current="activeDocument.content" :locked="locked" @restore="restoreHistory" />
+    <CodeGitTraceDialog v-if="activeDocument && !locked" v-model="gitTraceOpen" :host-i-d="host.id" :repository="repository || ''" :path="relativeRemotePath(repository, activeDocument.path)" :line="activeDocument.line" :dirty="isDirty(activeDocument)" />
     <CommandPalette v-if="!locked" v-model="commandPaletteOpen" :items="paletteItems" />
     <div v-if="quickOpen" class="code-quick-overlay" @click.self="quickOpen = false"><section ref="quickDialog" class="code-quick-open" role="dialog" :aria-label="quickOpenRecentOnly ? '最近打开的文件' : '快速打开文件'" aria-modal="true" tabindex="-1"><header><History v-if="quickOpenRecentOnly" :size="16" /><Search v-else :size="16" /><input ref="quickInput" v-model="quickQuery" role="combobox" :aria-label="quickOpenRecentOnly ? '搜索最近打开的文件' : '快速搜索文件'" aria-controls="code-quick-results" aria-expanded="true" :aria-activedescendant="searchResults.length ? `code-quick-result-${quickSelected}` : undefined" :placeholder="quickOpenRecentOnly ? '最近打开的文件；输入可继续筛选' : '按文件名或路径查找'" @keydown="quickNavigate" /><button aria-label="关闭快速打开" @click="quickOpen = false"><X :size="15" /></button></header><div class="code-quick-heading"><span>文件</span><span>所在目录</span></div><div id="code-quick-results" class="code-search-results" role="listbox" aria-label="文件搜索结果"><button v-for="(entry, index) in searchResults" :id="`code-quick-result-${index}`" :key="entry.path" class="code-quick-result" :class="{ active: quickSelected === index }" role="option" :aria-selected="quickSelected === index" :title="relativeRemotePath(rootPath, entry.path)" @pointermove="quickSelected = index" @click="openSearchResult(entry)"><FileTypeIcon :path="entry.path" :size="14" /><span>{{ fileName(entry.path) }}</span><small>{{ directoryLabel(entry.path) }}</small></button><p v-if="!searchResults.length" class="code-panel-empty">{{ indexing ? '正在查找文件…' : '没有匹配的文件' }}</p></div><footer><div class="code-index-summary" role="status" aria-live="polite"><span>{{ indexing ? `${indexProgress.mode} · ${indexProgress.directories} 个目录 · ${indexProgress.files} 个文件` : `${indexedFiles.length} 个文件 · ${indexProgress.mode}` }}{{ indexLimited ? ' · 已达到索引上限，已有结果仍可使用' : '' }}<span v-if="indexError"> · {{ indexError }}</span></span><small>排除 {{ indexProgress.ignored }}<button type="button" :disabled="indexing" @click="indexFiles(true)">重建索引</button></small></div><span>↑ ↓ 选择 · Enter 打开 · Esc 关闭</span></footer></section></div>
   </section>

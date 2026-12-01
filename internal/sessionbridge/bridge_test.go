@@ -19,12 +19,13 @@ import (
 )
 
 type fakeBackend struct {
-	mu       sync.Mutex
-	sessions []Session
-	snapshot Snapshot
-	writes   [][]byte
-	captures int
-	onCursor func()
+	mu         sync.Mutex
+	sessions   []Session
+	snapshot   Snapshot
+	foreground []string
+	writes     [][]byte
+	captures   int
+	onCursor   func()
 }
 
 func (b *fakeBackend) Sessions(context.Context, string) ([]Session, error) {
@@ -54,6 +55,11 @@ func (b *fakeBackend) Screen(context.Context, string, string) (Snapshot, error) 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.snapshot, nil
+}
+func (b *fakeBackend) ForegroundProcesses(context.Context, string, string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.foreground...), nil
 }
 func (b *fakeBackend) WriteInput(_ context.Context, _, _ string, data []byte) (int, error) {
 	b.mu.Lock()

@@ -173,14 +173,31 @@ class RemoteApi {
           contentType.contains('text/html') ||
           responseText.startsWith('<!doctype html') ||
           responseText.startsWith('<html');
+      final requestLine = '$method ${uri.toString()}';
+      final contentTypeLabel = contentType.isEmpty ? '未知' : contentType;
       final fallbackMessage = returnedHTML
-          ? '服务返回了网页 HTTP $status，请检查服务地址是否指向 Jeex Terminal 后端'
-          : '服务返回 HTTP $status，但未提供原因';
+          ? '请求 $requestLine 返回了网页 HTTP $status（$contentTypeLabel）。'
+                '该地址不是 Jeex Terminal API，请检查服务地址；内网通常填写 '
+                'http://192.168.0.111/ 或 http://192.168.0.111:10000/'
+          : '请求 $requestLine 返回 HTTP $status（$contentTypeLabel），但未提供原因';
+      final normalizedBody = body is String
+          ? body.replaceAll(RegExp(r'\s+'), ' ').trim()
+          : '';
+      final snippet = normalizedBody.length > 240
+          ? normalizedBody.substring(0, 240)
+          : normalizedBody;
       throw ApiFailure(
         status,
         code,
         message == null || message.trim().isEmpty ? fallbackMessage : message,
-        {...details, if (returnedHTML) 'responseFormat': 'html'},
+        {
+          ...details,
+          if (returnedHTML) 'responseFormat': 'html',
+          'method': method,
+          'requestUri': uri.toString(),
+          'contentType': contentType,
+          if (snippet.isNotEmpty) 'responseSnippet': snippet,
+        },
       );
     }
     return body;

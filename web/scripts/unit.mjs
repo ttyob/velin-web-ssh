@@ -7,6 +7,7 @@ await import('./workspace-unit.mjs')
 await import('./workspace-editor-tests.mjs')
 await import('./modified-lines.mjs')
 await import('./terminal-selection-unit.mjs')
+await import('./git-trace.mjs')
 
 async function loadModule(path) {
   const source = await readFile(path, 'utf8')
@@ -61,6 +62,13 @@ assert.equal(reconnectDelay(1, 0.5), 2000)
 assert.equal(reconnectDelay(5, 0.5), 30000)
 assert.equal(reconnectDelay(20, 1), 36000)
 assert.equal(reconnectDelay(0, 0), 800)
+
+const { fileShareBlockReason, isProtectedSystemPath } = await loadModule(new URL('../src/fileSharePolicy.ts', import.meta.url))
+for (const path of ['/etc/passwd', '/usr/local/bin/tool', '/root/.ssh/config', '/var/www/app/.env', '/proc/1/mem', '/bin/sh', '/System/Library/CoreServices/SystemVersion.plist', '/Library/Preferences/secret.plist', '/private/etc/hosts', '/snap/core/current']) assert(isProtectedSystemPath(path))
+for (const path of ['/home/dev/report.txt', '/srv/downloads/archive.zip', '/opt/app/config.json', '/tmp/upload.txt']) assert.equal(fileShareBlockReason(path), '')
+assert.equal(fileShareBlockReason('/var/../home/dev/report.txt'), '')
+assert.equal(fileShareBlockReason('/home/../etc/shadow'), '系统目录中的文件不能分享')
+assert.equal(fileShareBlockReason('report.txt'), '只能分享服务器绝对路径中的普通文件')
 
 const { normalizeTerminalWheelDelta } = await loadModule(new URL('../src/terminalWheel.ts', import.meta.url))
 assert.deepEqual(normalizeTerminalWheelDelta(-64, 0), { lines: -1, remainder: 0 })

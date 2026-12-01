@@ -193,6 +193,35 @@ type TerminalShareAccess struct {
 	LastSeenAt  time.Time
 }
 
+type FileShare struct {
+	ID               string     `json:"id"`
+	UserID           string     `json:"-"`
+	HostID           string     `json:"hostID"`
+	SessionID        string     `json:"sessionID"`
+	FileName         string     `json:"fileName"`
+	RemotePath       string     `json:"remotePath"`
+	FileSize         int64      `json:"fileSize"`
+	DownloadCount    int64      `json:"downloadCount"`
+	TokenHash        string     `json:"-"`
+	TokenEnc         string     `json:"-"`
+	PasswordHash     string     `json:"-"`
+	PasswordRequired bool       `json:"passwordRequired"`
+	ExpiresAt        time.Time  `json:"expiresAt"`
+	RevokedAt        *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt        time.Time  `json:"createdAt"`
+}
+
+type FileShareAccess struct {
+	TokenHash   string
+	ShareID     string
+	DisplayName string
+	IP          string
+	UserAgent   string
+	ExpiresAt   time.Time
+	CreatedAt   time.Time
+	LastSeenAt  time.Time
+}
+
 func Open(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -243,6 +272,11 @@ CREATE TABLE IF NOT EXISTS user_preferences (user_id TEXT PRIMARY KEY REFERENCES
 	CREATE TABLE IF NOT EXISTS terminal_share_access (token_hash TEXT PRIMARY KEY, share_id TEXT NOT NULL REFERENCES terminal_shares(id) ON DELETE CASCADE, display_name TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
 	CREATE INDEX IF NOT EXISTS idx_terminal_share_access_share ON terminal_share_access(share_id,last_seen_at DESC);
 	CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+	CREATE TABLE IF NOT EXISTS file_shares (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id TEXT NOT NULL, session_id TEXT NOT NULL, file_name TEXT NOT NULL, remote_path TEXT NOT NULL, file_size INTEGER NOT NULL DEFAULT 0, download_count INTEGER NOT NULL DEFAULT 0, token_hash TEXT NOT NULL UNIQUE, token_enc TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT '', expires_at DATETIME NOT NULL, revoked_at DATETIME, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+	CREATE INDEX IF NOT EXISTS idx_file_shares_owner ON file_shares(user_id,created_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_file_shares_expiry ON file_shares(expires_at,revoked_at);
+	CREATE TABLE IF NOT EXISTS file_share_access (token_hash TEXT PRIMARY KEY, share_id TEXT NOT NULL REFERENCES file_shares(id) ON DELETE CASCADE, display_name TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '', user_agent TEXT NOT NULL DEFAULT '', expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+	CREATE INDEX IF NOT EXISTS idx_file_share_access_share ON file_share_access(share_id,last_seen_at DESC);
 `)
 	if err != nil {
 		return err
@@ -307,7 +341,14 @@ CREATE TABLE IF NOT EXISTS user_preferences (user_id TEXT PRIMARY KEY REFERENCES
 	if err = s.ensureColumn("git_tasks", "recommendation", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err = s.ensureColumn("file_shares", "file_size", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err = s.ensureColumn("file_shares", "download_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16); PRAGMA user_version=16;`)
+	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(17),(18); PRAGMA user_version=18;`)
 	return err
 }
 
@@ -1423,6 +1464,164 @@ func (s *Store) TouchTerminalShareAccess(tokenHash string, now time.Time) error 
 	return err
 }
 
+const fileShareColumns = `id,user_id,host_id,session_id,file_name,remote_path,file_size,download_count,token_hash,token_enc,password_hash,expires_at,revoked_at,created_at`
+
+func scanFileShare(row interface{ Scan(...any) error }) (FileShare, error) {
+	var value FileShare
+	var revoked sql.NullTime
+	err := row.Scan(
+		&value.ID, &value.UserID, &value.HostID, &value.SessionID, &value.FileName, &value.RemotePath, &value.FileSize, &value.DownloadCount, &value.TokenHash, &value.TokenEnc,
+		&value.PasswordHash, &value.ExpiresAt, &revoked, &value.CreatedAt,
+	)
+	value.PasswordRequired = value.PasswordHash != ""
+	if revoked.Valid {
+		value.RevokedAt = &revoked.Time
+	}
+	return value, err
+}
+
+func (s *Store) CreateFileShare(value FileShare) error {
+	_, err := s.DB.Exec(
+		`INSERT INTO file_shares(id,user_id,host_id,session_id,file_name,remote_path,file_size,download_count,token_hash,token_enc,password_hash,expires_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		value.ID, value.UserID, value.HostID, value.SessionID, value.FileName, value.RemotePath, value.FileSize, value.DownloadCount, value.TokenHash, value.TokenEnc, value.PasswordHash,
+		value.ExpiresAt, value.CreatedAt,
+	)
+	return err
+}
+
+func (s *Store) FileShareByTokenHash(tokenHash string) (FileShare, error) {
+	return scanFileShare(s.DB.QueryRow(
+		`SELECT `+fileShareColumns+` FROM file_shares WHERE token_hash=?`,
+		tokenHash,
+	))
+}
+
+func (s *Store) FileShareByID(userID, id string) (FileShare, error) {
+	return scanFileShare(s.DB.QueryRow(
+		`SELECT `+fileShareColumns+` FROM file_shares WHERE user_id=? AND id=?`,
+		userID, id,
+	))
+}
+
+func (s *Store) FileShares(userID string) ([]FileShare, error) {
+	rows, err := s.DB.Query(
+		`SELECT `+fileShareColumns+` FROM file_shares WHERE user_id=? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := make([]FileShare, 0)
+	for rows.Next() {
+		value, scanErr := scanFileShare(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}
+
+func (s *Store) RevokeFileShare(userID, id string, revokedAt time.Time) (FileShare, error) {
+	value, err := s.FileShareByID(userID, id)
+	if err != nil {
+		return FileShare{}, err
+	}
+	result, err := s.DB.Exec(`UPDATE file_shares SET revoked_at=? WHERE user_id=? AND id=? AND revoked_at IS NULL`, revokedAt, userID, id)
+	if err != nil {
+		return FileShare{}, err
+	}
+	if count, _ := result.RowsAffected(); count == 0 {
+		return FileShare{}, sql.ErrNoRows
+	}
+	_, _ = s.DB.Exec(`DELETE FROM file_share_access WHERE share_id=?`, id)
+	value.RevokedAt = &revokedAt
+	return value, nil
+}
+
+func (s *Store) DeleteFileShare(userID, id string) error {
+	result, err := s.DB.Exec(`DELETE FROM file_shares WHERE user_id=? AND id=?`, userID, id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) SetFileSharePassword(userID, id, passwordHash string) (FileShare, error) {
+	result, err := s.DB.Exec(`UPDATE file_shares SET password_hash=? WHERE user_id=? AND id=?`, passwordHash, userID, id)
+	if err != nil {
+		return FileShare{}, err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return FileShare{}, err
+	}
+	if count == 0 {
+		return FileShare{}, sql.ErrNoRows
+	}
+	_, _ = s.DB.Exec(`DELETE FROM file_share_access WHERE share_id=?`, id)
+	return s.FileShareByID(userID, id)
+}
+
+func (s *Store) IncrementFileShareDownload(id string) error {
+	_, err := s.DB.Exec(`UPDATE file_shares SET download_count=download_count+1 WHERE id=?`, id)
+	return err
+}
+
+func (s *Store) FileSharesNeedingClosure(now time.Time) ([]FileShare, error) {
+	rows, err := s.DB.Query(
+		`SELECT `+fileShareColumns+` FROM file_shares WHERE revoked_at IS NULL AND expires_at<=?`,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := make([]FileShare, 0)
+	for rows.Next() {
+		value, scanErr := scanFileShare(rows)
+		if scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		values = append(values, value)
+	}
+	if err = rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	return values, rows.Close()
+}
+
+func (s *Store) CreateFileShareAccess(value FileShareAccess) error {
+	_, err := s.DB.Exec(
+		`INSERT INTO file_share_access(token_hash,share_id,display_name,ip,user_agent,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?,?,?,?)`,
+		value.TokenHash, value.ShareID, value.DisplayName, value.IP, value.UserAgent,
+		value.ExpiresAt, value.CreatedAt, value.LastSeenAt,
+	)
+	return err
+}
+
+func (s *Store) FileShareAccess(tokenHash, shareID string, now time.Time) (FileShareAccess, error) {
+	var value FileShareAccess
+	err := s.DB.QueryRow(
+		`SELECT token_hash,share_id,display_name,ip,user_agent,expires_at,created_at,last_seen_at FROM file_share_access WHERE token_hash=? AND share_id=? AND expires_at>?`,
+		tokenHash, shareID, now,
+	).Scan(&value.TokenHash, &value.ShareID, &value.DisplayName, &value.IP, &value.UserAgent, &value.ExpiresAt, &value.CreatedAt, &value.LastSeenAt)
+	return value, err
+}
+
+func (s *Store) TouchFileShareAccess(tokenHash string, now time.Time) error {
+	_, err := s.DB.Exec(`UPDATE file_share_access SET last_seen_at=? WHERE token_hash=?`, now, tokenHash)
+	return err
+}
+
 func (s *Store) Audit(userID, eventType, resourceType, resourceID, ip string, details any) error {
 	raw, err := json.Marshal(details)
 	if err != nil {
@@ -1599,7 +1798,7 @@ func VerifyBackup(path string) error {
 	if err = db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 16 {
+	if version < 1 || version > 18 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	requiredTables := []string{"users", "hosts", "workspaces", "terminal_sessions"}
@@ -1608,6 +1807,9 @@ func VerifyBackup(path string) error {
 	}
 	if version >= 16 {
 		requiredTables = append(requiredTables, "terminal_shares", "terminal_share_access")
+	}
+	if version >= 17 {
+		requiredTables = append(requiredTables, "file_shares", "file_share_access")
 	}
 	for _, table := range requiredTables {
 		var found string

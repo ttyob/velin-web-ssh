@@ -131,6 +131,7 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 	a.restoreHostPortWebServices()
 	go a.commandTaskWorker()
 	go a.expireTerminalShares()
+	go a.expireFileShares()
 	return a
 }
 
@@ -147,6 +148,10 @@ func (a *API) Router() http.Handler {
 	r.Get("/api/public/shares/{token}", a.publicTerminalShare)
 	r.Post("/api/public/shares/{token}/access", a.accessTerminalShare)
 	r.Get("/ws/shares/{token}", a.terminalShareWS)
+	r.Get("/api/public/file-shares/{token}", a.publicFileShare)
+	r.Post("/api/public/file-shares/{token}/access", a.accessFileShare)
+	r.Get("/file-share/{token}", a.fileSharePage)
+	r.Get("/api/file-shares/{token}/download", a.downloadFileShare)
 	r.Handle(sessionbridge.Endpoint, http.HandlerFunc(a.serveSessionBridge))
 	r.Group(func(r chi.Router) {
 		r.Use(a.authenticate)
@@ -226,6 +231,7 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/sessions/{id}/ai-conversation", a.sessionAIConversationInfo)
 		r.Post("/api/sessions/{id}/ai-conversation/input", a.sessionAIConversationInput)
 		r.Get("/api/sessions/{id}/ai-conversation/screen", a.sessionAIConversationScreen)
+		r.Get("/api/sessions/{id}/ai-conversation/stream", a.sessionAIConversationStream)
 		r.Get("/api/sessions/{id}/resources", a.sessionResources)
 		r.Get("/api/sessions/{id}/foreground", a.sessionForeground)
 		r.Get("/api/sessions/{id}/docker/status", a.sessionDockerStatus)
@@ -249,6 +255,11 @@ func (a *API) Router() http.Handler {
 		r.Put("/api/snippets/{id}", a.saveSnippet)
 		r.Delete("/api/snippets/{id}", a.deleteSnippet)
 		r.Get("/api/sftp/{hostID}/list", a.sftpList)
+		r.Post("/api/sftp/{hostID}/share", a.createFileShare)
+		r.Get("/api/file-shares", a.fileShares)
+		r.Delete("/api/file-shares/{id}", a.revokeFileShare)
+		r.Delete("/api/file-shares/{id}/record", a.deleteFileShare)
+		r.Put("/api/file-shares/{id}/password", a.updateFileSharePassword)
 		r.Post("/api/sftp/{hostID}/search", a.workspaceSearch)
 		r.Post("/api/sftp/{hostID}/copy", a.workspaceCopy)
 		r.Get("/api/sftp/{hostID}/download", a.sftpDownload)
@@ -439,7 +450,7 @@ func (w *statusWriter) Flush() {
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func logRequestPath(path string) string {
-	for _, prefix := range []string{"/web-proxy/", "/web-service-proxy/", "/ws/desktop/vnc/", "/ws/desktop/rdp/", "/share/", "/api/public/shares/", "/ws/shares/"} {
+	for _, prefix := range []string{"/web-proxy/", "/web-service-proxy/", "/ws/desktop/vnc/", "/ws/desktop/rdp/", "/share/", "/api/public/shares/", "/ws/shares/", "/file-share/", "/api/public/file-shares/", "/api/file-shares/"} {
 		if !strings.HasPrefix(path, prefix) {
 			continue
 		}

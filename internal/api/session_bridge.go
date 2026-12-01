@@ -166,7 +166,7 @@ func (b sessionBridgeBackend) Snapshot(ctx context.Context, userID, id string, m
 	if err != nil {
 		return sessionbridge.Snapshot{}, err
 	}
-	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: value.StreamID, Offset: value.Offset}, Raw: value.Raw, Capture: value.Capture, Truncated: value.Truncated, Rows: value.Rows, Cols: value.Cols, LastOutputAt: value.LastOutputAt, Source: value.Source}, nil
+	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: value.StreamID, Offset: value.Offset}, Raw: value.Raw, Capture: value.Capture, Truncated: value.Truncated, Rows: value.Rows, Cols: value.Cols, LastOutputAt: value.LastOutputAt, LastInputAt: value.LastInputAt, Source: value.Source}, nil
 }
 func (b sessionBridgeBackend) Screen(ctx context.Context, userID, id string) (sessionbridge.Snapshot, error) {
 	live, err := b.api.terminals.Get(userID, id)
@@ -177,7 +177,14 @@ func (b sessionBridgeBackend) Screen(ctx context.Context, userID, id string) (se
 	if err != nil {
 		return sessionbridge.Snapshot{}, err
 	}
-	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: value.StreamID, Offset: value.Offset}, Raw: value.Raw, Capture: value.Capture, Truncated: value.Truncated, Rows: value.Rows, Cols: value.Cols, LastOutputAt: value.LastOutputAt, Source: value.Source}, nil
+	return sessionbridge.Snapshot{Cursor: sessionbridge.Cursor{StreamID: value.StreamID, Offset: value.Offset}, Raw: value.Raw, Capture: value.Capture, Truncated: value.Truncated, Rows: value.Rows, Cols: value.Cols, LastOutputAt: value.LastOutputAt, LastInputAt: value.LastInputAt, Source: value.Source}, nil
+}
+func (b sessionBridgeBackend) ForegroundProcesses(ctx context.Context, userID, id string) ([]string, error) {
+	live, err := b.api.terminals.Get(userID, id)
+	if err != nil {
+		return nil, errors.New("会话当前未附加到此服务，请先在 Jeex Terminal 中连接或恢复 tmux 会话")
+	}
+	return live.ForegroundCommandLines(ctx)
 }
 func (b sessionBridgeBackend) WriteInput(ctx context.Context, userID, id string, data []byte) (int, error) {
 	live, err := b.api.terminals.Get(userID, id)

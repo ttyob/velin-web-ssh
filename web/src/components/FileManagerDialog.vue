@@ -5,10 +5,13 @@ import { bindLongPress, contextMenuPosition, contextMenuKey } from "../contextMe
 import InlineFileRename from "./InlineFileRename.vue";
 import OperationFeedback from "./OperationFeedback.vue";
 import FileTypeIcon from "./FileTypeIcon.vue";
+import FileShareDialog from "./FileShareDialog.vue";
+import MyFileSharesDialog from "./MyFileSharesDialog.vue";
 import { fileTypeDefinition } from "../fileTypeIcons";
+import { fileShareBlockReason } from "../fileSharePolicy";
 import { downloadToolFile } from "../utils/toolDownloads";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, FilePlus2, FilePenLine, FolderPlus, Info, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, FilePlus2, FilePenLine, FolderPlus, Info, Link2, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Share2, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
 import { ElMessage, ElMessageBox, type ElTree } from "element-plus";
 import { api, csrfHeaders } from "../api";
 import { createRemoteFiles, joinRemotePath, parentRemotePath, withinRemotePath, type RemoteFileEntry as FileEntry } from "../remoteFiles";
@@ -46,6 +49,7 @@ let unbindTouchLongPress: (() => void) | undefined;
 const sessionQuery = computed(() => props.sessionId ? `&session=${encodeURIComponent(props.sessionId)}` : "");
 const clipboard = ref<{ entries: FileEntry[]; cut: boolean }>();
 const pickerOpen = ref(false), pickerEntries = ref<FileEntry[]>([]), pickerCopy = ref(false);
+const fileShareOpen = ref(false), sharingFile = ref<FileEntry>(), myFileSharesOpen = ref(false);
 const properties = ref<FileEntry>();
 const dragged = ref<FileEntry[]>([]), dropPath = ref("");
 const list = ref<HTMLElement>(), menuElement = ref<HTMLElement>();
@@ -210,6 +214,13 @@ async function transfer(targets: FileEntry[], directory: string, copy: boolean, 
 }
 function chooseDestination(targets: FileEntry[], copy: boolean) { pickerEntries.value = [...targets]; pickerCopy.value = copy; pickerOpen.value = true; }
 function downloadEntry(entry: FileEntry) { if (props.host) downloadToolFile(`/api/sftp/${props.host.id}/download?path=${encodeURIComponent(entry.path)}${sessionQuery.value}`); }
+function shareEntry(entry: FileEntry) {
+  if (!props.host || entry.directory || entry.symlink) return;
+  const blockReason = fileShareBlockReason(entry.path);
+  if (blockReason) { ElMessage.warning(blockReason); return; }
+  sharingFile.value = entry;
+  fileShareOpen.value = true;
+}
 const editableExtensions = new Set(["txt", "text", "md", "markdown", "mdx", "json", "jsonc", "json5", "ini", "env", "properties", "conf", "cfg", "yaml", "yml", "xml", "toml", "csv", "log", "sh", "bash", "zsh", "fish", "js", "mjs", "cjs", "ts", "mts", "cts", "tsx", "jsx", "css", "scss", "sass", "less", "styl", "html", "htm", "xhtml", "vue", "svelte", "go", "py", "pyw", "rb", "php", "php3", "php4", "php5", "php8", "phtml", "phps", "java", "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs", "scala", "kt", "kts", "m", "mm", "dart", "rs", "sql", "lua", "pl", "pm", "r", "swift", "ps1", "psm1", "cmake", "proto", "diff", "patch", "gradle", "groovy", "gvy", "hs", "lhs", "clj", "cljs", "cljc", "edn", "lisp", "lsp", "scm", "erl", "hrl", "f", "f90", "f95", "pas", "pp", "vb", "vbs", "v", "vh", "sv", "svh", "vhd", "vhdl", "coffee", "elm", "pug", "jade", "j2", "jinja", "jinja2", "feature", "mk"]);
 const editableNames = new Set(["dockerfile", "makefile", "gnumakefile", "bsdmakefile", "cmakelists.txt", "jenkinsfile", "gemfile", "rakefile", "guardfile", "podfile"]);
 const imageExtensions = new Set(["avif", "bmp", "gif", "jpe", "jpeg", "jpg", "png", "webp"]);
@@ -233,6 +244,7 @@ const menuActions = computed<MenuAction[]>(() => {
     actions.push({ label: entry.directory ? "打开文件夹" : isImage(entry) ? "预览图片" : isEditable(entry) ? "在线编辑" : "下载", icon: entry.directory ? FileTypeIcon : isImage(entry) ? Eye : isEditable(entry) ? FilePenLine : Download, iconProps: entry.directory ? { directory: true, expanded: true } : undefined, shortcut: "Enter", run: () => activateEntry(entry) });
     if (isMarkdown(entry)) actions.push({ label: "Markdown 预览", icon: Eye, run: () => editEntry(entry, "preview") });
     if (!entry.directory && (isEditable(entry) || isImage(entry))) actions.push({ label: "下载", icon: Download, run: () => downloadEntry(entry) });
+    if (!entry.directory && !entry.symlink) actions.push({ label: "分享文件", icon: Share2, disabled: Boolean(fileShareBlockReason(entry.path)), run: () => shareEntry(entry) });
   }
   if (targets.length) actions.push(
     { label: "剪切", icon: Scissors, shortcut: "Ctrl+X", divider: true, run: () => setClipboard(targets, true) },
@@ -414,6 +426,8 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
           <button class="explorer-clipboard-tool" title="剪切 · Ctrl+X" aria-label="剪切" :disabled="!selectedEntries.length || busy || uploading" @click="setClipboard(selectedEntries, true)"><Scissors :size="16" /></button>
           <button class="explorer-clipboard-tool" title="复制 · Ctrl+C" aria-label="复制" :disabled="!selectedEntries.length || busy || uploading" @click="setClipboard(selectedEntries, false)"><Copy :size="16" /></button>
           <button title="粘贴 · Ctrl+V" aria-label="粘贴" :disabled="!clipboard?.entries.length || busy || uploading" @click="paste()"><ClipboardPaste :size="16" /></button>
+          <button title="我的分享" aria-label="我的分享" @click="myFileSharesOpen = true"><Link2 :size="16" /><span class="explorer-my-shares-label">我的分享</span></button>
+          <button :title="selectedEntries.length === 1 && fileShareBlockReason(selectedEntries[0].path) ? '系统目录中的文件不能分享' : '分享文件'" aria-label="分享文件" :disabled="selectedEntries.length !== 1 || selectedEntries[0]?.directory || selectedEntries[0]?.symlink || Boolean(selectedEntries.length === 1 && fileShareBlockReason(selectedEntries[0].path)) || busy || uploading" @click="shareEntry(selectedEntries[0])"><Share2 :size="16" /></button>
           <button title="重命名 · F2" aria-label="重命名" :disabled="selectedEntries.length !== 1 || busy || uploading" @click="renameEntry(selectedEntries[0])"><Pencil :size="16" /></button>
           <button title="删除 · Delete" aria-label="删除" :disabled="!selectedEntries.length || busy || uploading" @click="removeEntries(selectedEntries)"><Trash2 :size="16" /></button>
         </div>
@@ -457,6 +471,8 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
     <div v-if="menu" ref="menuElement" role="menu" aria-label="文件管理操作" class="explorer-context-menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="menuKey"><template v-for="action in menuActions" :key="action.label"><div v-if="action.divider" class="explorer-menu-divider" role="separator" /><button role="menuitem" :disabled="action.disabled" :class="{ danger: action.danger }" @click="runMenu(action)"><component :is="action.icon" :size="14" v-bind="action.iconProps" /><span>{{ action.label }}</span><kbd v-if="action.shortcut">{{ action.shortcut }}</kbd></button></template></div>
     <TextFileEditorDialog v-model="editorOpen" :host="host" :session-id="sessionId" :file="editingFile" :initial-mode="editorMode" @saved="refresh" />
     <ImagePreviewDialog v-model="imagePreviewOpen" :host="host" :session-id="sessionId" :file="previewingImage" />
+    <FileShareDialog v-if="host" v-model="fileShareOpen" :host="host" :session-id="sessionId || ''" :file="sharingFile" />
+    <MyFileSharesDialog v-model="myFileSharesOpen" />
     <RemoteDirectoryPicker v-if="pickerOpen && host" v-model="pickerOpen" :hostID="host.id" :sessionID="sessionId || ''" root-path="/" :initial-path="currentPath" :disabled-paths="pickerEntries.filter(entry => entry.directory).map(entry => entry.path)" :title="pickerCopy ? '复制到文件夹' : '移动到文件夹'" @select="transfer(pickerEntries, $event, pickerCopy)" />
     <el-dialog :model-value="!!properties" title="属性" width="min(460px, calc(100vw - 28px))" append-to-body :close-on-click-modal="false" @update:model-value="properties = undefined"><dl v-if="properties" class="explorer-properties"><dt>名称</dt><dd>{{ properties.name }}</dd><dt>位置</dt><dd>{{ properties.path }}</dd><dt>类型</dt><dd>{{ typeLabel(properties) }}</dd><dt>大小</dt><dd>{{ properties.directory ? '—' : `${formatBytes(properties.size)}（${properties.size.toLocaleString()} 字节）` }}</dd><dt>权限</dt><dd>{{ properties.mode || '—' }}</dd><dt>修改时间</dt><dd>{{ dateLabel(properties.modifiedAt) }}</dd></dl><template #footer><el-button @click="properties = undefined">关闭</el-button></template></el-dialog>
   </el-dialog>
@@ -559,8 +575,9 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
   .explorer-addressbar { flex-wrap: wrap; gap: 6px; padding: 8px; }
   .explorer-address { flex-basis: calc(100% - 110px); }
   .explorer-search { width: 100%; }
-  .explorer-toolbar { padding: 0 8px 6px; gap: 2px; }
-  .explorer-tools-primary, .explorer-tools-secondary { gap: 0; }
+  .explorer-toolbar { min-width: 0; padding: 0 8px 6px; gap: 2px; }
+  .explorer-tools-primary { flex: 1 1 auto; min-width: 0; gap: 0; overflow: hidden; }
+  .explorer-tools-secondary { flex: 0 0 auto; gap: 0; }
   .explorer-tool-divider { margin: 0 2px; }
   .explorer-hidden-label, .explorer-tools-primary > .explorer-clipboard-tool, .explorer-tools-primary > button > span { display: none; }
   .explorer-tools-primary > button:has(span) { padding-inline: 6px; }

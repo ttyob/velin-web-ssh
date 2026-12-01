@@ -243,7 +243,7 @@ func (a *API) agentChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextWithAgentTimeout(r, 95*time.Second)
 	defer cancel()
-	hostContext, options := a.agentChatContext(user.ID, hostID, status, input)
+	hostContext, options, contextSummary := a.agentChatContext(ctx, user.ID, hostID, status, input)
 	value, err := a.agents.Chat(ctx, input.Messages, hostContext, options)
 	if err != nil {
 		if strings.Contains(err.Error(), "not configured") {
@@ -253,6 +253,7 @@ func (a *API) agentChat(w http.ResponseWriter, r *http.Request) {
 		writeAgentError(w, err)
 		return
 	}
+	value.Context = &contextSummary
 	writeJSON(w, http.StatusOK, value)
 }
 
@@ -379,7 +380,7 @@ func (a *API) runAgentWSChat(ctx context.Context, userID, hostID string, input a
 		Messages: input.Messages, Model: input.Model, ReasoningEffort: input.ReasoningEffort,
 		Backend: input.Backend, ConversationID: input.ConversationID, SessionID: input.SessionID,
 	}
-	hostContext, options := a.agentChatContext(userID, hostID, status, chatInput)
+	hostContext, options, contextSummary := a.agentChatContext(ctx, userID, hostID, status, chatInput)
 	value, err := a.agents.ChatStream(ctx, input.Messages, hostContext, func(delta string) error {
 		return writeEvent(agentWSEvent{Type: "delta", Kind: "chat", RequestID: input.RequestID, Delta: delta})
 	}, options)
@@ -391,6 +392,7 @@ func (a *API) runAgentWSChat(ctx context.Context, userID, hostID string, input a
 		_ = writeEvent(agentWSEvent{Type: "error", Kind: "chat", RequestID: input.RequestID, Code: code, Message: message})
 		return
 	}
+	value.Context = &contextSummary
 	_ = writeEvent(agentWSEvent{Type: "done", Kind: "chat", RequestID: input.RequestID, Response: &value})
 }
 
@@ -408,14 +410,18 @@ func (a *API) runAgentWSCommand(ctx context.Context, userID, hostID string, inpu
 	_ = writeEvent(event)
 }
 
-func (a *API) agentChatContext(userID, hostID string, status agent.Status, input agentChatInput) (string, agent.ChatOptions) {
+func (a *API) agentChatContext(ctx context.Context, userID, hostID string, status agent.Status, input agentChatInput) (string, agent.ChatOptions, agentChatContextSummary) {
 	hostContext := fmt.Sprintf("hostname=%s os=%s arch=%s kernel=%s", status.Hostname, status.OS, status.Arch, status.Kernel)
+	summary := agentChatContextSummary{}
 	if sessionID := strings.TrimSpace(input.SessionID); sessionID != "" {
 		if live, err := a.terminals.Get(userID, sessionID); err == nil && live.Meta().HostID == hostID {
-			hostContext += " interactiveTerminalSession=" + sessionID
-			if directory, directoryErr := live.BridgeDirectory(context.Background()); directoryErr == nil && directory != "" {
-				hostContext += " currentDirectory=" + directory
+			history := make([]map[string]string, 0, len(input.Messages))
+			for _, message := range input.Messages {
+				history = append(history, map[string]string{"role": message.Role, "content": message.Content})
 			}
+			sessionContext, sessionSummary := buildAgentSessionContext(ctx, live, sessionID, history)
+			hostContext += sessionContext
+			summary = sessionSummary
 		}
 	}
 	workspaceKey := userID + ":" + hostID
@@ -425,7 +431,7 @@ func (a *API) agentChatContext(userID, hostID string, status agent.Status, input
 	return hostContext, agent.ChatOptions{
 		Model: input.Model, ReasoningEffort: input.ReasoningEffort, Backend: input.Backend,
 		WorkspaceKey: workspaceKey, ConversationID: input.ConversationID,
-	}
+	}, summary
 }
 
 func (a *API) agentCommand(w http.ResponseWriter, r *http.Request) {

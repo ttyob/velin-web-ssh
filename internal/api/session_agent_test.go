@@ -35,8 +35,15 @@ func TestParseSessionAgentOutputUsesLatestCompleteMarker(t *testing.T) {
 }
 
 func TestStripTerminalEscapes(t *testing.T) {
-	value := "\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07done"
-	if got := stripTerminalEscapes(value); got != "red\ndone" {
+	value := "\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07done\n\x1b[38;5;116mcyan\x1b[39m \x1b[38;2;166;227;161mgreen\x1b[0m"
+	if got := stripTerminalEscapes(value); got != "red\ndone\ncyan green" {
+		t.Fatalf("stripTerminalEscapes=%q", got)
+	}
+}
+
+func TestStripTerminalEscapesKeepsLastCarriageReturnPass(t *testing.T) {
+	value := "loading 10%\rloading 90%\ncomplete\x1b[0m"
+	if got := stripTerminalEscapes(value); got != "loading 90%\ncomplete" {
 		t.Fatalf("stripTerminalEscapes=%q", got)
 	}
 }

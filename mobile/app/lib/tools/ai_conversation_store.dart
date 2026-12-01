@@ -2,8 +2,6 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'agent_gateway.dart' show AgentConversationMode;
-
 /// Device-local AI binding and transcript storage. Records are isolated by the
 /// current service URL and account so switching services cannot expose another
 /// account's conversation.
@@ -49,17 +47,6 @@ class AiConversationStore {
 
   Future<void> unbind() => preferences.remove(bindingKey);
 
-  String get modeKey => '${keyPrefix}mode.$scope';
-
-  AgentConversationMode get mode {
-    return preferences.getString(modeKey) == AgentConversationMode.model.name
-        ? AgentConversationMode.model
-        : AgentConversationMode.cli;
-  }
-
-  Future<void> setMode(AgentConversationMode value) =>
-      preferences.setString(modeKey, value.name);
-
   Future<void> removeSession(String sessionID) async {
     if (recentSessionID == sessionID) await preferences.remove(recentKey);
   }
@@ -84,11 +71,7 @@ class AiConversationStore {
   Future<void> clearScope() async {
     final prefix = '${keyPrefix}chat.$scope.';
     for (final key in preferences.getKeys().where(
-      (key) =>
-          key == bindingKey ||
-          key.startsWith(prefix) ||
-          key == recentKey ||
-          key == modeKey,
+      (key) => key == bindingKey || key.startsWith(prefix) || key == recentKey,
     )) {
       await preferences.remove(key);
     }

@@ -7,17 +7,17 @@ import { api, json } from '../../api'
 import { useAuthStore } from '../../stores/auth'
 import type { Host, TerminalSession } from '../../types'
 
-interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; autoRefreshCard:boolean; aiDelegate:boolean; aiSummary:boolean; aiSummaryPrompt:string; aiReady:boolean; state:string; lastError:string }
+interface BotStatus { enabled:boolean; hasToken:boolean; hasProxy:boolean; username:string; publicURL:string; idleSeconds:number; aiDelegate:boolean; aiSummary:boolean; aiSummaryPrompt:string; aiReady:boolean; state:string; lastError:string }
 interface Access { permissions:string[]; sessionIDs:string[]; hostIDs:string[]; enabled:boolean; expiresAt:string|null }
 interface Binding { active:boolean; telegramUserID:number; name:string; allowFiles:boolean; boundAt:string }
-interface Subscription { sessionID:string; name:string; hostName:string }
+interface Subscription { sessionID:string; name:string; hostName:string; pausedUntil?:string }
 interface Profile { bot:BotStatus; binding:Binding|null; access:Access|null; subscriptions:Subscription[] }
 interface Pair { url:string; command:string; expiresAt:string }
 const auth = useAuthStore()
 const admin = computed(() => auth.user?.role === 'admin')
 const profile = ref<Profile|null>(null), hosts = ref<Host[]>([]), sessions = ref<TerminalSession[]>([])
 const loading = ref(false), busy = ref(false), error = ref(''), accessError = ref(''), pair = ref<Pair|null>(null)
-const enabled = ref(false), botToken = ref(''), proxyURL = ref(''), proxyChanged = ref(false), publicURL = ref(window.location.origin), idleSeconds = ref(90), autoRefreshCard = ref(false)
+const enabled = ref(false), botToken = ref(''), proxyURL = ref(''), proxyChanged = ref(false), publicURL = ref(window.location.origin), idleSeconds = ref(90)
 const defaultSummaryPrompt = '请根据我提供的会话状态和最近输出，用中文写一段简洁、易读的进度总结。先说明当前可观察状态，再概括最近进展、错误或待处理事项；信息不足时明确说明。不要声称任务已经完成，除非输出中有明确证据。\n\n会话：{session}\n主机：{host}\n状态：{status}\n时间：{time}\n最近输出：\n{output}'
 const aiDelegate = ref(false), aiSummary = ref(false), aiSummaryPrompt = ref(defaultSummaryPrompt)
 const permissions = ref(['read']), sessionIDs = ref<string[]>([]), hostIDs = ref<string[]>([]), allowFiles = ref(false), expiresAt = ref<string|null>(null)
@@ -43,7 +43,7 @@ function apply(value:Profile, reset:boolean) {
   if (profile.value?.binding?.boundAt !== value.binding?.boundAt) pair.value = null
   profile.value = value
   if (!reset) return
-  enabled.value = value.bot.enabled; publicURL.value = value.bot.publicURL || window.location.origin; idleSeconds.value = value.bot.idleSeconds || 90; autoRefreshCard.value = !!value.bot.autoRefreshCard
+  enabled.value = value.bot.enabled; publicURL.value = value.bot.publicURL || window.location.origin; idleSeconds.value = value.bot.idleSeconds || 90
   aiDelegate.value = !!value.bot.aiDelegate; aiSummary.value = !!value.bot.aiSummary; aiSummaryPrompt.value = value.bot.aiSummaryPrompt || defaultSummaryPrompt
   botToken.value = ''; proxyURL.value = ''; proxyChanged.value = false
   permissions.value = [...(value.access?.permissions || ['read'])]; sessionIDs.value = [...(value.access?.sessionIDs || [])]; hostIDs.value = [...(value.access?.hostIDs || [])]
@@ -85,7 +85,7 @@ async function refreshWithErrorHandling() {
   catch (cause) { refreshFailures++; refreshBackoff = Math.min(60000, 5000 * 2 ** Math.min(refreshFailures, 4)); if (!error.value) error.value = message(cause) }
 }
 function configuration() {
-  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value,autoRefreshCard:autoRefreshCard.value,aiDelegate:aiDelegate.value,aiSummary:aiSummary.value,aiSummaryPrompt:aiSummaryPrompt.value.trim() }
+  return { enabled:enabled.value,botToken:botToken.value.trim(),...(proxyChanged.value ? {proxyURL:proxyURL.value.trim()} : {}),publicURL:publicURL.value.trim(),idleSeconds:idleSeconds.value,aiDelegate:aiDelegate.value,aiSummary:aiSummary.value,aiSummaryPrompt:aiSummaryPrompt.value.trim() }
 }
 function insertPromptVariable(value:string) { aiSummaryPrompt.value += value }
 function resetSummaryPrompt() { aiSummaryPrompt.value = defaultSummaryPrompt }
@@ -126,6 +126,20 @@ async function unsubscribe(item:Subscription) {
   try { await api(`/api/telegram/subscriptions/${encodeURIComponent(item.sessionID)}`,{method:'DELETE'}); apply(await api<Profile>('/api/telegram'),false) }
   catch (e) { error.value = message(e) } finally { busy.value = false }
 }
+async function pause(item:Subscription, minutes:number) {
+  busy.value = true
+  try { await api(`/api/telegram/subscriptions/${encodeURIComponent(item.sessionID)}/pause`,{method:'POST',body:json({minutes})}); apply(await api<Profile>('/api/telegram'),false); ElMessage.success('通知已暂停') }
+  catch (e) { error.value = message(e) } finally { busy.value = false }
+}
+async function resume(item:Subscription) {
+  busy.value = true
+  try { await api(`/api/telegram/subscriptions/${encodeURIComponent(item.sessionID)}/pause`,{method:'DELETE'}); apply(await api<Profile>('/api/telegram'),false); ElMessage.success('通知已恢复') }
+  catch (e) { error.value = message(e) } finally { busy.value = false }
+}
+function pauseForToday(item:Subscription) {
+  const now = new Date(), end = new Date(now.getFullYear(),now.getMonth(),now.getDate()+1)
+  return pause(item,Math.max(1,Math.ceil((end.getTime()-now.getTime())/60000)))
+}
 async function copy(value:string) {
   try {
     if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(value)
@@ -153,15 +167,15 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
       <div class="tg-fields">
         <div class="tg-config-bar">
           <div class="tg-bottom"><span>启用机器人</span><el-switch v-model="enabled" :disabled="busy" aria-label="启用 Telegram 机器人" /></div>
-          <div class="tg-bottom"><label for="tg-idle">持续无输出提醒</label><div class="tg-duration"><el-input-number id="tg-idle" v-model="idleSeconds" :min="30" :max="3600" :step="30" controls-position="right" /><span>秒</span></div></div>
-          <div class="tg-bottom"><label for="tg-auto-refresh">自动更新会话卡片</label><el-switch id="tg-auto-refresh" v-model="autoRefreshCard" /></div>
+          <div class="tg-bottom"><label for="tg-idle">静止判定时间</label><div class="tg-duration"><el-input-number id="tg-idle" v-model="idleSeconds" :min="30" :max="3600" :step="30" controls-position="right" /><span>秒</span></div></div>
+          <small class="tg-muted">开始有输入或输出时发一条通知；持续活动时约每 30 秒更新这一条；达到静止时间后，将同一通知改为最终状态。</small>
         </div>
         <div class="tg-ai">
           <div class="tg-ai-heading"><div><strong>AI 助手</strong><small>使用“设置 → AI 模型”中已经配置的模型。</small></div><span class="tg-state" :class="{'is-error':!profile?.bot.aiReady}">{{ profile?.bot.aiReady ? '模型已配置' : '模型未配置' }}</span></div>
           <el-alert v-if="!profile?.bot.aiReady && (aiDelegate || aiSummary)" title="AI 模型尚未配置，开启的功能会暂时报错。请先由管理员配置 AI 模型。" type="warning" :closable="false" show-icon />
           <div class="tg-ai-options">
             <div class="tg-ai-option"><div><strong>AI 代发需求</strong><small>在 Telegram 使用 /ai 需求，把自然语言整理为清晰指令后发送到选中的会话。</small></div><el-switch v-model="aiDelegate" aria-label="AI 代发需求" /></div>
-            <div class="tg-ai-option"><div><strong>状态变化 AI 总结</strong><small>连接状态变化、恢复输出或静默提醒时，根据最近终端输出生成简短总结。</small></div><el-switch v-model="aiSummary" aria-label="状态变化 AI 总结" /></div>
+            <div class="tg-ai-option"><div><strong>静止 AI 总结</strong><small>只在持续活动转为静止后，根据最近终端输出生成简短总结；刷新通知不会重复调用模型。</small></div><el-switch v-model="aiSummary" aria-label="静止 AI 总结" /></div>
           </div>
           <label class="tg-field" for="tg-ai-summary-prompt">AI 总结提示词<el-input id="tg-ai-summary-prompt" v-model="aiSummaryPrompt" type="textarea" :rows="6" maxlength="4000" show-word-limit :disabled="!aiSummary" placeholder="留空使用内置提示词" /><small>可用变量：<code>{session}</code> 会话、<code>{host}</code> 主机、<code>{status}</code> 状态、<code>{output}</code> 最近输出、<code>{time}</code> 时间。</small></label>
           <div class="tg-prompt-actions"><el-button size="small" :disabled="!aiSummary" @click="insertPromptVariable('{output}')">插入 {output}</el-button><el-button size="small" :disabled="!aiSummary" @click="resetSummaryPrompt">恢复默认提示词</el-button></div>
@@ -210,10 +224,14 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
 
     <section class="tg-card">
       <div class="tg-heading"><strong>通知订阅</strong><span class="tg-muted">{{ profile?.subscriptions.length || 0 }} / 20</span></div>
-      <p>在 Telegram 会话卡片中开启通知。连接变化和持续无输出会提醒；自动更新会话卡片开启时，进度最多每 30 秒更新一次。</p>
-      <div v-for="item in profile?.subscriptions" :key="item.sessionID" class="tg-subscription"><div><strong>{{ item.name || item.sessionID }}</strong><small>{{ item.hostName }}</small></div><el-button text :disabled="busy" @click="unsubscribe(item)">关闭通知</el-button></div>
+      <p>在 Telegram 会话卡片中开启通知。开始有输入或输出时发送一条消息，持续活动时刷新同一消息，静止后在同一条消息中结束。</p>
+      <div v-for="item in profile?.subscriptions" :key="item.sessionID" class="tg-subscription">
+        <div><strong>{{ item.name || item.sessionID }}</strong><small>{{ item.hostName }}<template v-if="item.pausedUntil"> · 已暂停至 {{ new Date(item.pausedUntil).toLocaleString() }}</template></small></div>
+        <el-dropdown v-if="item.pausedUntil" trigger="click" :disabled="busy" @command="(command:string) => command === 'remove' ? unsubscribe(item) : resume(item)"><el-button text>通知操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="resume">恢复通知</el-dropdown-item><el-dropdown-item command="remove">关闭通知</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+        <el-dropdown v-else trigger="click" :disabled="busy" @command="(command:string) => command === 'today' ? pauseForToday(item) : command === 'remove' ? unsubscribe(item) : pause(item,Number(command))"><el-button text>通知操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="30">暂停 30 分钟</el-dropdown-item><el-dropdown-item command="120">暂停 2 小时</el-dropdown-item><el-dropdown-item command="today">暂停到今天结束</el-dropdown-item><el-dropdown-item command="remove" divided>关闭通知</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+      </div>
       <div v-if="!profile?.subscriptions.length" class="tg-empty">尚未订阅会话</div>
-      <small class="tg-muted">持续无输出不代表任务完成。第一版不通过文本猜测 CLI 的完成或批准状态。</small>
+      <small class="tg-muted">最近终端内容直接显示在通知正文中；Telegram 单条消息有长度上限，因此保留最近可容纳的内容。静止不代表任务完成。</small>
     </section>
     <details class="tg-help"><summary>使用方式</summary><p>在机器人中发送 /sessions 选择会话；回复卡片原样发送需求或上传文件。开启 AI 代发后，可用 <code>/ai 修复登录接口并补测试</code>，整理后回复卡片或从列表选择会话。复杂终端操作可点击“打开终端”。</p><p>服务使用长轮询接收消息，无需配置 webhook。同一个 Bot Token 请只在一个服务实例启用。</p></details>
   </div>
@@ -245,7 +263,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(refreshTimer); docu
 .tg-duration { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }.tg-duration :deep(.el-input-number) { width:104px; }
 .tg-bottom { font-size:12px; }.tg-text-button { background:none; border:0; color:var(--accent); cursor:pointer; padding:0 4px; font-size:11px; }
 .tg-pair { display:flex; gap:16px; align-items:center; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }.tg-qr { padding:8px; border-radius:8px; background:white; flex-shrink:0; line-height:0; }.tg-pair-content { min-width:0; }.tg-pair-content strong { font-size:12.5px; }.tg-pair-content .tg-actions { justify-content:flex-start; }
-.tg-subscription { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }.tg-subscription > div { min-width:0; display:flex; flex-direction:column; gap:3px; }.tg-subscription strong { overflow-wrap:anywhere; }.tg-subscription small { color:var(--muted); font-size:11px; }.tg-empty { padding:14px 0; text-align:center; font-size:12px; color:var(--muted); }
+.tg-subscription { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid var(--line); }.tg-subscription > div { min-width:0; display:flex; flex-direction:column; gap:3px; }.tg-subscription strong { overflow-wrap:anywhere; }.tg-subscription small { color:var(--muted); font-size:11px; }.tg-subscription :deep(.el-dropdown) { flex-shrink:0; }.tg-empty { padding:14px 0; text-align:center; font-size:12px; color:var(--muted); }
 .tg-help { color:var(--muted); font-size:12px; padding:12px 0 0; }.tg-help summary { cursor:pointer; }.tg-overview :deep(.el-alert) { margin-top:8px; }
 @media(max-width:640px) { .tg-config-bar,.tg-grid-2,.tg-ai-options { grid-template-columns:1fr; }.tg-access-footer { flex-direction:column; align-items:stretch; }.tg-pair { align-items:flex-start; flex-direction:column; }.tg-pair .tg-qr { align-self:center; }.tg-actions { justify-content:flex-start; } }
 </style>

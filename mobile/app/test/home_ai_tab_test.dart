@@ -94,12 +94,7 @@ void main() {
     await tester.tap(find.text('AI 对话'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.byWidgetPredicate(
-        (widget) => widget is SelectableText && widget.data == '恢复的对话记录',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('恢复的对话记录'), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-session-menu')), findsOneWidget);
     expect(find.byKey(const ValueKey('ai-back')), findsOneWidget);
     expect(find.byKey(const ValueKey('fixed-navigation')), findsNothing);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,12 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
   bool _applicationAlternate = false;
   Timer? _clipboardTimer;
   String _lastCopiedSelection = '';
+  double _horizontal = 0;
+  int _lockedColumns = 120;
+  double _gestureStartX = 0;
+  double _gestureStartHorizontal = 0;
+  bool _horizontalDrag = false;
+  double _pinchFontSize = 13;
 
   @override
   void initState() {
@@ -96,8 +103,12 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         });
         return;
       case 'setViewport':
+        _lockedColumns = ((message['cols'] as num?)?.toInt() ?? 120).clamp(
+          2,
+          1000,
+        );
         _term.resize(
-          ((message['cols'] as num?)?.toInt() ?? 120).clamp(2, 1000),
+          _lockedColumns,
           ((message['rows'] as num?)?.toInt() ?? 30).clamp(1, 1000),
         );
         return;
@@ -302,21 +313,97 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-    onPointerSignal: (_) => _focus.requestFocus(),
-    child: TerminalView(
-      _term,
-      controller: _controller,
-      focusNode: _focus,
-      theme: _theme,
-      textStyle: TerminalStyle(fontSize: _fontSize, height: 1.25),
-      scrollController: _scroll,
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-      keyboardType: TextInputType.text,
-      deleteDetection: true,
-      autofocus: false,
-      onTapUp: (_, __) => _reportSelection(),
-      onSecondaryTapUp: (_, __) => _secondaryTap(),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => ClipRect(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: _selectionMode
+            ? null
+            : (details) {
+                _gestureStartX = details.localPosition.dx;
+                _gestureStartHorizontal = _horizontal;
+                _horizontalDrag = false;
+              },
+        onHorizontalDragUpdate: _selectionMode
+            ? null
+            : (details) {
+                final dx = details.localPosition.dx - _gestureStartX;
+                if (!_horizontalDrag && dx.abs() < 14) return;
+                _horizontalDrag = true;
+                final maxShift = math.max(
+                  0,
+                  _term.viewWidth * _cellWidth - constraints.maxWidth + 20,
+                );
+                setState(() {
+                  _horizontal = (_gestureStartHorizontal - dx)
+                      .clamp(0, maxShift)
+                      .toDouble();
+                });
+              },
+        onHorizontalDragEnd: (_) => _horizontalDrag = false,
+        onScaleStart: _selectionMode
+            ? null
+            : (_) {
+                _pinchFontSize = _fontSize;
+              },
+        onScaleUpdate: _selectionMode
+            ? null
+            : (details) {
+                if (details.pointerCount < 2) return;
+                final next = (_pinchFontSize * details.scale).clamp(11.0, 22.0);
+                if ((next - _fontSize).abs() < 0.25) return;
+                setState(() {
+                  _fontSize = next;
+                  _horizontal = 0;
+                });
+              },
+        onScaleEnd: _selectionMode
+            ? null
+            : (_) {
+                widget.port.receive({
+                  'type': 'fontSizeChanged',
+                  'size': _fontSize,
+                });
+              },
+        onDoubleTap: () {
+          setState(() {
+            _fontSize = _fontSize >= 20 ? 12 : (_fontSize + 2).clamp(10, 24);
+            _horizontal = 0;
+            widget.port.receive({'type': 'fontSizeChanged', 'size': _fontSize});
+          });
+        },
+        child: Listener(
+          onPointerSignal: (_) => _focus.requestFocus(),
+          child: Transform.translate(
+            offset: Offset(-_horizontal, 0),
+            child: SizedBox(
+              width: math.max(
+                constraints.maxWidth,
+                _term.viewWidth * _cellWidth + 20,
+              ),
+              height: constraints.maxHeight,
+              child: TerminalView(
+                _term,
+                controller: _controller,
+                focusNode: _focus,
+                theme: _theme,
+                textStyle: TerminalStyle(fontSize: _fontSize, height: 1.25),
+                textScaler: TextScaler.noScaling,
+                autoResize: false,
+                scrollController: _scroll,
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
+                keyboardType: TextInputType.text,
+                deleteDetection: true,
+                autofocus: false,
+                onTapUp: (_, __) => _reportSelection(),
+                onSecondaryTapUp: (_, __) => _secondaryTap(),
+              ),
+            ),
+          ),
+        ),
+      ),
     ),
   );
+
+  double get _cellWidth => _fontSize * 0.67;
 }

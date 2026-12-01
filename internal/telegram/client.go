@@ -13,6 +13,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -69,11 +70,15 @@ type Keyboard struct {
 	Rows [][]Button `json:"inline_keyboard"`
 }
 type apiError struct {
-	Code, Retry int
-	Unchanged   bool
+	Code, Retry     int
+	Unchanged       bool
+	DescriptionText string
 }
 
 func (e *apiError) Error() string {
+	if strings.Contains(strings.ToLower(e.DescriptionText), "message to edit not found") {
+		return "Telegram 通知消息已不存在"
+	}
 	switch e.Code {
 	case 401:
 		return "Bot Token 无效，请重新配置"
@@ -89,8 +94,13 @@ func (e *apiError) Error() string {
 }
 
 type Client struct {
-	token, base string
-	http        *http.Client
+	token, base  string
+	http         *http.Client
+	stateMu      sync.Mutex
+	lastRequest  map[int64]time.Time
+	retryAfter   time.Time
+	sendInterval time.Duration
+	editInterval time.Duration
 }
 
 func newClient(token, proxy, base string) (*Client, error) {
@@ -117,7 +127,7 @@ func newClient(token, proxy, base string) (*Client, error) {
 	if base == "" {
 		base = "https://api.telegram.org"
 	}
-	return &Client{token: token, base: strings.TrimRight(base, "/"), http: &http.Client{Transport: transport, Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("Telegram 不接受重定向") }}}, nil
+	return &Client{token: token, base: strings.TrimRight(base, "/"), http: &http.Client{Transport: transport, Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("Telegram 不接受重定向") }}, lastRequest: make(map[int64]time.Time), sendInterval: 1200 * time.Millisecond, editInterval: 2500 * time.Millisecond}, nil
 }
 func (c *Client) close() { c.http.CloseIdleConnections() }
 func (c *Client) request(ctx context.Context, method, contentType string, body io.Reader, out any) error {
@@ -147,7 +157,17 @@ func (c *Client) request(ctx context.Context, method, contentType string, body i
 		return errors.New("Telegram 返回了无效响应")
 	}
 	if !packet.OK {
-		return &apiError{Code: packet.Code, Retry: packet.Parameters.Retry, Unchanged: strings.Contains(packet.Description, "message is not modified")}
+		apiErr := &apiError{Code: packet.Code, Retry: packet.Parameters.Retry, Unchanged: strings.Contains(packet.Description, "message is not modified"), DescriptionText: packet.Description}
+		if apiErr.Code == 429 {
+			wait := time.Duration(apiErr.Retry) * time.Second
+			if wait <= 0 {
+				wait = 5 * time.Second
+			}
+			c.stateMu.Lock()
+			c.retryAfter = time.Now().Add(wait)
+			c.stateMu.Unlock()
+		}
+		return apiErr
 	}
 	if out != nil {
 		if json.Unmarshal(packet.Result, out) != nil {
@@ -188,17 +208,48 @@ func (c *Client) updates(ctx context.Context, offset int64) ([]Update, error) {
 	return updates, err
 }
 func (c *Client) send(ctx context.Context, chat int64, text string, markup any) (Message, error) {
+	if err := c.waitRate(ctx, chat, c.sendInterval); err != nil {
+		return Message{}, err
+	}
 	var message Message
 	err := c.call(ctx, "sendMessage", map[string]any{"chat_id": chat, "text": text, "parse_mode": "HTML", "reply_markup": markup, "link_preview_options": map[string]bool{"is_disabled": true}}, &message)
 	return message, err
 }
 func (c *Client) edit(ctx context.Context, chat, id int64, text string, markup any) error {
+	if err := c.waitRate(ctx, chat, c.editInterval); err != nil {
+		return err
+	}
 	err := c.call(ctx, "editMessageText", map[string]any{"chat_id": chat, "message_id": id, "text": text, "parse_mode": "HTML", "reply_markup": markup, "link_preview_options": map[string]bool{"is_disabled": true}}, nil)
 	var api *apiError
 	if errors.As(err, &api) && api.Unchanged {
 		return nil
 	}
 	return err
+}
+
+func (c *Client) waitRate(ctx context.Context, chat int64, interval time.Duration) error {
+	for {
+		c.stateMu.Lock()
+		now := time.Now()
+		wait := time.Duration(0)
+		if now.Before(c.retryAfter) {
+			wait = time.Until(c.retryAfter)
+		} else if before := c.lastRequest[chat]; !before.IsZero() && now.Before(before.Add(interval)) {
+			wait = before.Add(interval).Sub(now)
+		} else {
+			c.lastRequest[chat] = now
+			c.stateMu.Unlock()
+			return nil
+		}
+		c.stateMu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 func (c *Client) answer(ctx context.Context, id, text string) {
 	_ = c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": id, "text": text}, nil)

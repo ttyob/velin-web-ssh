@@ -258,6 +258,30 @@ export interface TerminalShare {
   viewerCount: number;
   viewers?: TerminalShareViewer[];
 }
+
+export interface FileShare {
+  fileName: string;
+  fileSize?: number;
+  downloadCount?: number;
+  passwordRequired: boolean;
+  expiresAt: string;
+  revokedAt?: string;
+  createdAt: string;
+  active: boolean;
+  authorized?: boolean;
+  canManage?: boolean;
+  url?: string;
+}
+
+export interface FileShareOwnerView extends FileShare {
+  id: string;
+  hostID: string;
+  sessionID: string;
+  remotePath: string;
+  hostName?: string;
+  url: string;
+}
+
 export interface Preferences {
   theme: "dark" | "vscode-dark" | "graphite" | "light";
   accentColor: string;

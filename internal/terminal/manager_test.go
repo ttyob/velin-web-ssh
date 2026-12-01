@@ -129,6 +129,30 @@ func TestBroadcastDoesNotDropOutputWhenSubscriberIsBusy(t *testing.T) {
 	<-done
 }
 
+func TestActivitySubscriptionReceivesIDsForInputAndOutput(t *testing.T) {
+	manager := &Manager{}
+	s := &Session{manager: manager, meta: store.TerminalSession{ID: "session-activity", UserID: "owner"}, subs: make(map[string]*terminalSubscriber), buffer: newRingBuffer(64), stdin: &bridgeWriter{}}
+	received := make(chan [2]string, 4)
+	unsubscribe := manager.SubscribeActivity(func(userID, sessionID string) {
+		received <- [2]string{userID, sessionID}
+	})
+	defer unsubscribe()
+	if _, err := s.WriteExternal(context.Background(), []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	s.broadcastOutput([]byte("output"))
+	for _, kind := range []string{"input", "output"} {
+		select {
+		case signal := <-received:
+			if signal != [2]string{"owner", "session-activity"} {
+				t.Fatalf("%s signal leaked or lost IDs: %v", kind, signal)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing %s activity", kind)
+		}
+	}
+}
+
 func TestSubscribeResumesFromOutputOffset(t *testing.T) {
 	s := &Session{streamID: "stream", subs: make(map[string]*terminalSubscriber), buffer: newRingBuffer(8)}
 	s.buffer.Write([]byte("one"))

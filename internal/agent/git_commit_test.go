@@ -135,6 +135,50 @@ func TestGitCommitContextReportsExpectedFailures(t *testing.T) {
 	}
 }
 
+func TestGitCommitContextNormalizesWindowsLineEndings(t *testing.T) {
+	original := gitCommitContextScript
+	t.Cleanup(func() { gitCommitContextScript = original })
+	manager, _ := gitSSHFixture(t)
+	repository := t.TempDir()
+	if output, err := exec.Command("git", "-C", repository, "init", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	if err := os.WriteFile(filepath.Join(repository, "draft.txt"), []byte("draft\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		ending string
+	}{
+		{name: "LF", ending: "\n"},
+		{name: "CRLF", ending: "\r\n"},
+		{name: "CR", ending: "\r"},
+		{name: "mixed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var script strings.Builder
+			for i, line := range strings.Split(strings.ReplaceAll(original, "\r\n", "\n"), "\n") {
+				if i > 0 {
+					if test.name == "mixed" {
+						script.WriteString([]string{"\n", "\r\n", "\r"}[(i-1)%3])
+					} else {
+						script.WriteString(test.ending)
+					}
+				}
+				script.WriteString(line)
+			}
+			gitCommitContextScript = script.String()
+			if normalized := normalizeShellScript(gitCommitContextScript); strings.ContainsRune(normalized, '\r') {
+				t.Fatalf("normalization left CR in script: %q", normalized)
+			}
+			content, _, err := manager.GitCommitContext(context.Background(), "user", "host", repository)
+			if err != nil || !strings.Contains(content, "+draft") {
+				t.Fatalf("%s script content=%q error=%v", test.name, content, err)
+			}
+		})
+	}
+}
+
 func TestGitCommitContextReportsRepositoryAndConflictDetails(t *testing.T) {
 	manager, _ := gitSSHFixture(t)
 	repository := t.TempDir()

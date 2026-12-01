@@ -25,7 +25,7 @@ func (m *Manager) GitCommitContext(ctx context.Context, userID, hostID, reposito
 	if err != nil {
 		return "", 0, err
 	}
-	output, err := conn.run(ctx, "sh -c "+shellQuote(gitCommitContextScript)+" sh "+shellQuote(repository))
+	output, err := conn.run(ctx, "sh -c "+shellQuote(normalizeShellScript(gitCommitContextScript))+" sh "+shellQuote(repository))
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", len(output), ctx.Err()
@@ -62,6 +62,18 @@ func (m *Manager) GitCommitContext(ctx context.Context, userID, hostID, reposito
 		content = content[:len(content)-size]
 	}
 	return content, len(output), nil
+}
+
+// normalizeShellScript keeps embedded scripts valid when Windows source
+// checkouts or older build artifacts contain CRLF or bare CR line endings.
+// The remote host runs POSIX sh, which interprets a trailing CR as part of the
+// command (for example, `set -eu\r`).
+func normalizeShellScript(script string) string {
+	if !strings.ContainsRune(script, '\r') {
+		return script
+	}
+	script = strings.ReplaceAll(script, "\r\n", "\n")
+	return strings.ReplaceAll(script, "\r", "\n")
 }
 
 func compactGitCollectionError(value string) string {

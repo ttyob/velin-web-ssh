@@ -358,14 +358,18 @@ class AgentGateway {
   }
 
   /// Reads the active Codex/Claude resume transcript. [since] is the previous
-  /// opaque signature; the server still returns its bounded snapshot when the
-  /// client reconnects without one.
+  /// opaque signature; [record] pins the transcript file the client already
+  /// shows so a second CLI in the same directory cannot take over the view.
   Future<Map<String, dynamic>> conversationTranscript({
     String since = '',
+    String record = '',
   }) async {
     final value = await api.request(
       '/api/sessions/$sessionID/ai-conversation/stream',
-      query: {if (since.isNotEmpty) 'since': since},
+      query: {
+        if (since.isNotEmpty) 'since': since,
+        if (record.isNotEmpty) 'record': record,
+      },
     );
     return value is Map ? Map<String, dynamic>.from(value) : const {};
   }

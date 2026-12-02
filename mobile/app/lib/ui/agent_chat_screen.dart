@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' show ImageFilter;
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -80,6 +79,10 @@ class _ChatMessage {
         .where((role) => role.name == roleName)
         .firstOrNull;
     if (role == null) return null;
+    if (role == _ChatRole.user &&
+        isInjected(value['content'] as String? ?? '')) {
+      return null;
+    }
     // Older builds stored a separate terminal transcript. It is intentionally
     // excluded from the unified model conversation.
     if (value['mode'] == 'cli') return null;
@@ -95,6 +98,34 @@ class _ChatMessage {
     );
   }
 
+  /// Codex and Claude Code store injected context (environment blocks,
+  /// AGENTS.md instructions, slash-command echoes) as user records. None of it
+  /// is on screen in the terminal, so it stays out of the thread.
+  static const injectedPrefixes = <String>[
+    '<environment_context>',
+    '<user_instructions>',
+    '<turn_aborted>',
+    '<local-command-',
+    '<command-name>',
+    '<command-message>',
+    '<command-args>',
+    '<ide_opened_file>',
+    '<ide_selection>',
+    '# AGENTS.md instructions',
+    '# Context from my IDE setup',
+    'Caveat: The messages below',
+    'This session is being continued from a previous conversation',
+    '[Request interrupted',
+  ];
+
+  static bool isInjected(String value) {
+    final trimmed = value.trimLeft();
+    for (final prefix in injectedPrefixes) {
+      if (trimmed.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   static _ChatMessage? fromTranscript(Map value) {
     final role = value['role'] == 'user'
         ? _ChatRole.user
@@ -104,6 +135,7 @@ class _ChatMessage {
     final content = value['content'] as String? ?? '';
     final id = value['id'] as String? ?? '';
     if (role == null || content.trim().isEmpty || id.isEmpty) return null;
+    if (role == _ChatRole.user && isInjected(content)) return null;
     return _ChatMessage(role, content, transcriptID: id);
   }
 }
@@ -162,6 +194,8 @@ class AgentChatScreenState extends State<AgentChatScreen> {
   bool _showJumpToBottom = false;
   AiConversationCapability? capability;
   bool attachmentsBusy = false;
+  final _bubbleCache = <String, Widget>{};
+  double _scrollTravel = 0;
 
   List<_ChatMessage> get _visibleMessages => messages;
 
@@ -197,6 +231,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
       _saveTimer?.cancel();
       _persistSnapshot(oldWidget.session.id);
       unawaited(gateway?.close());
+      _bubbleCache.clear();
       messages.clear();
       history.clear();
       pendingAttachments.clear();
@@ -295,7 +330,6 @@ class AgentChatScreenState extends State<AgentChatScreen> {
       }
       await _refreshTranscript(immediate: true);
       _startCliPolling();
-      _startCliPolling();
     } catch (e) {
       if (mounted && generation == _generation) {
         setState(() => status = '连接失败：$e');
@@ -307,8 +341,20 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     _cliPoll?.cancel();
     if (!interactive || widget.demo || gateway == null) return;
     unawaited(_refreshTranscript(immediate: true));
-    _cliPoll = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (mounted) unawaited(_refreshTranscript());
+    _schedulePoll();
+  }
+
+  void _schedulePoll() {
+    _cliPoll?.cancel();
+    if (!mounted || !interactive || widget.demo || gateway == null) return;
+    // A running turn needs a tight loop; an idle conversation only has to
+    // notice a turn started from the terminal.
+    final delay = busy
+        ? const Duration(milliseconds: 1200)
+        : const Duration(seconds: 3);
+    _cliPoll = Timer(delay, () {
+      if (!mounted) return;
+      unawaited(_refreshTranscript().whenComplete(_schedulePoll));
     });
   }
 
@@ -324,6 +370,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     try {
       final value = await activeGateway.conversationTranscript(
         since: _transcriptSignature,
+        record: _transcriptRecord,
       );
       if (!mounted || value['changed'] != true) return;
       final messagesRaw = value['messages'];
@@ -335,10 +382,20 @@ class AgentChatScreenState extends State<AgentChatScreen> {
           .toList();
       final signature = value['signature'] as String? ?? '';
       if (signature.isEmpty || signature == _transcriptSignature) return;
+      final record = value['record'] as String? ?? '';
+      if (record.isNotEmpty &&
+          _transcriptRecord.isNotEmpty &&
+          record != _transcriptRecord) {
+        // Another CLI session now owns this directory. The cached bubbles
+        // describe a conversation the terminal is no longer showing.
+        messages.clear();
+        history.clear();
+        _bubbleCache.clear();
+      }
       final changed = _mergeTranscript(transcript);
       setState(() {
         _transcriptSignature = signature;
-        _transcriptRecord = value['record'] as String? ?? _transcriptRecord;
+        if (record.isNotEmpty) _transcriptRecord = record;
         if (changed && capability != null) {
           status = '${capability!.label} · Resume 会话';
         }
@@ -678,6 +735,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
 
   Future<void> clearConversation() async {
     setState(() {
+      _bubbleCache.clear();
       messages.clear();
       history.clear();
       pendingAttachments.clear();
@@ -687,6 +745,17 @@ class AgentChatScreenState extends State<AgentChatScreen> {
     });
     _contentChanged();
     await _save();
+  }
+
+  Widget _bubbleAt(int index) {
+    final message = _visibleMessages[index];
+    // Reusing the exact widget instance lets Flutter skip rebuilding this
+    // message entirely, which matters because every bubble parses Markdown.
+    final key =
+        '${identityHashCode(message)}:${message.content.length}:'
+        '${message.running}';
+    if (_bubbleCache.length > 240) _bubbleCache.clear();
+    return _bubbleCache.putIfAbsent(key, () => _bubble(message));
   }
 
   Widget _bubble(_ChatMessage message) {
@@ -804,15 +873,23 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                   onNotification: _handleScroll,
                   child: Listener(
                     onPointerMove: (event) {
-                      if (event.delta.dy > 1 && scroll.position.pixels > 48) {
-                        widget.onChromeVisibilityChanged?.call(false);
-                      } else if (event.delta.dy < -1) {
-                        widget.onChromeVisibilityChanged?.call(true);
+                      final callback = widget.onChromeVisibilityChanged;
+                      if (callback == null) return;
+                      _scrollTravel += event.delta.dy;
+                      if (_scrollTravel > 26) {
+                        _scrollTravel = 0;
+                        if (scroll.hasClients && scroll.position.pixels > 48) {
+                          callback(false);
+                        }
+                      } else if (_scrollTravel < -26) {
+                        _scrollTravel = 0;
+                        callback(true);
                       }
                     },
-                    child: ListView(
+                    child: ListView.builder(
                       key: const ValueKey('ai-message-list'),
                       controller: scroll,
+                      itemCount: _visibleMessages.length,
                       padding: EdgeInsets.fromLTRB(
                         12,
                         12,
@@ -821,7 +898,7 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                             ? 92 + keyboard + safeBottom
                             : 20 + safeBottom,
                       ),
-                      children: _visibleMessages.map(_bubble).toList(),
+                      itemBuilder: (context, index) => _bubbleAt(index),
                     ),
                   ),
                 ),
@@ -850,131 +927,132 @@ class AgentChatScreenState extends State<AgentChatScreen> {
                   ),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(24),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: V.surface.withValues(alpha: .45),
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(
-                          color: V.accent.withValues(alpha: .34),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: .22),
-                            blurRadius: 20,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: V.surface.withValues(alpha: .88),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: V.accent.withValues(alpha: .34),
                       ),
-                      padding: const EdgeInsets.fromLTRB(7, 5, 5, 5),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (pendingAttachments.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: SizedBox(
-                                height: 30,
-                                child: ListView.separated(
-                                  scrollDirection: Axis.horizontal,
-                                  itemCount: pendingAttachments.length,
-                                  separatorBuilder: (_, __) =>
-                                      const SizedBox(width: 5),
-                                  itemBuilder: (_, index) {
-                                    final item = pendingAttachments[index];
-                                    return InputChip(
-                                      label: Text(
-                                        item.name,
-                                        overflow: TextOverflow.ellipsis,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: .22),
+                          blurRadius: 20,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    padding: const EdgeInsets.fromLTRB(7, 5, 5, 5),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (pendingAttachments.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: SizedBox(
+                              height: 30,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: pendingAttachments.length,
+                                separatorBuilder: (_, __) =>
+                                    const SizedBox(width: 5),
+                                itemBuilder: (_, index) {
+                                  final item = pendingAttachments[index];
+                                  return InputChip(
+                                    label: Text(
+                                      item.name,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    onDeleted: busy
+                                        ? null
+                                        : () {
+                                            setState(() {
+                                              pendingAttachments.removeAt(
+                                                index,
+                                              );
+                                            });
+                                            _contentChanged();
+                                          },
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            IconButton(
+                              key: const ValueKey('ai-attach'),
+                              tooltip: '添加文件',
+                              onPressed: busy || attachmentsBusy
+                                  ? null
+                                  : _pickAttachments,
+                              icon: attachmentsBusy
+                                  ? const SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
                                       ),
-                                      onDeleted: busy
-                                          ? null
-                                          : () {
-                                              setState(() {
-                                                pendingAttachments.removeAt(
-                                                  index,
-                                                );
-                                              });
-                                              _contentChanged();
-                                            },
-                                    );
-                                  },
+                                    )
+                                  : const Icon(Icons.add_rounded, size: 25),
+                            ),
+                            Expanded(
+                              child: TextField(
+                                controller: input,
+                                minLines: 1,
+                                maxLines: 4,
+                                textInputAction: TextInputAction.newline,
+                                decoration: InputDecoration(
+                                  hintText: '输入需求，直接发送到当前 CLI…',
+                                  border: InputBorder.none,
+                                  isDense: true,
                                 ),
                               ),
                             ),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              IconButton(
-                                key: const ValueKey('ai-attach'),
-                                tooltip: '添加文件',
-                                onPressed: busy || attachmentsBusy
-                                    ? null
-                                    : _pickAttachments,
-                                icon: attachmentsBusy
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(Icons.add_rounded, size: 25),
+                            IconButton(
+                              tooltip: '语音输入',
+                              onPressed: () =>
+                                  notice(context, '请使用手机键盘的语音输入按钮'),
+                              icon: const Icon(
+                                Icons.mic_none_rounded,
+                                size: 21,
                               ),
-                              Expanded(
-                                child: TextField(
-                                  controller: input,
-                                  onChanged: (_) => setState(() {}),
-                                  minLines: 1,
-                                  maxLines: 4,
-                                  textInputAction: TextInputAction.newline,
-                                  decoration: InputDecoration(
-                                    hintText: '输入需求，直接发送到当前 CLI…',
-                                    border: InputBorder.none,
-                                    isDense: true,
-                                  ),
-                                ),
+                            ),
+                            IconButton(
+                              key: const ValueKey('ai-composer-session'),
+                              tooltip: '更换 AI 会话',
+                              onPressed: widget.onChangeSession,
+                              icon: const Icon(
+                                Icons.swap_horiz_rounded,
+                                size: 21,
                               ),
-                              IconButton(
-                                tooltip: '语音输入',
-                                onPressed: () =>
-                                    notice(context, '请使用手机键盘的语音输入按钮'),
-                                icon: const Icon(
-                                  Icons.mic_none_rounded,
-                                  size: 21,
-                                ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(left: 2),
+                              child: ValueListenableBuilder<TextEditingValue>(
+                                valueListenable: input,
+                                builder: (context, value, _) {
+                                  final ready =
+                                      value.text.trim().isNotEmpty ||
+                                      pendingAttachments.isNotEmpty;
+                                  return IconButton.filled(
+                                    onPressed: busy
+                                        ? _cancel
+                                        : (ready ? _send : null),
+                                    icon: busy
+                                        ? const Icon(Icons.stop, size: 19)
+                                        : const Icon(
+                                            Icons.arrow_upward_rounded,
+                                            size: 20,
+                                          ),
+                                  );
+                                },
                               ),
-                              IconButton(
-                                key: const ValueKey('ai-composer-session'),
-                                tooltip: '更换 AI 会话',
-                                onPressed: widget.onChangeSession,
-                                icon: const Icon(
-                                  Icons.swap_horiz_rounded,
-                                  size: 21,
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.only(left: 2),
-                                child: IconButton.filled(
-                                  onPressed: busy
-                                      ? _cancel
-                                      : (input.text.trim().isEmpty &&
-                                                pendingAttachments.isEmpty
-                                            ? null
-                                            : _send),
-                                  icon: busy
-                                      ? const Icon(Icons.stop, size: 19)
-                                      : const Icon(
-                                          Icons.arrow_upward_rounded,
-                                          size: 20,
-                                        ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                 ),

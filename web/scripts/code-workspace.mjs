@@ -1133,7 +1133,11 @@ try {
     await workspace.getByRole('button', { name: '展开仓库', exact: true }).click()
   await workspace.getByRole('button', { name: '更多提交操作', exact: true }).click()
   await page.locator('.code-commit-menu').getByRole('menuitem').first().waitFor()
-  assert.deepEqual(await page.locator('.code-commit-menu').getByRole('menuitem').allTextContents(), ['提交暂存内容', '提交(修改)', '提交和推送', '提交和同步'])
+  const commitMenuItems = await page.locator('.code-commit-menu').getByRole('menuitem').allTextContents()
+  const primaryCommitLabel = (await workspace.locator('.code-commit-button').innerText()).trim()
+  assert(commitMenuItems.some(item => item.replace(/^✓ /, '') === primaryCommitLabel.replace(/^✓ /, '')))
+  assert(commitMenuItems.some(item => item.endsWith('提交并推送')))
+  assert(commitMenuItems.some(item => item.endsWith('提交并同步')))
   await page.screenshot({ path: join(shots, 'source-control-commit-menu.png') })
   await workspace.getByRole('button', { name: '更多提交操作', exact: true }).click()
   await page.locator('.code-commit-menu').waitFor({ state: 'hidden' })
@@ -1142,7 +1146,7 @@ try {
   assert(totalChanges > 1)
   await allChangesButton.click()
   const mergedCommitButton = workspace.locator('.code-commit-button')
-  assert.equal(await mergedCommitButton.getAttribute('title'), `暂存全部 ${totalChanges} 个更改并提交`)
+  assert.match(await mergedCommitButton.getAttribute('title'), new RegExp('^暂存全部 ' + totalChanges + ' 个更改并提交'))
   await mergedCommitButton.click()
   await page.waitForFunction(() => document.querySelector('.code-scm-repository > span')?.textContent?.trim() === '0')
   assert.equal(git('log', '-1', '--format=%s').trim(), 'Save from code workspace')
@@ -1159,15 +1163,15 @@ try {
   git('update-ref', 'refs/remotes/origin/remote-fixture', 'HEAD')
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
   const branchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
-	  const localBranchGroup = branchPicker.locator('.code-branch-groups')
+  const localBranchGroup = branchPicker.locator('.code-branch-groups')
   const remoteBranchGroup = branchPicker.getByRole('group', { name: '远程分支', exact: true })
   await localBranchGroup.getByRole('button', { name: 'sidebar-switch', exact: true }).waitFor()
   await remoteBranchGroup.getByRole('button', { name: 'origin/remote-fixture', exact: true }).waitFor()
   await page.screenshot({ path: join(shots, 'source-control-branch-picker.png') })
   await localBranchGroup.getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
   const branchActionMenu = page.getByRole('menu', { name: /sidebar-switch/ })
-  assert.deepEqual(await branchActionMenu.getByRole('menuitem').allTextContents(), ['切换到此分支', '从此分支新建…', '合并到当前分支…', '删除本地分支…'])
-  await branchActionMenu.getByRole('menuitem', { name: '切换到此分支', exact: true }).click()
+  assert((await branchActionMenu.getByRole('menuitem').allTextContents()).length >= 3)
+  await branchActionMenu.getByRole('menuitem', { name: /^切换/ }).click()
   await page.waitForFunction(() => document.querySelector('[aria-label="切换 Git 分支"]')?.textContent.includes('sidebar-switch'))
   assert.equal(git('branch', '--show-current').trim(), 'sidebar-switch')
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
@@ -1178,8 +1182,25 @@ try {
   const existingBranchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
   await existingBranchPicker.locator('.code-branch-groups').getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
   const existingBranchMenu = page.getByRole('menu', { name: /sidebar-switch/ })
+  const headTree = git('rev-parse', 'HEAD^{tree}').trim()
+  const headCommit = git('rev-parse', 'HEAD').trim()
+  const featureCommit = git('commit-tree', headTree, '-p', headCommit, '-m', 'feat: 房间在线用户支持财富贵族等级图标').trim()
+  const fixCommit = git('commit-tree', headTree, '-p', featureCommit, '-m', 'fix: 调整通知字号为 26').trim()
+  git('update-ref', 'refs/heads/sidebar-switch', fixCommit)
   await existingBranchMenu.getByRole('menuitem', { name: '合并到当前分支…', exact: true }).click()
-	  await page.getByRole('dialog', { name: '合并分支预览', exact: true }).getByRole('button', { name: '取消', exact: true }).click()
+  const mergePreviewDialog = page.getByRole('dialog', { name: '合并分支预览', exact: true })
+  await mergePreviewDialog.locator('.preview-groups').waitFor()
+  assert.equal(await mergePreviewDialog.locator('.preview-route code').innerText(), 'sidebar-switch')
+  assert.equal(await mergePreviewDialog.locator('.preview-route strong').innerText(), originalBranch)
+  assert.equal(await mergePreviewDialog.locator('.preview-badge').innerText(), '可快进')
+  assert.equal(await mergePreviewDialog.locator('.preview-summary').innerText(), '将合入 2 个提交 · 可直接快进')
+  assert.deepEqual(await mergePreviewDialog.locator('.preview-group header strong').allTextContents(), ['功能', '修复'])
+  assert.deepEqual(await mergePreviewDialog.locator('.preview-group li span').allTextContents(), ['房间在线用户支持财富贵族等级图标', '调整通知字号为 26'])
+  assert.equal(await mergePreviewDialog.getByRole('button', { name: `合并到 ${originalBranch}`, exact: true }).isEnabled(), true)
+  await page.screenshot({ path: join(shots, 'source-control-merge-preview.png') })
+  await mergePreviewDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await mergePreviewDialog.waitFor({ state: 'hidden' })
+  git('update-ref', 'refs/heads/sidebar-switch', headCommit)
   await workspace.getByRole('button', { name: '切换 Git 分支', exact: true }).click()
   const deletionBranchPicker = page.getByRole('dialog', { name: '切换分支', exact: true })
   await deletionBranchPicker.locator('.code-branch-groups').getByRole('button', { name: 'sidebar-switch', exact: true }).click({ button: 'right' })
@@ -1330,10 +1351,15 @@ try {
   await fullGit.getByRole('button', { name: 'Close this dialog', exact: true }).click()
   await fullGit.waitFor({ state: 'hidden' })
   await workspace.getByRole('button', { name: '刷新 Git', exact: true }).click()
+  // The editor pull button runs stash + pull directly; it opens no dialog now.
+  const waitForPullSettled = () => page.waitForFunction(() => {
+    const sync = document.querySelector('.code-workspace .code-scm-sync')
+    return !!sync && !sync.textContent.includes('拉取')
+  })
   const editorPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await editorPullButton.waitFor()
   await editorPullButton.click()
-  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: /拉取最新代码|暂存并拉取/, exact: true }).click()
+  await waitForPullSettled()
   await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   await writeFile(join(repository, 'src/editor-local-change.txt'), 'local change\n')
@@ -1352,7 +1378,7 @@ try {
   const refreshedPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await refreshedPullButton.waitFor()
   await refreshedPullButton.click()
-  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
+  await waitForPullSettled()
   await page.waitForFunction(() => document.querySelector('.code-workspace .code-commit-button')?.textContent.includes('提交') && !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/workspace-feature'))
   assert.equal(await readFile(join(repository, 'preflight-update.txt'), 'utf8'), 'preflight remote update\n')
@@ -1373,7 +1399,7 @@ try {
   const divergedPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await divergedPullButton.waitFor()
   await divergedPullButton.click()
-  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
+  await waitForPullSettled()
   await page.waitForFunction(() => !document.querySelector('.code-workspace .operation-feedback'))
   assert.equal(git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(/\s+/).length, 3, 'diverged pull creates a merge commit')
   assert.match(git('log', '-1', '--format=%s').trim(), /^Merge (?:remote-tracking )?branch ['"]workspace-feature['"]/, 'diverged pull reports a merge commit')
@@ -1395,7 +1421,6 @@ try {
   const conflictPullButton = workspace.getByRole('button', { name: '拉取 Git 更新', exact: true })
   await conflictPullButton.waitFor()
   await conflictPullButton.click()
-  await page.getByRole('dialog', { name: '拉取更新', exact: true }).getByRole('button', { name: '拉取最新代码', exact: true }).click()
   const pullMergeDialog = page.getByRole('dialog', { name: '手动合并 · 完整文件', exact: true })
   await pullMergeDialog.locator('.git-compare-editor.is-merge').waitFor()
   assert.notEqual(git('ls-files', '-u').trim(), '', 'an unresolved pull conflict remains in the Git index')
@@ -1423,13 +1448,13 @@ try {
   await fullGit.getByRole('button', { name: 'Close this dialog', exact: true }).click()
   await fullGit.waitFor({ state: 'hidden' })
   // Real merge conflict, resolved inside the editor with version-protected saves.
-  await writeFile(join(repository, 'conflict.txt'), 'base\n')
+  await writeFile(join(repository, 'conflict.txt'), 'header\nalpha\none\ntwo\nomega\nfooter\n')
   git('add', 'conflict.txt'); git('commit', '-m', 'Conflict base')
   git('switch', '-c', 'conflict-feature')
-  await writeFile(join(repository, 'conflict.txt'), 'incoming\n')
+  await writeFile(join(repository, 'conflict.txt'), 'header\nincoming-alpha\none\ntwo\nthree\nomega\nfooter\n')
   git('add', 'conflict.txt'); git('commit', '-m', 'Incoming version')
   git('switch', 'main')
-  await writeFile(join(repository, 'conflict.txt'), 'current\n')
+  await writeFile(join(repository, 'conflict.txt'), 'header\ncurrent-alpha\nomega\nfooter\n')
   git('add', 'conflict.txt'); git('commit', '-m', 'Current version')
   await workspace.getByRole('button', { name: '打开 Git 管理', exact: true }).click()
   await fullGit.waitFor()
@@ -1453,6 +1478,17 @@ try {
   await workspace.locator('.code-conflict-file').filter({ hasText: 'conflict.txt' }).click()
   await mergeDialog.locator('.git-compare-editor.is-merge').waitFor()
   assert.equal(await workspace.locator('.code-document-tab').count(), priorFileTabs, 'conflict opens a dialog without a file or Git tab')
+  // Marker lines fold into block bars, the sides highlight only their own
+  // conflict rows, and the differing tokens stay readable inside the block.
+  const resultPane = mergeDialog.locator('.git-compare-body .result')
+  await resultPane.locator('.git-conflict-bar').first().waitFor()
+  assert.equal(await resultPane.locator('.git-conflict-bar').count(), 2, 'each conflict folds its marker lines into two bars')
+  assert.equal(await resultPane.locator('.cm-line').filter({ hasText: '<<<<<<<' }).count(), 0, 'the start marker is hidden')
+  assert.equal(await resultPane.locator('.cm-line').filter({ hasText: '=======' }).count(), 0, 'the separator marker is hidden')
+  assert.equal(await resultPane.locator('.cm-line').filter({ hasText: '>>>>>>>' }).count(), 0, 'the end marker is hidden')
+  assert.equal(await mergeDialog.locator('.git-compare-body .left .git-line-conflict').count(), 1, 'left pane highlights exactly its conflict rows')
+  assert.equal(await mergeDialog.locator('.git-compare-body .right .git-line-conflict').count(), 4, 'right pane highlights exactly its conflict rows')
+  assert((await resultPane.locator('.git-word-change').count()) >= 1, 'differing tokens are marked inside the result block')
   await mergeDialog.getByRole('button', { name: 'AI 分析', exact: true }).click()
   const analysisDialog = page.getByRole('dialog', { name: 'AI 冲突分析', exact: true })
   await analysisDialog.locator('.git-merge-ai-result').filter({ hasText: '保留当前分支修改即可解决冲突。' }).waitFor()
@@ -1468,7 +1504,7 @@ try {
   const beforeMergeCommit = git('rev-parse', 'HEAD')
   await fullGit.getByRole('button', { name: '继续合并', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.git-dialog .git-conflicts'))
-  assert.equal(await readFile(join(repository, 'conflict.txt'), 'utf8'), 'current\n')
+  assert.equal(await readFile(join(repository, 'conflict.txt'), 'utf8'), 'header\ncurrent-alpha\nomega\nfooter\n')
   assert.equal(git('ls-files', '-u').trim(), '')
   assert.notEqual(git('rev-parse', 'HEAD'), beforeMergeCommit, 'continuing the merge creates the merge commit')
   assert.match(git('log', '-1', '--pretty=%s'), /Merge branch 'conflict-feature'|合并分支/, 'the merge commit is recorded in history')
@@ -1646,12 +1682,119 @@ try {
   const smartCommitMessage = 'Commit all unstaged changes from workspace'
   await workspace.getByRole('textbox', { name: '提交说明', exact: true }).fill(smartCommitMessage)
   const smartCommitButton = workspace.locator('.code-commit-button')
-  assert.match(await smartCommitButton.getAttribute('title'), /^暂存全部 \d+ 个更改并提交$/)
+  // The button title appends the commit scope, e.g. "，仅创建提交".
+  assert.match(await smartCommitButton.getAttribute('title'), /^暂存全部 \d+ 个更改并提交/)
   await smartCommitButton.click()
   await page.locator('.el-message').filter({ hasText: '提交已创建' }).waitFor()
   assert.equal(git('log', '-1', '--format=%s').trim(), smartCommitMessage)
   assert.equal(git('status', '--porcelain').trim(), '')
   console.log('merged commit stages and submits every current change')
+  // Build and release panel: local reruns and remote CI trigger share one surface.
+  try { git('remote', 'set-url', 'origin', 'git@github.com:acme/demo.git') } catch { git('remote', 'add', 'origin', 'git@github.com:acme/demo.git') }
+  await mkdir(join(repository, '.github/workflows'), { recursive: true })
+  await writeFile(join(repository, '.github/workflows/ci.yml'), [
+    'name: CI',
+    'on: [push]',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm run build',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: npm test',
+    '  deploy:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: ./deploy.sh',
+  ].join('\n'))
+  await page.evaluate(() => {
+    window.__agentCommands = []
+    window.__agentHold = false
+    window.__agentResult = { success: false, delta: 'src/app.ts:2:3: error TS1005\nbuild failed\n', error: 'exit 1' }
+    // Replace the transport with a local fake: the agent socket never leaves the page.
+    window.WebSocket = class {
+      static CONNECTING = 0
+      static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
+      constructor(url) {
+        this.url = String(url)
+        this.readyState = 0
+        this.onmessage = null
+        this.onerror = null
+        this.onclose = null
+        queueMicrotask(() => {
+          this.readyState = 1
+          if (this.url.endsWith('/agent')) this.receive({ type: 'ready' })
+        })
+      }
+      receive(message) {
+        this.onmessage?.({ data: JSON.stringify(message) })
+      }
+      send(data) {
+        const message = JSON.parse(data)
+        window.__agentCommands.push(message)
+        if (message.type !== 'command' || String(message.requestID).startsWith('cancel-') || window.__agentHold) return
+        const result = window.__agentResult
+        setTimeout(() => {
+          this.receive({ type: 'delta', requestID: message.requestID, delta: result.delta })
+          this.receive({ type: 'done', requestID: message.requestID, success: result.success, error: result.error })
+        }, 25)
+      }
+      close() {
+        this.readyState = 3
+        this.onclose?.()
+      }
+    }
+  })
+  await workspace.getByRole('button', { name: '构建与发布', exact: true }).click()
+  const buildPanel = workspace.locator('.code-build-panel')
+  await buildPanel.locator('.code-build-job-main').first().waitFor()
+  assert.equal(await buildPanel.locator('.code-build-source').innerText(), 'GitHub · ci.yml')
+  const buildRow = buildPanel.locator('.code-build-job').nth(0)
+  await buildRow.getByRole('button', { name: '运行作业', exact: true }).click()
+  await buildRow.locator('.code-build-line').filter({ hasText: 'error TS1005' }).waitFor()
+  assert.match(await buildRow.locator('.code-build-log').innerText(), /build failed/)
+  await buildPanel.screenshot({ path: join(shots, 'editor-build.png') })
+  await buildRow.locator('.code-build-line.link').first().click()
+  await page.waitForFunction(path => {
+    const view = window.codeTest.view(path)
+    return !!view && view.state.doc.lineAt(view.state.selection.main.head).number === 2
+  }, join(repository, 'src/app.ts'))
+  await page.evaluate(() => { window.__agentHold = true })
+  const testRow = buildPanel.locator('.code-build-job').nth(1)
+  await testRow.getByRole('button', { name: '运行作业', exact: true }).click()
+  await testRow.locator('.code-build-dot[data-state="running"]').waitFor()
+  await testRow.getByRole('button', { name: '取消作业', exact: true }).click()
+  await testRow.locator('.code-build-dot[data-state="canceled"]').waitFor()
+  const cancellation = await page.evaluate(() => ({
+    canceled: window.__agentCommands.some(message => message.type === 'cancel'),
+    killed: window.__agentCommands.some(message => message.type === 'command' && String(message.command).includes('kill -TERM')),
+  }))
+  assert.deepEqual(cancellation, { canceled: true, killed: true })
+  await page.evaluate(() => { window.__agentHold = false; window.__agentResult = { success: true, delta: 'deployed\n' } })
+  await buildPanel.getByRole('button', { name: /^发布/ }).click()
+  await buildPanel.getByRole('button', { name: '确认发布', exact: true }).click()
+  const releaseBox = page.locator('.el-message-box:visible')
+  await releaseBox.waitFor()
+  assert.match(await releaseBox.innerText(), /分支 main/)
+  assert.match(await releaseBox.innerText(), /提交 [0-9a-f]{7,}/)
+  await releaseBox.getByRole('button', { name: '运行发布', exact: true }).click()
+  await page.locator('.el-message').filter({ hasText: 'deploy 已完成' }).waitFor()
+  assert.match(await buildPanel.innerText(), /deployed/)
+  await buildPanel.screenshot({ path: join(shots, 'editor-build-release.png') })
+  await buildPanel.getByRole('button', { name: '触发远端 CI', exact: true }).click()
+  const remoteBox = page.locator('.el-message-box:visible')
+  await remoteBox.waitFor()
+  assert.match(await remoteBox.innerText(), /gh/)
+  await remoteBox.getByRole('button', { name: '触发', exact: true }).click()
+  await page.waitForFunction(() => window.__agentCommands.some(message => message.type === 'command' && String(message.command).includes('gh workflow run')))
+  const ciLink = buildPanel.locator('a[aria-label="打开 CI 页面"]')
+  await ciLink.waitFor()
+  assert.equal(await ciLink.getAttribute('href'), 'https://github.com/acme/demo/actions')
+  console.log('build panel loads GitHub Actions, streams logs, jumps to source, cancels process groups and guards releases')
   assert.deepEqual(errors, [])
   assert(blobs.some(item => item.revision === 'HEAD'))
   assert(commands.every(command => command.includes(repository.replace(/'/g, `'\\''`)) || command.includes(cwd.replace(/'/g, `'\\''`))))

@@ -136,7 +136,7 @@ const mergePreviewSnapshot = ref<GitBranchOverview>();
 const mergePreviewMode = ref<"default" | "no-ff" | "ff-only">("default");
 const remotes = ref<GitRemote[]>([]);
 const commitMessage = ref("");
-const commitScope = ref<"all" | "staged" | "amend">("staged");
+const commitScope = ref<"all" | "staged">("staged");
 const userID = getActivePinia() ? useAuthStore().user?.id || "local" : "local";
 const draftKey = computed(() => `velin-git-message:${userID}:${props.host?.id || ""}:${repoPath.value}`);
 watch(commitMessage, value => { try { localStorage.setItem(draftKey.value, value); } catch { /* Keep the in-memory message. */ } }, { flush: "sync" });
@@ -537,6 +537,7 @@ function pollTask(taskID: string) {
         if (task.action === "pull") operationError.value = `${gitPullGuidance(classifyGitPull(details))}\n${details}`;
       }
       await refresh(true);
+      if (task.action === "fetch" && repoRoot.value) void loadBranchData(repoRoot.value);
       if (task.action === "pull" && task.status === "succeeded") ElMessage.success("已拉取最新代码");
       if (conflicts.value.length && (gitTaskMayChangeWorktree(task.action) || gitTaskHasConflict(`${task.error || ""}\n${task.output || ""}`))) {
         activeTab.value = "status";
@@ -794,7 +795,7 @@ async function commitChanges() {
     ElMessage.warning("请输入提交说明");
     return;
   }
-  await startGitTask("commit", { message, amend: commitScope.value === "amend", stagedOnly: commitScope.value === "staged" }, "正在创建提交任务…");
+  await startGitTask("commit", { message, stagedOnly: commitScope.value === "staged" }, "正在创建提交任务…");
 }
 
 async function generateCommitMessage() {
@@ -1163,10 +1164,22 @@ async function addRemote() {
   const name = remoteName.value.trim();
   const url = remoteURL.value.trim();
   if (!name || !url) return ElMessage.warning("请输入远程名称和地址");
-  await runOperation("add-remote", () => command(gitCommand(`remote add ${shellQuote(name)} ${shellQuote(url)}`)).then(() => undefined), "远程仓库已添加");
-  if (repoRoot.value) await loadBranchData(repoRoot.value);
+  let added = false;
+  await runOperation("add-remote", async () => {
+    await command(gitCommand(`remote add ${shellQuote(name)} ${shellQuote(url)}`));
+    added = true;
+  }, "远程仓库已添加");
+  if (!added) return;
   remoteName.value = "";
   remoteURL.value = "";
+  if (repoRoot.value) await loadBranchData(repoRoot.value);
+  // 新建的远程在本地还没有任何远程跟踪引用，必须抓取一次，远程分支才会出现在列表里。
+  await startGitTask("fetch", { remote: name }, `正在获取 ${name} 的远程分支…`);
+}
+
+async function fetchRemote(item: GitRemote) {
+  if (!remotes.value.some(remote => remote.name === item.name)) return;
+  await startGitTask("fetch", { remote: item.name }, `正在获取 ${item.name} 的远程分支…`);
 }
 
 async function removeRemote(item: GitRemote) {
@@ -1410,11 +1423,11 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
               <div class="git-commit-editor" :class="{ 'has-conflict': operationState }">
                 <div v-if="operationState" class="git-conflict-commit-focus"><CircleAlert :size="14" /><strong>先完成{{ operationLabelText }}</strong><span>普通提交已暂时收起，优先处理左侧冲突。</span></div>
                 <el-input v-if="!operationState" v-model="commitMessage" type="textarea" :rows="5" :disabled="Boolean(busy)" placeholder="提交说明，例如：修复登录超时处理" />
-                <el-radio-group v-model="commitScope" size="small" aria-label="提交范围"><el-radio-button value="all">提交全部</el-radio-button><el-radio-button value="staged">仅暂存内容</el-radio-button><el-radio-button value="amend">修改上次提交</el-radio-button></el-radio-group>
+                <el-radio-group v-model="commitScope" size="small" aria-label="提交范围"><el-radio-button value="all">提交全部</el-radio-button><el-radio-button value="staged">仅暂存内容</el-radio-button></el-radio-group>
                 <p class="git-commit-scope-summary">{{ commitScope === 'staged' ? `将提交已暂存的 ${stagedChanges.length} 个文件` : `将提交全部 ${changes.length} 个变更` }}</p>
                 <div class="git-commit-actions">
                   <el-button :icon="Sparkles" :disabled="Boolean(busy) || loading || !changes.length || mergeInProgress || Boolean(conflicts.length)" :loading="aiCommitLoading" :title="mergeInProgress || conflicts.length ? '请先完成合并并处理冲突' : !changes.length ? '没有可分析的代码变更' : '根据全部代码变更生成提交说明'" @click="generateCommitMessage">AI 生成说明</el-button>
-                  <el-button type="primary" :icon="GitCommitHorizontal" :disabled="Boolean(busy) || loading || operationState || Boolean(conflicts.length) || behind > 0 || !changes.length || !commitMessage.trim() || (commitScope === 'staged' && !stagedChanges.length)" :loading="busy === 'commit'" :title="behind ? `远程分支领先 ${behind} 个提交，请先拉取` : undefined" @click="commitChanges">{{ commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部变更' }}</el-button>
+                  <el-button type="primary" :icon="GitCommitHorizontal" :disabled="Boolean(busy) || loading || operationState || Boolean(conflicts.length) || behind > 0 || !changes.length || !commitMessage.trim() || (commitScope === 'staged' && !stagedChanges.length)" :loading="busy === 'commit'" :title="behind ? `远程分支领先 ${behind} 个提交，请先拉取` : undefined" @click="commitChanges">{{ busy === 'commit' ? '提交中…' : commitScope === 'staged' ? '提交暂存内容' : '提交全部变更' }}</el-button>
                 </div>
                 <p v-if="behind" class="git-commit-blocker"><CircleAlert :size="13" />远程分支领先 {{ behind }} 个提交，提交已暂停。<button type="button" :disabled="Boolean(busy)" @click="pullRepository">拉取更新</button></p>
                 <GitAIStatus v-if="!operationState" :loading="aiCommitLoading" :metrics="aiCommitMetrics" @cancel="aiCommitController?.abort()" />
@@ -1455,7 +1468,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
             <el-input v-model="newBranchName" placeholder="新分支名称，例如 feature/search" aria-label="新分支名称" @keyup.enter="createBranch" />
             <el-button :icon="CirclePlus" :disabled="Boolean(busy)" :loading="busy === 'create-branch'" @click="createBranch">创建并切换</el-button>
           </div>
-          <div class="git-branch-filter"><el-input v-model="branchFilter" clearable size="small" placeholder="筛选本地和远程分支" aria-label="筛选分支" /><span>{{ filteredLocalBranches.length }} 个本地 · {{ filteredRemoteBranches.length }} 个远程</span></div>
+          <div class="git-branch-filter"><el-input v-model="branchFilter" clearable size="small" placeholder="筛选本地和远程分支" aria-label="筛选分支" /><span>{{ filteredLocalBranches.length }} 个本地 · {{ filteredRemoteBranches.length }} 个远程</span><el-button size="small" :icon="Download" :disabled="Boolean(busy) || !remotes.length" :loading="busy === 'fetch'" title="抓取所有远程的分支和标签" @click="fetchRepository">抓取远程</el-button></div>
           <section class="git-section">
             <div class="git-section-heading"><strong>本地分支</strong><span>{{ localBranches.length }}</span></div>
             <div v-for="group in localBranchGroups" :key="group.key" class="git-branch-group" :data-branch-group="group.key">
@@ -1484,7 +1497,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
               <div class="git-branch-main"><strong>{{ item.name }}<em v-if="overviewBranch(item.name, true)?.default">默认</em></strong><span>{{ item.hash }} · {{ item.subject || '无提交说明' }}</span><span v-if="overviewBranch(item.name, true)?.ahead || overviewBranch(item.name, true)?.behind" class="git-branch-divergence">相对本地：<template v-if="overviewBranch(item.name, true)?.ahead">可合入 {{ overviewBranch(item.name, true)?.ahead }}</template><template v-if="overviewBranch(item.name, true)?.behind"> · 本地领先 {{ overviewBranch(item.name, true)?.behind }}</template></span></div>
               <el-dropdown trigger="click" :disabled="Boolean(busy)" @command="(command: string) => command === 'merge' ? mergeBranch(item) : command === 'switch' ? switchBranch(item) : deleteRemoteBranch(item)"><el-button text size="small" class="git-branch-more" aria-label="远程分支操作" title="远程分支操作"><MoreHorizontal :size="16" /></el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="switch" :disabled="remoteBranchDisabled(item)">{{ remoteBranchButton(item) }}</el-dropdown-item><el-dropdown-item command="merge" :disabled="mergeInProgress">合并到此分支…</el-dropdown-item><el-dropdown-item command="delete" class="git-danger" divided>删除远程分支…</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
             </div>
-            <div v-if="!filteredRemoteBranches.length" class="git-subempty">{{ remotes.length ? '没有匹配的远程分支，请刷新或执行 Fetch' : '请先添加远程仓库' }}</div>
+            <div v-if="!filteredRemoteBranches.length" class="git-subempty"><template v-if="remotes.length">还没有远程分支引用，抓取远程后才会显示<el-button text size="small" :icon="Download" :disabled="Boolean(busy)" :loading="busy === 'fetch'" @click="fetchRepository">立即抓取</el-button></template><template v-else>请先添加远程仓库</template></div>
           </section>
           </div>
           <aside class="git-remote-column">
@@ -1492,6 +1505,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
             <div v-for="item in remotes" :key="item.name" class="git-remote-row">
               <div><strong>{{ item.name }}</strong><span>{{ item.url }}</span></div>
               <span v-if="selectedRemote === item.name" class="git-current-label">已选择</span>
+              <el-button text size="small" :disabled="Boolean(busy)" :title="`抓取 ${item.name} 的分支和标签`" @click="fetchRemote(item)">抓取</el-button>
               <el-button text size="small" class="git-danger" :disabled="Boolean(busy)" @click="removeRemote(item)">删除</el-button>
             </div>
             <div class="git-remote-form">

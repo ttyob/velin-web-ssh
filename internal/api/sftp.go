@@ -11,6 +11,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -23,23 +25,90 @@ import (
 const maxEditableTextSize = 2 << 20
 const maxPreviewImageSize = 32 << 20
 
+// sftpUploadConcurrency is the number of in-flight SFTP write packets per
+// upload request. The protocol default writes one 32 KiB packet per round trip,
+// which caps throughput at roughly 32 KiB per RTT.
+const sftpUploadConcurrency = 24
+
 var errRemoteFileNotFound = errors.New("remote file not found")
 
 type sftpConnection struct {
 	*sftp.Client
 	ssh      *ssh.Client
 	closeSSH bool
+	pool     *sftpPool
+	poolKey  string
 }
 
 func (c *sftpConnection) Close() error {
 	err := c.Client.Close()
+	if c.pool != nil {
+		c.pool.put(c.poolKey, c)
+		return err
+	}
 	if c.closeSSH {
 		_ = c.ssh.Close()
 	}
 	return err
 }
 
+// sftpPool keeps one dedicated SSH connection per user/host alive between
+// requests. Without it every upload chunk and every directory listing paid for
+// a full TCP + SSH handshake, which is what made transfers feel sluggish.
+type sftpPool struct {
+	mu   sync.Mutex
+	idle map[string]*sftpConnection
+}
+
+const sftpIdleTimeout = 90 * time.Second
+
+func (a *API) sftpPool() *sftpPool {
+	a.sftpOnce.Do(func() { a.sftpPoolIdle = &sftpPool{idle: make(map[string]*sftpConnection)} })
+	return a.sftpPoolIdle
+}
+
+func (p *sftpPool) take(key string) *sftpConnection {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	connection := p.idle[key]
+	if connection != nil {
+		delete(p.idle, key)
+	}
+	return connection
+}
+
+func (p *sftpPool) put(key string, connection *sftpConnection) {
+	p.mu.Lock()
+	if existing := p.idle[key]; existing == nil {
+		connection.pool, connection.poolKey = p, key
+		p.idle[key] = connection
+		p.mu.Unlock()
+		time.AfterFunc(sftpIdleTimeout, func() { p.expire(key, connection) })
+		return
+	}
+	p.mu.Unlock()
+	// A second idle connection for the same host is redundant.
+	_ = connection.ssh.Close()
+}
+
+func (p *sftpPool) expire(key string, connection *sftpConnection) {
+	p.mu.Lock()
+	if p.idle[key] == connection {
+		delete(p.idle, key)
+	} else {
+		connection = nil
+	}
+	p.mu.Unlock()
+	if connection != nil {
+		_ = connection.ssh.Close()
+	}
+}
+
 func (a *API) openSFTP(r *http.Request) (*sftpConnection, error) {
+	return a.openSFTPWith(r, nil)
+}
+
+func (a *API) openSFTPWith(r *http.Request, options []sftp.ClientOption) (*sftpConnection, error) {
 	if sessionID := strings.TrimSpace(r.URL.Query().Get("session")); sessionID != "" {
 		session, err := a.terminals.Get(currentUser(r).ID, sessionID)
 		if err != nil {
@@ -52,22 +121,39 @@ func (a *API) openSFTP(r *http.Request) (*sftpConnection, error) {
 		if client == nil {
 			return nil, errors.New("terminal connection is not available")
 		}
-		result, err := sftp.NewClient(client)
+		result, err := sftp.NewClient(client, options...)
 		if err != nil {
 			return nil, err
 		}
 		return &sftpConnection{Client: result, ssh: client}, nil
 	}
-	client, _, err := a.terminals.DialSaved(r.Context(), currentUser(r).ID, chi.URLParam(r, "hostID"))
+	userID, hostID := currentUser(r).ID, chi.URLParam(r, "hostID")
+	key := userID + "|" + hostID
+	pool := a.sftpPool()
+	if pooled := pool.take(key); pooled != nil {
+		if _, err := pooled.Client.Getwd(); err == nil {
+			if len(options) == 0 {
+				return pooled, nil
+			}
+			// Cached connections were opened with default options, so rebuild
+			// the SFTP channel on the same SSH transport.
+			_ = pooled.Client.Close()
+			if result, err := sftp.NewClient(pooled.ssh, options...); err == nil {
+				return &sftpConnection{Client: result, ssh: pooled.ssh, closeSSH: true, pool: pool, poolKey: key}, nil
+			}
+		}
+		_ = pooled.ssh.Close()
+	}
+	client, _, err := a.terminals.DialSaved(r.Context(), userID, hostID)
 	if err != nil {
 		return nil, err
 	}
-	result, err := sftp.NewClient(client)
+	result, err := sftp.NewClient(client, options...)
 	if err != nil {
 		client.Close()
 		return nil, err
 	}
-	return &sftpConnection{Client: result, ssh: client, closeSSH: true}, nil
+	return &sftpConnection{Client: result, ssh: client, closeSSH: true, pool: pool, poolKey: key}, nil
 }
 
 func cleanRemotePath(value string) string {
@@ -477,7 +563,7 @@ func (a *API) sftpVersions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) sftpUpload(w http.ResponseWriter, r *http.Request) {
-	client, err := a.openSFTP(r)
+	client, err := a.openSFTPWith(r, []sftp.ClientOption{sftp.UseConcurrentWrites(true), sftp.MaxConcurrentRequestsPerFile(sftpUploadConcurrency)})
 	if err != nil {
 		writeError(w, 502, "sftp_connection_failed", err.Error())
 		return
@@ -525,9 +611,12 @@ func (a *API) sftpUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	written, err := io.Copy(file, http.MaxBytesReader(w, r.Body, 2<<30))
+	written, err := file.ReadFromWithConcurrency(http.MaxBytesReader(w, r.Body, 2<<30), sftpUploadConcurrency)
 	if err != nil {
-		_ = client.Remove(remotePath)
+		// Keep the bytes the peer already accepted so the client can resume
+		// instead of re-sending the whole file. Concurrent writes may land out
+		// of order, so roll back to the start of this chunk.
+		_ = file.Truncate(offset)
 		writeError(w, 502, "sftp_upload_failed", err.Error())
 		return
 	}

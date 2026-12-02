@@ -47,3 +47,13 @@ export function mergeSideLabel(status: string) {
 export function mergeFileAction(kind: MergeConflictKind) {
   return kind === "both_deleted" ? "delete" : "edit";
 }
+
+// The marker file does not record why git stopped, so derive the shape of the
+// conflict from the two sides. An empty side always means "added here" and a
+// side that kept text next to an empty one is the deletion case.
+export function conflictContentLabel(left: string, right: string) {
+  if (!left && !right) return "双方删除";
+  if (!left) return "传入新增";
+  if (!right) return "当前新增";
+  return "双方修改";
+}

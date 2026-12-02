@@ -83,11 +83,13 @@ class _TerminalScreenState extends State<TerminalScreen>
           ..onFontSizeChanged = (size) =>
               widget.preferences.setDouble('mobile.fontSize', size);
     terminal.fontSize = widget.preferences.getDouble('mobile.fontSize') ?? 13;
+    terminal.fitWidth = widget.preferences.getBool('mobile.fitWidth') ?? false;
     terminal.port.background = _palette['background'];
     terminal.addListener(_selectionChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         terminal.port.push({'type': 'font', 'size': terminal.fontSize});
+        terminal.port.push({'type': 'fitWidth', 'enabled': terminal.fitWidth});
         terminal.port.push({
           'type': 'knob',
           'enabled': widget.preferences.getBool('mobile.scrollKnob') ?? false,
@@ -530,8 +532,10 @@ class _TerminalScreenState extends State<TerminalScreen>
                 ),
                 ListTile(
                   leading: const Icon(Icons.fit_screen_rounded),
-                  title: const Text('终端原列宽与缩放'),
-                  subtitle: const Text('左右拖动浏览；双指或双击调整字号'),
+                  title: Text(
+                    terminal.fitWidth ? '保持远端列宽（可左右拖动）' : '适配手机宽度（自动折行）',
+                  ),
+                  subtitle: const Text('双指捏合缩放字号'),
                   onTap: () => Navigator.pop(c, 'fit'),
                 ),
                 if (terminal.controlled)
@@ -582,8 +586,13 @@ class _TerminalScreenState extends State<TerminalScreen>
       return;
     }
     if (action == 'fit') {
+      terminal.toggleFitWidth();
+      await widget.preferences.setBool('mobile.fitWidth', terminal.fitWidth);
       if (!mounted) return;
-      notice(context, '当前终端固定使用远端列宽，可左右拖动或用双指缩放字号');
+      notice(
+        context,
+        terminal.fitWidth ? '终端按手机宽度折行，行数会随屏幕变化' : '终端保持远端列宽，可左右拖动查看，双指捏合缩放字号',
+      );
     }
     if (action == 'release') terminal.release();
     if (action == 'select') _toggleSelection();

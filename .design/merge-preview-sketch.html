@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>合并分支预览 · 排版草图</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    padding: 42px;
+    overflow: hidden;
+    background:
+      radial-gradient(760px 420px at 50% -10%, #34373b 0%, rgba(52, 55, 59, 0) 68%),
+      #1b1c1e;
+    color: #d4d9df;
+    font-family: "WenQuanYi Zen Hei", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .frame { display: grid; gap: 14px; justify-items: center; }
+  .caption {
+    display: flex;
+    width: 640px;
+    align-items: baseline;
+    justify-content: space-between;
+    color: #7f878e;
+    font-size: 10px;
+    letter-spacing: .02em;
+  }
+  .caption strong { color: #a9b7c6; font-size: 11px; font-weight: 500; }
+  .caption span { font: 9px "DejaVu Sans Mono", monospace; }
+  .dialog {
+    width: 640px;
+    overflow: hidden;
+    border: 1px solid #55595c;
+    border-radius: 6px;
+    background: #2b2b2b;
+    box-shadow:
+      0 30px 90px rgba(0, 0, 0, .62),
+      0 2px 0 rgba(255, 255, 255, .04) inset;
+  }
+  .dialog-head {
+    display: flex;
+    height: 44px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px 0 14px;
+    border-bottom: 1px solid #4c5052;
+    background: #303233;
+  }
+  .dialog-title { font-size: 12.5px; font-weight: 600; letter-spacing: .01em; }
+  .close {
+    display: grid;
+    width: 26px;
+    height: 26px;
+    place-items: center;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: #8c949b;
+  }
+  .dialog-body {
+    display: grid;
+    gap: 14px;
+    padding: 16px 16px 14px;
+  }
+  .route {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .node {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+    padding: 8px 10px;
+    border: 1px solid #4c5052;
+    background: #323436;
+  }
+  .node.target {
+    border-color: #3c6388;
+    background: #30363c;
+  }
+  .node .role { color: #8c949b; font-size: 9px; letter-spacing: .1em; }
+  .node .name {
+    overflow: hidden;
+    color: #d4d9df;
+    font: 12px/1.35 "DejaVu Sans Mono", "WenQuanYi Zen Hei Mono", monospace;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .node.target .name { color: #6ba6df; }
+  .status {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    padding: 1px 5px;
+    border: 1px solid #6b5a3f;
+    color: #d9a468;
+    font-size: 8.5px;
+    letter-spacing: .04em;
+  }
+  .arrow { display: grid; place-items: center; color: #7f878e; }
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 1fr;
+    border: 1px solid #4c5052;
+    background: #313335;
+  }
+  .stat {
+    display: grid;
+    gap: 2px;
+    padding: 9px 12px 10px;
+    border-left: 1px solid #4c5052;
+  }
+  .stat:first-child { border-left: 0; }
+  .stat .label { color: #8c949b; font-size: 9.5px; }
+  .stat .value { display: flex; align-items: baseline; gap: 5px; min-height: 25px; }
+  .stat .num {
+    color: #d4d9df;
+    font: 600 22px/1.1 "DejaVu Sans Mono", monospace;
+    letter-spacing: -.03em;
+  }
+  .stat.merge-in .num { color: #6ba6df; }
+  .stat .unit { color: #a9b7c6; font-size: 9.5px; }
+  .stat .mode {
+    align-self: center;
+    color: #d4d9df;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+  .stat .sub { color: #7f878e; font-size: 8.5px; }
+  .risk {
+    display: flex;
+    gap: 9px;
+    padding: 9px 11px 9px 10px;
+    border: 1px solid #5e4c35;
+    border-left: 3px solid #d9a468;
+    background: rgba(217, 164, 104, .07);
+  }
+  .risk svg { flex: none; margin-top: 1px; color: #d9a468; }
+  .risk strong { display: block; margin-bottom: 2px; color: #dfc39a; font-size: 10.5px; font-weight: 600; }
+  .risk p { margin: 0; color: #b7ada0; font-size: 10px; line-height: 1.65; }
+  .commits { display: grid; gap: 8px; }
+  .commits-head { display: flex; align-items: center; gap: 7px; }
+  .commits-head strong { font-size: 11.5px; font-weight: 600; }
+  .count {
+    padding: 0 5px;
+    border: 1px solid #4c5052;
+    color: #a9b7c6;
+    font: 9px/1.5 "DejaVu Sans Mono", monospace;
+  }
+  .commits-head .hint { margin-left: auto; color: #7f878e; font-size: 8.5px; }
+  .group { border: 1px solid #4c5052; background: #303234; }
+  .group-head {
+    position: relative;
+    display: flex;
+    height: 28px;
+    align-items: center;
+    gap: 7px;
+    padding: 0 9px 0 11px;
+    border-bottom: 1px solid #4c5052;
+    background: #373a3c;
+  }
+  .group-head::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 3px;
+    background: var(--type);
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--type); }
+  .group-name { font-size: 10.5px; font-weight: 600; }
+  .group-code {
+    color: #8c949b;
+    font: 9px "DejaVu Sans Mono", monospace;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+  }
+  .group-count { margin-left: auto; color: #8c949b; font-size: 8.5px; }
+  .commit {
+    display: grid;
+    grid-template-columns: 70px minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    padding: 8px 10px;
+  }
+  .commit + .commit { border-top: 1px solid #414547; }
+  .hash {
+    color: #6ba6df;
+    font: 9.5px "DejaVu Sans Mono", monospace;
+    letter-spacing: -.01em;
+  }
+  .subject { color: #d4d9df; font-size: 10.5px; line-height: 1.55; }
+  .scope {
+    display: inline-block;
+    margin-right: 5px;
+    padding: 0 4px;
+    border: 1px solid #4c5052;
+    color: #a9b7c6;
+    font: 8.5px/1.6 "DejaVu Sans Mono", monospace;
+  }
+  .dialog-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-top: 1px solid #4c5052;
+    background: #303233;
+  }
+  .foot-note { display: flex; align-items: center; gap: 6px; color: #8c949b; font-size: 9.5px; }
+  .foot-note svg { color: #6ba6df; }
+  .actions { display: flex; gap: 8px; }
+  .btn {
+    height: 30px;
+    padding: 0 14px;
+    border: 1px solid #5b5f62;
+    border-radius: 3px;
+    background: #3c3f41;
+    color: #d4d9df;
+    font-size: 11px;
+  }
+  .btn.primary {
+    border-color: #4a88c7;
+    background: #4a88c7;
+    color: #fff;
+    font-weight: 500;
+  }
+  .legend {
+    display: flex;
+    width: 640px;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    color: #7f878e;
+    font-size: 9px;
+  }
+  .legend b { color: #a9b7c6; font-weight: 500; }
+</style>
+</head>
+<body>
+  <div class="frame">
+    <div class="caption">
+      <strong>合并分支预览 · 推荐排版</strong>
+      <span>640px / desktop</span>
+    </div>
+
+    <div class="dialog" role="dialog" aria-label="合并分支预览">
+      <header class="dialog-head">
+        <span class="dialog-title">合并分支预览</span>
+        <button class="close" aria-label="关闭">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </header>
+
+      <div class="dialog-body">
+        <section class="route" aria-label="分支方向">
+          <div class="node">
+            <span class="role">来源分支</span>
+            <span class="name">sm_feat_caifushenhao</span>
+          </div>
+          <div class="arrow" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15"/><path d="M14 7l5 5-5 5"/></svg>
+          </div>
+          <div class="node target">
+            <span class="role">目标分支</span>
+            <span class="name">dev</span>
+            <span class="status">已分叉</span>
+          </div>
+        </section>
+
+        <section class="stats" aria-label="差异概览">
+          <div class="stat merge-in">
+            <span class="label">将合入</span>
+            <span class="value"><span class="num">2</span><span class="unit">个提交</span></span>
+            <span class="sub">来源分支独有</span>
+          </div>
+          <div class="stat">
+            <span class="label">目标分支领先</span>
+            <span class="value"><span class="num">10,528</span><span class="unit">个提交</span></span>
+            <span class="sub">仅存在于 dev</span>
+          </div>
+          <div class="stat">
+            <span class="label">合并方式</span>
+            <span class="value"><span class="mode">合并提交</span></span>
+            <span class="sub">分支已分叉</span>
+          </div>
+        </section>
+
+        <aside class="risk" role="note">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 2.8 19.5h18.4L12 3.5Z"/><path d="M12 9v4.5"/><path d="M12 17h.01"/></svg>
+          <div>
+            <strong>两个分支已分叉</strong>
+            <p>本次会创建一个合并提交；目标分支独有的提交不会重复合入，但同一文件被双方修改时可能产生冲突。</p>
+          </div>
+        </aside>
+
+        <section class="commits" aria-label="将合入的提交">
+          <header class="commits-head">
+            <strong>将合入的提交</strong>
+            <span class="count">2</span>
+            <span class="hint">按类型分组 · 组内按时间排序</span>
+          </header>
+
+          <article class="group" style="--type:#6ba6df">
+            <header class="group-head">
+              <span class="dot"></span>
+              <span class="group-name">功能</span>
+              <span class="group-code">feat</span>
+              <span class="group-count">1 个提交</span>
+            </header>
+            <div class="commit">
+              <code class="hash">debcb7195c</code>
+              <span class="subject">房间在线用户及用户图标组合支持财富贵族等级图标</span>
+            </div>
+          </article>
+
+          <article class="group" style="--type:#d9a468">
+            <header class="group-head">
+              <span class="dot"></span>
+              <span class="group-name">修复</span>
+              <span class="group-code">fix</span>
+              <span class="group-count">1 个提交</span>
+            </header>
+            <div class="commit">
+              <code class="hash">a4c908e357</code>
+              <span class="subject">将财富神豪通知安卓字号从 16 调整为 26，同步更新文档</span>
+            </div>
+          </article>
+        </section>
+      </div>
+
+      <footer class="dialog-foot">
+        <span class="foot-note">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="12" r="2"/><path d="M6 7v10"/><path d="M8 7c0 3 2 5 5 5h3"/></svg>
+          将在当前分支 <b>dev</b> 上执行合并
+        </span>
+        <span class="actions">
+          <button class="btn">取消</button>
+          <button class="btn primary">合并到 dev</button>
+        </span>
+      </footer>
+    </div>
+
+    <div class="legend">
+      <span><b>①</b> 分支方向</span>
+      <span><b>②</b> 差异概览</span>
+      <span><b>③</b> 风险提示</span>
+      <span><b>④</b> 提交按 feat / fix 等类型分区</span>
+    </div>
+  </div>
+</body>
+</html>

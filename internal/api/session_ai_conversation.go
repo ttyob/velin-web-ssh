@@ -257,18 +257,25 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	}
 	defer sftpClient.Close()
 	scope := client.User() + "@" + client.RemoteAddr().String()
-	messages, transcriptPath, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, lines)
+	record := strings.TrimSpace(r.URL.Query().Get("record"))
+	messages, transcriptPath, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 		return
 	}
 	since := strings.TrimSpace(r.URL.Query().Get("since"))
 	signature := transcriptSignature(messages)
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"changed": signature != since, "signature": signature, "cli": cli,
-		"label": label, "directory": directory, "messages": messages,
+		"label": label, "directory": directory, "count": len(messages),
 		"record": filepath.Base(transcriptPath),
-	})
+	}
+	// The client keeps its own history, so an unchanged transcript is
+	// acknowledged without resending it on every poll.
+	if signature != since {
+		response["messages"] = messages
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func transcriptSignature(messages []aiTranscriptMessage) string {

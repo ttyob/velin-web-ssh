@@ -11,10 +11,10 @@ import { fileTypeDefinition } from "../fileTypeIcons";
 import { fileShareBlockReason } from "../fileSharePolicy";
 import { downloadToolFile } from "../utils/toolDownloads";
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, FilePlus2, FilePenLine, FolderPlus, Info, Link2, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Share2, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
+import { ArchiveRestore, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Copy, Download, Eye, FileArchive, FilePlus2, FilePenLine, FolderPlus, Info, Link2, MoreHorizontal, PanelLeft, Pencil, RefreshCw, Scissors, Search, Share2, Trash2, Upload, ClipboardPaste, FolderInput, X } from "@lucide/vue";
 import { ElMessage, ElMessageBox, type ElTree } from "element-plus";
 import { api, csrfHeaders } from "../api";
-import { createRemoteFiles, joinRemotePath, parentRemotePath, withinRemotePath, type RemoteFileEntry as FileEntry } from "../remoteFiles";
+import { createRemoteFiles, joinRemotePath, parentRemotePath, withinRemotePath, type RemoteArchiveTask, type RemoteFileEntry as FileEntry } from "../remoteFiles";
 import type { Host } from "../types";
 
 const TextFileEditorDialog = defineAsyncComponent(() => import("./TextFileEditorDialog.vue"));
@@ -25,7 +25,7 @@ const emit = defineEmits<{ "update:modelValue": [boolean] }>();
 const { restoreFocus } = useDialogReturnFocus(() => props.modelValue);
 const files = computed(() => createRemoteFiles(props.host?.id || "", props.sessionId || ""));
 function beforeClose(done: () => void) {
-  if (busy.value || uploading.value) { ElMessage.info("文件操作正在进行，请完成或停止传输后关闭"); return; }
+  if (busy.value || uploading.value || archiveRunning.value) { ElMessage.info("文件操作正在进行，请完成或停止传输后关闭"); return; }
   done();
 }
 const currentPath = ref("."), pathInput = ref("."), filter = ref("");
@@ -35,9 +35,12 @@ const history = ref<string[]>([]), historyIndex = ref(-1);
 const renaming = ref<{ path: string; error: string }>();
 const operationError = ref(""), transferProgress = ref("");
 const sortBy = ref<"name" | "size" | "modifiedAt">("name"), descending = ref(false);
-type TransferItem = { name: string; progress: number; status: string; file: File; directory: string; error: string };
+type TransferItem = { name: string; progress: number; status: string; file: File; directory: string; error: string; target?: string };
 const uploadQueue = ref<TransferItem[]>([]);
 let uploadAbort: AbortController | undefined;
+const archiveTasks = ref<RemoteArchiveTask[]>([]);
+const archiveRunning = computed(() => archiveTasks.value.some(task => task.state === "running" || task.state === "queued"));
+let archiveTimer: number | undefined;
 const uploading = ref(false), fileInput = ref<HTMLInputElement>();
 let uploadTarget: string | undefined;
 const editorOpen = ref(false), editingFile = ref<FileEntry>(), editorMode = ref<"edit" | "preview">("edit");
@@ -68,11 +71,12 @@ function validName(name: string) { return !!name.trim() && name !== "." && name 
 function synthetic(path: string): FileEntry { return { path, name: path === "/" ? "文件系统" : path.split("/").at(-1) || path, directory: true, symlink: false, size: 0, mode: "", modifiedAt: "" }; }
 watch(() => props.modelValue, open => {
   menu.value = undefined;
-  if (!open) { listController?.abort(); clipboard.value = undefined; return; }
+  if (!open) { listController?.abort(); clipboard.value = undefined; stopArchivePolling(); return; }
   directoryCache.clear(); treeKey.value++; history.value = []; historyIndex.value = -1; filter.value = ""; selected.value = []; entries.value = []; error.value = "";
   currentPath.value = props.initialPath?.trim() || props.host?.initialDirectory || ".";
   pathInput.value = currentPath.value;
   void listFiles(currentPath.value);
+  void restoreArchiveTasks();
 }, { immediate: true });
 watch(showHidden, () => { treeKey.value++; });
 function dismissMenu(event: Event) { if (!menuElement.value?.contains(event.target as Node)) menu.value = undefined; }
@@ -100,7 +104,7 @@ onMounted(() => {
     void openTouchMenu(x, y);
   });
 });
-onBeforeUnmount(() => { uploadAbort?.abort(); listController?.abort(); unbindTouchLongPress?.(); stopResize?.(); removeMenuListeners(); });
+onBeforeUnmount(() => { uploadAbort?.abort(); listController?.abort(); stopArchivePolling(); unbindTouchLongPress?.(); stopResize?.(); removeMenuListeners(); });
 
 async function listFiles(next = currentPath.value, index?: number) {
   if (!props.host || !props.modelValue) return;
@@ -252,6 +256,8 @@ const menuActions = computed<MenuAction[]>(() => {
     { label: "移动到…", icon: FolderInput, run: () => chooseDestination(targets, false) },
     { label: "复制到…", icon: Copy, run: () => chooseDestination(targets, true) },
     ...(entry ? [{ label: "重命名", icon: Pencil, shortcut: "F2", run: () => renameEntry(entry) }] : []),
+    { label: "压缩为…", icon: FileArchive, run: () => compressEntries(targets, directory) },
+    ...(entry && isArchive(entry) ? [{ label: "解压到当前目录", icon: ArchiveRestore, run: () => extractEntry(entry, directory) }] : []),
     { label: "删除", icon: Trash2, shortcut: "Del", danger: true, run: () => removeEntries(targets) },
   );
   if (!targets.length || entry?.directory) {
@@ -330,7 +336,8 @@ function uploadChunk(pathname: string, file: Blob, offset: number, overwrite: bo
     if (signal.aborted) { reject(new DOMException("传输已停止", "AbortError")); return; }
     const request = new XMLHttpRequest();
     request.open("PUT", `/api/sftp/${props.host!.id}/upload?path=${encodeURIComponent(pathname)}&offset=${offset}&overwrite=${overwrite}${sessionQuery.value}`);
-    request.timeout = 90_000;
+    // Keep slow uplinks usable (50 KB/s floor) without letting a dead chunk hang forever.
+    request.timeout = Math.max(120_000, Math.ceil(file.size / 50));
     const abort = () => request.abort();
     signal.addEventListener("abort", abort, { once: true });
     const cleanup = () => signal.removeEventListener("abort", abort);
@@ -355,13 +362,25 @@ function uploadChunk(pathname: string, file: Blob, offset: number, overwrite: bo
 async function uploadOne(queueItem: TransferItem, signal: AbortSignal) {
   if (!props.host) return;
   const file = queueItem.file, directory = queueItem.directory;
-  const names = new Set((await files.value.list(directory)).entries.map(item => item.name));
-  const name = await availableFileName(file.name, false, names);
-  if (!name) { queueItem.status = "已跳过"; return; }
+  // The target is pinned on the first attempt so a retry resumes the same remote
+  // file instead of creating a second "name (1)" copy next to the partial one.
+  if (!queueItem.target) {
+    const names = new Set((await files.value.list(directory)).entries.map(item => item.name));
+    const name = await availableFileName(file.name, false, names);
+    if (!name) { queueItem.status = "已跳过"; return; }
+    queueItem.name = name; queueItem.target = joinRemotePath(directory, name);
+  }
   if (signal.aborted) throw new DOMException("传输已停止", "AbortError");
-  const target = joinRemotePath(directory, name);
-  queueItem.name = name; queueItem.error = "";
+  const target = queueItem.target;
+  queueItem.error = "";
   let offset = 0;
+  if (file.size) {
+    try {
+      const status = await files.value.transferStatus(target);
+      if (status.exists && status.size > 0 && status.size < file.size) offset = status.size;
+    } catch { /* Fall back to a fresh upload when the probe fails. */ }
+    if (offset > 0) { queueItem.progress = Math.min(99, Math.floor(offset / file.size * 100)); queueItem.status = `续传 ${queueItem.progress}%`; }
+  }
   const chunkSize = 8 * 1024 * 1024;
   if (!file.size) await uploadChunk(target, file, 0, false, signal, () => {});
   while (offset < file.size) {
@@ -391,7 +410,73 @@ async function runUploads(items: TransferItem[]) {
     await refresh();
   } finally { uploading.value = false; if (fileInput.value) fileInput.value.value = ""; }
 }
-function retryTransfer(item: TransferItem) { item.progress = 0; void runUploads([item]); }
+function stopArchivePolling() { if (archiveTimer) { window.clearTimeout(archiveTimer); archiveTimer = undefined; } }
+function scheduleArchivePoll() {
+  if (archiveTimer || !props.modelValue) return;
+  archiveTimer = window.setTimeout(() => {
+    archiveTimer = undefined;
+    void pollArchives().finally(() => { if (archiveRunning.value && props.modelValue) scheduleArchivePoll(); });
+  }, 900);
+}
+async function pollArchives() {
+  if (!props.host) return;
+  for (const current of [...archiveTasks.value].filter(task => task.state === "running" || task.state === "queued")) {
+    try {
+      const { task } = await files.value.archive(current.id);
+      const index = archiveTasks.value.findIndex(item => item.id === current.id);
+      if (index < 0) continue;
+      archiveTasks.value[index] = task;
+      if (task.state === "done") { ElMessage.success(`${task.name} 已完成`); void refresh(); }
+      else if (task.state === "failed") ElMessage.error(`${task.name}：${task.error || "处理失败"}`);
+      else if (task.state === "canceled") ElMessage.info(`${task.name} 已取消`);
+    } catch { /* A transient poll failure keeps the task visible. */ }
+  }
+}
+async function restoreArchiveTasks() {
+  if (!props.host) { archiveTasks.value = []; return; }
+  try {
+    const { tasks } = await files.value.archiveList();
+    archiveTasks.value = tasks.filter(task => task.state === "running" || task.state === "queued");
+    if (archiveRunning.value) scheduleArchivePoll();
+  } catch { /* Restoring history is best effort. */ }
+}
+async function startArchive(input: { action: "compress" | "extract"; directory: string; paths: string[]; name?: string }) {
+  if (!props.host) return;
+  try {
+    const { task } = await files.value.archiveStart(input);
+    archiveTasks.value = [task, ...archiveTasks.value.filter(item => item.id !== task.id)].slice(0, 5);
+    scheduleArchivePoll();
+    ElMessage.success(input.action === "compress" ? "已开始压缩，进度显示在下方" : "已开始解压，进度显示在下方");
+  } catch (cause) { if (cause !== "cancel" && cause !== "close") ElMessage.error(cause instanceof Error ? cause.message : "无法启动任务"); }
+}
+async function cancelArchive(task: RemoteArchiveTask) {
+  try { await files.value.archiveCancel(task.id); task.stage = "正在取消…"; scheduleArchivePoll(); }
+  catch (cause) { report(cause); }
+}
+const archiveExtensionPattern = /\.(tar\.gz|tgz|tar|tar\.bz2|tbz2|tbz|tar\.xz|txz|zip)$/i;
+function isArchive(entry: FileEntry) { return !entry.directory && !entry.symlink && archiveExtensionPattern.test(entry.name); }
+async function compressEntries(targets: FileEntry[], directory = currentPath.value) {
+  if (!targets.length || busy.value || uploading.value) return;
+  const base = targets.length === 1 ? targets[0].name.replace(/\.[^.]+$/, "") || targets[0].name : directory.split("/").filter(Boolean).at(-1) || "archive";
+  try {
+    const { value } = await ElMessageBox.prompt("输入压缩包名称，支持 .tar.gz、.tar、.tar.bz2、.tar.xz、.zip", "压缩为", {
+      inputValue: `${base}.tar.gz`,
+      inputValidator: (name: string) => {
+        const trimmed = name.trim();
+        if (!trimmed) return "请输入压缩包名称";
+        if (/[\/\\]/.test(trimmed)) return "名称不能包含路径分隔符";
+        if (!archiveExtensionPattern.test(trimmed)) return "请使用 .tar.gz、.tar、.tar.bz2、.tar.xz 或 .zip 后缀";
+        return true;
+      },
+      closeOnClickModal: false,
+    });
+    const name = value.trim();
+    const target = targets.some(entry => entry.path === directory) ? parentRemotePath(directory) : directory;
+    await startArchive({ action: "compress", directory: target, paths: targets.map(entry => entry.path), name });
+  } catch (cause) { report(cause); }
+}
+function extractEntry(entry: FileEntry, directory = currentPath.value) { if (!isArchive(entry)) return; void startArchive({ action: "extract", directory, paths: [entry.path] }); }
+function retryTransfer(item: TransferItem) { item.progress = 0; item.error = ""; item.status = "准备中"; void runUploads([item]); }
 function pickUpload(directory = currentPath.value) { uploadTarget = directory; fileInput.value?.click(); }
 async function uploadFile(event: Event) {
   const directory = uploadTarget || currentPath.value; uploadTarget = undefined;
@@ -466,7 +551,22 @@ async function uploadFiles(selectedFiles: File[], directory = currentPath.value)
         </section>
       </div>
       <div class="explorer-status" role="status"><span>{{ filter ? `${shownEntries.length} / ${entries.filter(item => showHidden || !item.name.startsWith('.')).length}` : shownEntries.length }} 个项目<span v-if="selectedEntries.length"> · 已选择 {{ selectedEntries.length }} 项<span v-if="selectedSize">，{{ formatBytes(selectedSize) }}</span></span></span><span v-if="busy">正在处理…</span><span v-else-if="clipboard?.entries.length">已{{ clipboard.cut ? '剪切' : '复制' }} {{ clipboard.entries.length }} 项，选择目标目录后粘贴</span><span v-else class="explorer-status-hint">双击打开 · 右键操作 · 拖动移动</span></div>
-      <div v-if="uploadQueue.length" class="explorer-transfers"><div class="explorer-transfer-title"><span>文件传输 · {{ uploadQueue.filter(item => item.status === '完成').length }}/{{ uploadQueue.length }}</span><button v-if="uploading" @click="uploadAbort?.abort()">停止传输</button><button v-if="!uploading" aria-label="收起传输记录" @click="uploadQueue = []"><X :size="14" /></button></div><div class="explorer-transfer-items"><div v-for="(item, index) in uploadQueue" :key="index" class="explorer-transfer"><span :title="item.name">{{ item.name }}</span><el-progress :percentage="item.progress" :show-text="false" :stroke-width="3" :status="item.status === '失败' ? 'exception' : item.status === '完成' ? 'success' : undefined" /><small :title="item.error">{{ item.status }}</small><button v-if="!uploading && ['失败', '已停止'].includes(item.status)" :aria-label="`重试上传 ${item.name}`" :title="item.error || '重新上传，已有文件将询问新名称'" @click="retryTransfer(item)">重试</button></div></div></div>
+      <div v-if="uploadQueue.length" class="explorer-transfers"><div class="explorer-transfer-title"><span>文件传输 · {{ uploadQueue.filter(item => item.status === '完成').length }}/{{ uploadQueue.length }}</span><button v-if="uploading" @click="uploadAbort?.abort()">停止传输</button><button v-if="!uploading" aria-label="收起传输记录" @click="uploadQueue = []"><X :size="14" /></button></div><div class="explorer-transfer-items"><div v-for="(item, index) in uploadQueue" :key="index" class="explorer-transfer"><span :title="item.name">{{ item.name }}</span><el-progress :percentage="item.progress" :show-text="false" :stroke-width="3" :status="item.status === '失败' ? 'exception' : item.status === '完成' ? 'success' : undefined" /><small :title="item.error">{{ item.status }}</small><button v-if="!uploading && ['失败', '已停止'].includes(item.status)" :aria-label="`重试上传 ${item.name}`" :title="item.error || '从上次中断处继续上传'" @click="retryTransfer(item)">重试</button></div></div></div>
+      <div v-if="archiveTasks.length" class="explorer-transfers">
+        <div class="explorer-transfer-title">
+          <span>压缩 / 解压 · {{ archiveTasks.filter(task => task.state === 'done').length }}/{{ archiveTasks.length }}</span>
+          <button v-if="archiveRunning" @click="archiveTasks.filter(task => task.state === 'running' || task.state === 'queued').forEach(cancelArchive)">全部取消</button>
+          <button v-else aria-label="收起压缩记录" @click="archiveTasks = []"><X :size="14" /></button>
+        </div>
+        <div class="explorer-transfer-items">
+          <div v-for="task in archiveTasks" :key="task.id" class="explorer-transfer">
+            <span :title="task.name">{{ task.name }}</span>
+            <el-progress :percentage="task.state === 'done' ? 100 : task.progress" :indeterminate="task.total === 0 && (task.state === 'running' || task.state === 'queued')" :show-text="false" :stroke-width="3" :status="task.state === 'failed' ? 'exception' : task.state === 'done' ? 'success' : undefined" />
+            <small :title="task.error || task.stage">{{ task.state === 'failed' ? (task.error || '失败') : task.state === 'done' ? '完成' : task.state === 'canceled' ? '已取消' : (task.stage || '处理中') }}</small>
+            <button v-if="task.state === 'running' || task.state === 'queued'" :aria-label="`取消 ${task.name}`" @click="cancelArchive(task)">取消</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div v-if="menu" ref="menuElement" role="menu" aria-label="文件管理操作" class="explorer-context-menu" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="menuKey"><template v-for="action in menuActions" :key="action.label"><div v-if="action.divider" class="explorer-menu-divider" role="separator" /><button role="menuitem" :disabled="action.disabled" :class="{ danger: action.danger }" @click="runMenu(action)"><component :is="action.icon" :size="14" v-bind="action.iconProps" /><span>{{ action.label }}</span><kbd v-if="action.shortcut">{{ action.shortcut }}</kbd></button></template></div>
     <TextFileEditorDialog v-model="editorOpen" :host="host" :session-id="sessionId" :file="editingFile" :initial-mode="editorMode" @saved="refresh" />

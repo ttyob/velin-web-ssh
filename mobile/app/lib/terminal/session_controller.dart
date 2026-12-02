@@ -37,6 +37,10 @@ class SessionController extends ChangeNotifier {
   String status = '正在连接', detail = '', selectionText = '';
   String selectionCopyNotice = '';
   double fontSize = 13;
+
+  /// False keeps the server's column width so long lines stay laid out exactly
+  /// as the remote terminal drew them; the renderer then pans sideways.
+  bool fitWidth = false;
   Future<void> Function(Map<String, dynamic>)? onRecovery;
   Future<void> Function()? onContextMenu;
   Future<void> Function(double size)? onFontSizeChanged;
@@ -237,7 +241,6 @@ class SessionController extends ChangeNotifier {
           'type': 'setViewport',
           'rows': e['rows'] ?? 30,
           'cols': e['cols'] ?? 120,
-          'lockColumns': true,
         });
         if (e['truncated'] == true) detail = '服务端历史已截断，仅恢复当前保留的内容';
         if (e['status'] == 'host_key_required' ||
@@ -294,7 +297,6 @@ class SessionController extends ChangeNotifier {
           'type': 'setViewport',
           'rows': e['rows'],
           'cols': e['cols'],
-          'lockColumns': true,
         });
       case 'controller':
       case 'control_granted':
@@ -311,6 +313,7 @@ class SessionController extends ChangeNotifier {
             ? '已接管'
             : '查看模式';
         port.push({'type': 'control', 'enabled': controlled});
+        if (controlled && fitWidth) port.push({'type': 'syncSize'});
       case 'control_pending':
         // A server without forced takeover keeps asking the active controller.
         // Retry for a minute: it succeeds once that page closes or goes idle.
@@ -509,8 +512,16 @@ class SessionController extends ChangeNotifier {
         unawaited(onContextMenu?.call());
       case 'following':
         following = e['enabled'] == true;
+      case 'resize':
+        // Phone-width mode owns the grid: forward the laid-out size so the
+        // remote PTY reflows to the screen instead of the desktop width.
+        final cols = (e['cols'] as num?)?.toInt() ?? 0;
+        final rows = (e['rows'] as num?)?.toInt() ?? 0;
+        if (controlled && remoteReady && !replaying && cols > 1 && rows > 0) {
+          send({'type': 'resize', 'cols': cols, 'rows': rows});
+        }
       case 'fontSizeChanged':
-        fontSize = ((e['size'] as num?)?.toDouble() ?? fontSize).clamp(10, 24);
+        fontSize = ((e['size'] as num?)?.toDouble() ?? fontSize).clamp(10, 28);
         unawaited(onFontSizeChanged?.call(fontSize));
       case 'fit':
         if (controlled) {
@@ -717,6 +728,18 @@ class SessionController extends ChangeNotifier {
     port.push({'type': 'font', 'size': value});
     _notify();
   }
+
+  /// Switches between the remote column width (pan sideways) and a grid that
+  /// follows the phone width.
+  void setFitWidth(bool value) {
+    if (fitWidth == value) return;
+    fitWidth = value;
+    port.push({'type': 'fitWidth', 'enabled': value});
+    if (value) port.push({'type': 'syncSize'});
+    _notify();
+  }
+
+  void toggleFitWidth() => setFitWidth(!fitWidth);
 
   void pause() {
     saveCache();

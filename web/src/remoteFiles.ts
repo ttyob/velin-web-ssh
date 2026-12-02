@@ -29,6 +29,32 @@ export interface RemoteFileVersion {
   error?: string;
 }
 
+export type RemoteArchiveState = "queued" | "running" | "done" | "failed" | "canceled";
+
+export interface RemoteArchiveTask {
+  id: string;
+  hostId: string;
+  action: "compress" | "extract";
+  state: RemoteArchiveState;
+  stage: string;
+  progress: number;
+  total: number;
+  done: number;
+  directory: string;
+  name: string;
+  output?: string;
+  format?: string;
+  error?: string;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export interface RemoteTransferStatus {
+  path: string;
+  size: number;
+  exists: boolean;
+}
+
 export function isRemoteFileMissing(error: unknown) {
   return error instanceof ApiError && error.status === 404 && error.body.code === "file_not_found";
 }
@@ -47,6 +73,12 @@ export function createRemoteFiles(hostID: string, sessionID: string) {
     mkdir: (path: string) => api(url("mkdir", path), { method: "POST", body: json({ path }) }),
     create: (path: string) => api(url("upload", path), { method: "PUT", body: new Blob([]) }),
     upload: (path: string, content: Blob, signal?: AbortSignal) => api(url("upload", path), { method: "PUT", body: content, signal }),
+    transferStatus: (path: string) => api<RemoteTransferStatus>(url("transfer-status", path)),
+    archiveStart: (input: { action: "compress" | "extract"; directory: string; paths: string[]; name?: string; format?: string }) =>
+      api<{ task: RemoteArchiveTask }>(`/api/sftp/${encodeURIComponent(hostID)}/archive?session=${encodeURIComponent(sessionID)}`, { method: "POST", body: json(input) }),
+    archiveList: () => api<{ tasks: RemoteArchiveTask[] }>(`/api/sftp/${encodeURIComponent(hostID)}/archive?session=${encodeURIComponent(sessionID)}`),
+    archive: (id: string) => api<{ task: RemoteArchiveTask }>(`/api/sftp/${encodeURIComponent(hostID)}/archive/${encodeURIComponent(id)}?session=${encodeURIComponent(sessionID)}`),
+    archiveCancel: (id: string) => api<{ ok: boolean }>(`/api/sftp/${encodeURIComponent(hostID)}/archive/${encodeURIComponent(id)}/cancel?session=${encodeURIComponent(sessionID)}`, { method: "POST", body: json({}) }),
     copy: (root: string, source: string, destination: string) => api(url("copy", source), { method: "POST", body: json({ root, source, destination }) }),
     rename: (source: string, destination: string) => api(url("rename", source), { method: "POST", body: json({ source, destination }) }),
     remove: (path: string, recursive: boolean) => api(url("delete", path), { method: "POST", body: json({ path, recursive }) }),

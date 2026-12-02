@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CloudDownload, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Hammer, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
 import FloatingTerminalPanel from "./FloatingTerminalPanel.vue";
 import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
@@ -20,10 +20,10 @@ import { loadWorkspaceState, saveWorkspaceState, workspaceStateKey, type Workspa
 import { replaceCodeHunk, type CodeHunk } from "../codeHunks";
 import { api, ApiError } from "../api";
 import { createRemoteFiles, fileName, isRemoteFileMissing, joinRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
-import { createRemoteGit, type GitTask } from "../remoteGit";
+import { createRemoteGit, shellQuote, type GitTask } from "../remoteGit";
 import { gitRemoteBranchParts, hasUnstagedChanges, isStaged, type GitBranch as GitBranchInfo, type GitChange, type GitRemote, type GitStatus } from "../git";
 import { readRecentBranches, rememberRecentBranch, writeRecentBranches } from "../recentBranches";
-import type { GitBranchOverview } from "../remoteGit";
+import type { GitBranchMergePreview, GitBranchOverview } from "../remoteGit";
 import { codeLanguage } from "../codeLanguages";
 import type { Host } from "../types";
 import RemoteCodeEditor from "./RemoteCodeEditor.vue";
@@ -43,6 +43,9 @@ import EditorPreferencesPopover from "./EditorPreferencesPopover.vue";
 import CodeFormatPreviewDialog from "./CodeFormatPreviewDialog.vue";
 import CodeHistoryDialog from "./CodeHistoryDialog.vue";
 import CodeGitTraceDialog from "./CodeGitTraceDialog.vue";
+import CodeMergeBranchDialog from "./CodeMergeBranchDialog.vue";
+import CodeBuildPanel from "./CodeBuildPanel.vue";
+import CodeBranchMergePreviewDialog from "./CodeBranchMergePreviewDialog.vue";
 import CommandPalette, { type PaletteItem } from "./CommandPalette.vue";
 import { useDialogFocusTrap } from "../composables/useDialogFocusTrap";
 import CodeProblems from "./CodeProblems.vue";
@@ -127,9 +130,10 @@ function locateAnalysis(line: number, content: string) {
 }
 const recoveryDocuments = computed(() => documents.value.filter(doc => doc.recovery?.draft !== undefined));
 const dirtyDocuments = computed(() => documents.value.filter((doc): doc is FileDocument => doc.kind === "file" && doc.content !== doc.saved));
-const panel = ref<"files" | "search" | "git" | "outline" | "problems" | "references">(["files", "search", "git", "outline", "problems", "references"].includes(remembered.panel || "") ? remembered.panel! : "files");
+const panel = ref<"files" | "search" | "git" | "build" | "outline" | "problems" | "references">(["files", "search", "git", "build", "outline", "problems", "references"].includes(remembered.panel || "") ? remembered.panel! : "files");
 const panelOpen = ref(remembered.panelOpen !== false);
 const fileTree = ref<InstanceType<typeof RemoteFileTree>>();
+const buildPanel = ref<InstanceType<typeof CodeBuildPanel>>();
 const fileMutationBusy = ref(false);
 const treeLoading = ref(false);
 const expandedPaths = ref<string[]>(Array.isArray(remembered.expanded) ? remembered.expanded : []);
@@ -262,10 +266,24 @@ let aiCommitController: AbortController | undefined;
 onBeforeUnmount(() => aiCommitController?.abort());
 const gitChangeView = ref<"list" | "tree">(remembered.gitView === "tree" ? "tree" : "list");
 const commitMessage = ref(remembered.commitMessage || "");
-const commitScope = ref<'all' | 'staged' | 'amend'>('staged');
+const commitScope = ref<'all' | 'staged'>('staged');
+type CommitAction = "commit" | "push" | "sync";
+const commitActionKey = "velin-commit-action:" + (useAuthStore().user?.id || "local") + ":" + props.host.id;
+function loadCommitAction(): CommitAction | "" {
+  try { const value = localStorage.getItem(commitActionKey); return value === "commit" || value === "push" || value === "sync" ? value : ""; }
+  catch { return ""; }
+}
+const commitActionOverride = ref<CommitAction | "">(loadCommitAction());
+// Branches without an upstream default to "commit and publish" so the first push
+// never fails with Git's "no upstream branch" hint.
+const commitPrimaryAction = computed<CommitAction>(() => commitActionOverride.value || (gitStatus.value && !gitStatus.value.tracking && gitStatus.value.branch && gitStatus.value.branch !== "HEAD" ? "push" : "commit"));
+function setCommitPrimaryAction(action: CommitAction) {
+  commitActionOverride.value = action;
+  try { localStorage.setItem(commitActionKey, action); } catch { /* Optional preference. */ }
+}
 const gitRepositoryOpen = ref(true);
 const commitDropdown = ref<{ handleClose: () => void }>();
-const branchPopoverOpen = ref(false), branchLoading = ref(false), branchesLoaded = ref(false), branchError = ref("");
+const branchPopoverOpen = ref(false), branchLoading = ref(false), branchFetching = ref(false), branchesLoaded = ref(false), branchError = ref("");
 const branchFilter = ref("");
 const recentWorkspaceBranches = ref<string[]>([]);
 let recentWorkspaceRepository = "", lastRecordedWorkspaceBranch = "";
@@ -916,16 +934,15 @@ async function reloadDocumentSilently(doc: FileDocument) {
   try { const remote = await files.read(doc.path, Boolean(doc.readOnly)); doc.content = remote.content; doc.saved = remote.content; doc.version = remote.version; doc.statVersion = remote.statVersion; doc.conflict = false; doc.remoteChanged = false; doc.remoteMissing = false; }
   catch (error) { if (isRemoteFileMissing(error)) doc.remoteMissing = true; }
 }
-type CommitAction = "commit" | "amend" | "push" | "sync";
 async function commit(action: CommitAction = "commit") {
   if (gitLoading.value && gitRefreshInFlight) await gitRefreshInFlight;
   if (props.locked || disposed) return;
   const text = commitMessage.value.trim();
   if (!text) return ElMessage.warning("请输入提交说明");
   if (conflicts.value.length) return ElMessage.warning("请先处理冲突");
-  if (action !== "amend" && !commitCandidates.value.length) return ElMessage.warning(commitScope.value === 'staged' ? "暂存区没有可提交的更改" : "没有可提交的更改");
+  if (!commitCandidates.value.length) return ElMessage.warning(commitScope.value === 'staged' ? "暂存区没有可提交的更改" : "没有可提交的更改");
   if (action === "sync" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再同步代码");
-  const success = action === "amend" ? "上次提交已修改" : action === "push" ? "提交已创建并推送" : action === "sync" ? "提交已创建并同步" : "提交已创建";
+  const success = action === "push" ? "提交已创建并推送" : action === "sync" ? "提交已创建并同步" : "提交已创建";
   let pulledLatest = false;
   await gitOperation(`commit-${action}`, async () => {
     if (gitStatus.value?.tracking) {
@@ -953,28 +970,54 @@ async function commit(action: CommitAction = "commit") {
       }
     }
     gitProgress.value = "正在创建提交…";
-    await runGitTask("commit", { message: text, amend: action === "amend", stagedOnly: commitScope.value === "staged" }, "正在创建提交…");
+    await runGitTask("commit", { message: text, stagedOnly: commitScope.value === "staged" }, "正在创建提交…");
     commitMessage.value = "";
     try {
       if (action === "sync") { gitProgress.value = "提交已创建，正在拉取…"; await runGitTask("pull", {}, "提交已创建，正在拉取…"); }
-      if (action === "push" || action === "sync") { gitProgress.value = "提交已创建，正在推送…"; await runGitTask("push", {}, "提交已创建，正在推送…"); }
+      if (action === "push" || action === "sync") { gitProgress.value = "提交已创建，正在推送…"; await runGitTask("push", pushTaskInput(), "提交已创建，正在推送…"); }
     } catch (error) { throw new Error(`提交已创建，后续同步未完成。请刷新状态后使用推送或拉取继续，无需重复提交。\n${message(error)}`); }
   }, success);
   if (pulledLatest) ElMessage.success("已拉取最新代码，请检查变更后重新提交");
 }
+const commitActionLabel = computed(() => commitPrimaryAction.value === "push" ? "提交并推送" : commitPrimaryAction.value === "sync" ? "提交并同步" : commitScope.value === 'staged' ? "提交暂存内容" : "提交全部");
+const commitBusy = computed(() => gitBusy.value.startsWith("commit"));
+const commitPrimaryLabel = computed(() => {
+  if (!commitBusy.value) return commitActionLabel.value;
+  const progress = gitProgress.value;
+  if (progress.includes("推送")) return "推送中…";
+  if (progress.includes("拉取")) return "拉取中…";
+  if (progress.includes("检查远程")) return "检查中…";
+  return "提交中…";
+});
+const commitPrimaryHint = computed(() => {
+  if (gitStatus.value?.behind) return "本地分支落后 " + gitStatus.value.behind + " 个提交，提交前会先提示拉取最新代码";
+  const scope = commitScope.value === 'staged' ? "提交 " + stagedChanges.value.length + " 个已暂存文件" : "暂存全部 " + changes.value.length + " 个更改并提交";
+  if (!gitStatus.value?.tracking) return scope + (commitPrimaryAction.value === "commit" ? "；当前分支没有上游，可在下拉中选择“提交并推送”发布分支" : "，并自动发布到远程分支");
+  return scope + (commitPrimaryAction.value === "push" ? "，完成后推送到上游" : commitPrimaryAction.value === "sync" ? "，完成后先拉取再推送" : "，仅创建提交");
+});
+const commitActionsDisabled = computed(() => !commitCandidates.value.length || !commitMessage.value.trim() || !!conflicts.value.length || !!gitBusy.value || !!fullGitBusy.value || !!fileMutationBusy.value || gitLoading.value || (gitStatus.value?.behind || 0) > 0);
+function syncRemoteName() {
+  const names = workspaceRemotes.value.map(remote => remote.name);
+  return names.includes("origin") ? "origin" : names[0] || "origin";
+}
+function pushTaskInput(): Record<string, unknown> {
+  const status = gitStatus.value;
+  if (!status?.branch || status.branch === "HEAD" || status.tracking) return {};
+  return { remote: syncRemoteName(), branch: status.branch };
+}
 function commitPrimary() {
   commitDropdown.value?.handleClose();
-  if (gitStatus.value?.behind) void sync("pull");
-  else void commit();
+  void commit(commitPrimaryAction.value);
 }
-function commitMenuAction(action: CommitAction) { commitDropdown.value?.handleClose(); void commit(action); }
+function commitMenuAction(action: CommitAction) {
+  commitDropdown.value?.handleClose();
+  if (action !== "commit" && action !== "push" && action !== "sync") return;
+  setCommitPrimaryAction(action);
+  void commit(action);
+}
 async function sync(direction: "pull" | "push") {
   let stashed = false, stashChangeCount = 0, restoreConflict = false;
   let stashMessage = '';
-  try {
-    const hasLocalChanges = Boolean(gitStatus.value?.changes.length);
-    await ElMessageBox.confirm(direction === "pull" ? `从“${gitStatus.value?.tracking || "上游分支"}”拉取最新代码。${hasLocalChanges ? '当前工作区有未提交修改，将先暂存、拉取，再自动恢复。' : '可快进时直接更新，已分叉时创建合并提交；如有冲突，将打开冲突文件手动处理。'}` : `推送分支“${gitStatus.value?.branch}”到上游？`, direction === "pull" ? "拉取更新" : "推送提交", { confirmButtonText: direction === "pull" ? "拉取最新代码" : "确认", cancelButtonText: "取消", closeOnClickModal: false });
-  } catch { return; }
   if (direction === "pull" && dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再拉取更新");
   await gitOperation(direction, async () => {
     try {
@@ -992,7 +1035,7 @@ async function sync(direction: "pull" | "push") {
         lastRemoteFetchAttempt = Date.now();
         updateGitStatus(await git.status(repository.value));
       }
-      await runGitTask(direction, {}, direction === "pull" ? "正在拉取更新…" : "正在推送提交…");
+      await runGitTask(direction, direction === "push" ? pushTaskInput() : {}, direction === "pull" ? "正在拉取更新…" : "正在推送提交…");
       if (direction === "pull" && stashed) {
         gitProgress.value = "正在恢复暂存的工作区修改…";
         try {
@@ -1029,6 +1072,14 @@ async function sync(direction: "pull" | "push") {
     }
   }, direction === "pull" ? stashChangeCount ? "已拉取更新并恢复本地修改" : "已拉取更新" : "已推送提交");
 }
+async function syncAll() {
+  const status = gitStatus.value;
+  if (!status) return;
+  if (status.behind) { await sync("pull"); return; }
+  if (status.ahead || (!status.tracking && status.branch && status.branch !== "HEAD")) { await sync("push"); return; }
+  if (!status.tracking) return ElMessage.warning("当前分支没有上游分支，请先发布分支或在 Git 管理中设置远程仓库");
+  await gitOperation("fetch", () => runGitTask("fetch", {}, "正在获取远程更新…"), "已获取远程更新");
+}
 function toggleGitChangeView() {
   gitChangeView.value = gitChangeView.value === "tree" ? "list" : "tree";
 }
@@ -1054,6 +1105,24 @@ async function branchMergePreview(item: GitBranchInfo) {
   if (!snapshot.preview) throw new Error("无法读取来源分支相对当前分支的差异");
   return snapshot.preview;
 }
+const autoFetchedRemoteRepositories = new Set<string>();
+async function fetchWorkspaceBranches() {
+  if (!repository.value || branchFetching.value || gitBusy.value) return;
+  if (!workspaceRemotes.value.length) {
+    ElMessage.warning("当前仓库还没有配置远程仓库，请先在 Git 管理中添加远程。");
+    return;
+  }
+  branchFetching.value = true;
+  try {
+    await runGitTask("fetch", {}, "正在获取远程分支…");
+    await loadBranches();
+    ElMessage.success("已获取远程分支");
+  } catch (error) {
+    ElMessage.error(message(error));
+  } finally {
+    branchFetching.value = false;
+  }
+}
 async function toggleBranchPopover() {
   if (branchPopoverOpen.value) { branchPopoverOpen.value = false; return; }
   await loadBranches();
@@ -1061,27 +1130,80 @@ async function toggleBranchPopover() {
     ElMessage.error(branchError.value);
     return;
   }
+  // 刚添加的远程在本地还没有任何远程跟踪引用，首次打开分支面板时自动抓取一次。
+  const repo = repository.value;
+  if (repo && workspaceRemotes.value.length && !workspaceBranches.value.some(item => item.remote) && !autoFetchedRemoteRepositories.has(repo)) {
+    autoFetchedRemoteRepositories.add(repo);
+    void fetchWorkspaceBranches();
+  }
   branchPopoverOpen.value = true;
 }
-async function switchWorkspaceBranch(item: GitBranchInfo) {
+async function switchWorkspaceBranch(item: GitBranchInfo, mode: "sync" | "plain" = "sync") {
   if (item.current || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
   if (dirtyDocuments.value.length) { ElMessage.warning("请先保存或关闭未保存的文件，再切换分支"); return; }
   const localName = item.remote ? item.name.slice(item.name.indexOf("/") + 1) : item.name;
-  const existing = item.remote
-    ? localBranches.value.find(branch => branch.name === localName || branch.upstream === item.name)
-    : undefined;
+  const existing = item.remote ? localBranches.value.find(branch => branch.name === localName || branch.upstream === item.name) : undefined;
+  const targetName = existing?.name || localName;
+  const changeCount = mode === "sync" ? (gitStatus.value?.changes.length || 0) : 0;
+  if (changeCount) {
+    try {
+      await ElMessageBox.confirm(
+        "工作区有 " + changeCount + " 个未提交修改。切换前会自动暂存，更新目标分支后再恢复；恢复冲突时暂存记录会保留。",
+        "切换并同步 " + targetName,
+        { confirmButtonText: "暂存并切换", cancelButtonText: "取消", closeOnClickModal: false },
+      );
+    } catch { return; }
+  }
   branchPopoverOpen.value = false;
+  let stashMessage = "";
+  let switched = false;
   await gitOperation(
     "switch-branch",
     async () => {
-      const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+      const root = repository.value;
+      if (!root) return false;
+      const capabilities = await git.capabilities(root).catch(() => undefined);
       const fallback = capabilities?.capabilities.switch === false;
-      await runGitTask(fallback ? "checkout" : "switch", item.remote && !existing ? { branch: item.name, track: true } : { branch: existing?.name || item.name }, `正在切换到 ${existing?.name || localName}…`);
+      try {
+        if (changeCount) {
+          stashMessage = "Velin 编辑器：切换到 " + targetName + " 前自动暂存 " + new Date().toISOString();
+          gitProgress.value = "正在暂存工作区修改…";
+          await runGitTask("stash", { message: stashMessage }, "正在暂存工作区修改…");
+        }
+        await runGitTask(fallback ? "checkout" : "switch", item.remote && !existing ? { branch: item.name, track: true } : { branch: existing?.name || item.name }, "正在切换到 " + targetName + "…");
+        switched = true;
+        if (mode !== "sync") return;
+        updateGitStatus(await git.status(root));
+        if (!workspaceRemotes.value.length) return;
+        gitProgress.value = "正在获取 " + targetName + " 的远程更新…";
+        try { await runGitTask("fetch", {}, "正在获取 " + targetName + " 的远程更新…"); }
+        catch { return; }
+        const current = await git.status(root);
+        updateGitStatus(current);
+        if (current.tracking && current.behind > 0) await runGitTask("pull", {}, "正在更新 " + targetName + "…");
+      } catch (error) {
+        if (stashMessage) throw new Error("切换分支未完成，本地修改已保存在 Git Stash“" + stashMessage + "”中，可在终端使用 git stash list 查看。\n" + message(error));
+        throw error;
+      }
     },
-    `已切换到 ${existing?.name || localName}`,
+    mode === "sync" ? "已切换到 " + targetName + " 并同步最新代码" : "已切换到 " + targetName,
   );
+  if (switched && stashMessage) {
+    if (conflicts.value.length) {
+      ElMessage.warning("已切换分支，但工作区存在冲突。本地修改保留在 Git Stash“" + stashMessage + "”中。");
+    } else {
+      gitProgress.value = "正在恢复暂存的工作区修改…";
+      try { await runGitTask("stash-pop", {}, "正在恢复暂存的工作区修改…"); }
+      catch (popError) {
+        updateGitStatus(await git.status(repository.value));
+        pendingGitConflict = conflicts.value[0];
+        ElMessage.error("已切换分支，但恢复本地修改时发生冲突。Git Stash“" + stashMessage + "”仍保留，修改没有丢失。\n" + message(popError));
+      }
+    }
+  }
   await loadBranches();
 }
+
 function rememberWorkspaceBranch(name: string) {
   if (!repository.value || name === "HEAD" || name.startsWith("(") || name === lastRecordedWorkspaceBranch) return;
   lastRecordedWorkspaceBranch = name;
@@ -1120,11 +1242,12 @@ async function showBranchMenu(event: MouseEvent, item: GitBranchInfo) {
     branchMenuElement.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   }
 }
-async function runBranchMenu(action: 'switch' | 'create' | 'merge' | 'delete') {
+async function runBranchMenu(action: 'switch' | 'switch-sync' | 'create' | 'merge' | 'delete') {
   const item = branchMenu.value?.item;
   branchMenu.value = undefined;
   if (!item) return;
-  if (action === 'switch') { await switchWorkspaceBranch(item); return; }
+  if (action === 'switch') { await switchWorkspaceBranch(item, 'plain'); return; }
+  if (action === 'switch-sync') { await switchWorkspaceBranch(item, 'sync'); return; }
   if (action === 'create') { await createWorkspaceBranch(item); return; }
   branchPopoverOpen.value = false;
   if (dirtyDocuments.value.length) { ElMessage.warning('请先保存或关闭未保存的文件，再执行分支操作'); return; }
@@ -1132,18 +1255,10 @@ async function runBranchMenu(action: 'switch' | 'create' | 'merge' | 'delete') {
     const current = gitStatus.value?.branch;
     if (!current || item.current) return;
     if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) { ElMessage.info('请等待当前操作完成后重试'); return; }
-    if (item.remote) {
-      await ElMessage.warning("远程跟踪分支不能直接作为本地分支合并。请先切换或创建对应的本地分支后再合并。");
-      return;
-    }
     let preview;
     try { preview = await branchMergePreview(item); }
     catch (error) { ElMessage.error(error instanceof Error ? error.message : "无法读取分支差异"); return; }
-    const details = preview.commits.slice(0, 6).map(commit => `• ${commit.hash} ${commit.subject}`).join("\n") || "";
-    try {
-      await ElMessageBox.confirm(`将“${item.name}”合并到“${current}”。\n来源领先 ${preview.ahead} 个提交，来源落后 ${preview.behind} 个提交。${preview.ahead === 0 ? "\n当前分支已包含来源分支，没有新的提交。" : ""}${details ? `\n\n${details}` : ""}`, '合并分支预览', { confirmButtonText: '合并', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false });
-    } catch { return; }
-    await gitOperation('merge-branch', () => runGitTask('merge', { branch: item.name }, `正在合并 ${item.name} 到 ${current}…`), `已将 ${item.name} 合并到 ${current}`);
+    pendingMergePreview.value = { item, current, preview };
     return;
   }
   if (item.remote) {
@@ -1164,9 +1279,121 @@ async function runBranchMenu(action: 'switch' | 'create' | 'merge' | 'delete') {
   await gitOperation('delete-branch', () => runGitTask('delete-branch', { branch: item.name }, `正在删除 ${item.name}…`), `已删除 ${item.name}`);
   await loadBranches();
 }
-async function branchMenuAction(action: 'switch' | 'create' | 'merge' | 'delete') {
+async function branchMenuAction(action: 'switch' | 'switch-sync' | 'create' | 'merge' | 'delete') {
   await runBranchMenu(action);
   closeBranchMenu();
+}
+const mergeDialogOpen = ref(false);
+const pendingMergePreview = ref<{ item: GitBranchInfo; current: string; preview: GitBranchMergePreview } | null>(null);
+function closeMergePreview() { pendingMergePreview.value = null; }
+async function confirmPendingMerge() {
+  const pending = pendingMergePreview.value;
+  pendingMergePreview.value = null;
+  if (!pending) return;
+  if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) { ElMessage.info('请等待当前操作完成后重试'); return; }
+  const { item, current } = pending;
+  await gitOperation('merge-branch', () => runGitTask('merge', { branch: item.name }, '正在合并 ' + item.name + ' 到 ' + current + '…'), '已将 ' + item.name + ' 合并到 ' + current);
+}
+async function openMergeBranchDialog() {
+  if (!repository.value) return ElMessage.warning("当前目录不是 Git 仓库");
+  if (dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再合并分支");
+  if (conflicts.value.length) return ElMessage.warning("请先处理当前的合并冲突");
+  if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return ElMessage.info("请等待当前操作完成后重试");
+  await loadBranches();
+  mergeDialogOpen.value = true;
+}
+async function localBranchExists(name: string) {
+  if (!repository.value) return false;
+  try { await git.rootCommand(repository.value, `rev-parse --verify --quiet ${shellQuote(`refs/heads/${name}`)}`); return true; }
+  catch { return false; }
+}
+async function branchUpstream(name: string) {
+  if (!repository.value) return "";
+  try { return (await git.rootCommand(repository.value, `rev-parse --abbrev-ref --symbolic-full-name ${shellQuote(`${name}@{upstream}`)}`)).trim(); }
+  catch { return ""; }
+}
+async function remoteBranchRef(name: string, preferred = "") {
+  if (!repository.value) return "";
+  const rank = (remote: string) => (remote === preferred ? 0 : remote === "origin" ? 1 : 2);
+  const candidates = [...workspaceRemotes.value].sort((left, right) => rank(left.name) - rank(right.name));
+  for (const item of candidates) {
+    try {
+      await git.rootCommand(repository.value, `rev-parse --verify --quiet ${shellQuote(`refs/remotes/${item.name}/${name}`)}`);
+      return `${item.name}/${name}`;
+    } catch { /* try the next remote */ }
+  }
+  return "";
+}
+async function switchBranchForMerge(root: string, name: string, progress: string) {
+  const capabilities = await git.capabilities(root).catch(() => undefined);
+  const fallback = capabilities?.capabilities.switch === false;
+  await runGitTask(fallback ? "checkout" : "switch", { branch: name }, progress);
+}
+async function mergeIntoBranch(payload: { target: string; remote: boolean; push: boolean }) {
+  if (props.locked || disposed) return;
+  const source = gitStatus.value?.branch;
+  if (!source || source === "HEAD") return ElMessage.warning("当前不在任何分支上，无法合并");
+  if (gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return ElMessage.info("请等待当前操作完成后重试");
+  if (dirtyDocuments.value.length) return ElMessage.warning("请先保存或关闭未保存的文件，再合并分支");
+  if (conflicts.value.length) return ElMessage.warning("请先处理当前的合并冲突");
+  const trackedChanges = (gitStatus.value?.changes || []).filter(change => change.index !== "?" || change.worktree !== "?");
+  if (trackedChanges.length) return ElMessage.warning("工作区有未提交的修改，请先提交或暂存后再合并分支");
+  const parts = payload.remote ? gitRemoteBranchParts(payload.target, workspaceRemotes.value) : undefined;
+  if (payload.remote && !parts) return ElMessage.error("无法识别该远程分支所属的远程仓库，请刷新分支后重试");
+  const target = parts?.branch || payload.target;
+  if (target === source) return ElMessage.info("来源分支和目标分支相同，无需合并");
+  await gitOperation("merge-into", async () => {
+    if (!repository.value) throw new Error("当前目录不是 Git 仓库");
+    const root = repository.value;
+    if (payload.remote && !(await localBranchExists(target))) {
+      gitProgress.value = `正在创建本地跟踪分支 ${target}…`;
+      await git.rootCommand(root, `branch --track ${shellQuote(target)} ${shellQuote(`refs/remotes/${payload.target}`)}`);
+    }
+    gitProgress.value = `正在切换到 ${target}…`;
+    await switchBranchForMerge(root, target, `正在切换到 ${target}…`);
+    const switched = await git.status(root);
+    updateGitStatus(switched);
+    try {
+      let upstream = switched.tracking;
+      if (!upstream && workspaceRemotes.value.length) {
+        gitProgress.value = "正在获取远程分支信息…";
+        await runGitTask("fetch", {}, "正在获取远程分支信息…");
+        upstream = await remoteBranchRef(target, parts?.remote);
+        if (upstream) await git.rootCommand(root, `branch --set-upstream-to=${shellQuote(upstream)} ${shellQuote(target)}`);
+      }
+      if (upstream) {
+        gitProgress.value = `正在拉取 ${upstream} 的最新代码…`;
+        await runGitTask("pull", {}, `正在拉取 ${upstream} 的最新代码…`);
+        updateGitStatus(await git.status(root));
+      }
+    } catch (error) {
+      // Nothing has been merged yet, so return to the original branch.
+      try { await switchBranchForMerge(root, source, `已切回 ${source}…`); } catch { /* stay on the target branch */ }
+      throw new Error(`拉取目标分支最新代码失败，已停止合并。\n${message(error)}`);
+    }
+    gitProgress.value = `正在把 ${source} 合并到 ${target}…`;
+    await runGitTask("merge", { branch: source }, `正在把 ${source} 合并到 ${target}…`);
+    updateGitStatus(await git.status(root));
+    if (payload.push) {
+      gitProgress.value = `正在推送 ${target}…`;
+      const tracking = await branchUpstream(target);
+      try {
+        if (tracking) await runGitTask("push", {}, `正在推送 ${target}…`);
+        else {
+          const remote = workspaceRemotes.value.some(item => item.name === "origin") ? "origin" : workspaceRemotes.value[0]?.name;
+          if (!remote) throw new Error("没有可用于推送的远程仓库");
+          await runGitTask("push", { remote, branch: target }, `正在推送 ${target} 到 ${remote}…`);
+        }
+      } catch (error) {
+        throw new Error(`已把 ${source} 合并到 ${target}，但推送失败。\n${message(error)}`);
+      }
+    }
+    // The target branch was only checked out for the merge; bring the editor
+    // back to the branch the user was working on.
+    try { await switchBranchForMerge(root, source, `合并完成，正在切回 ${source}…`); }
+    catch { ElMessage.warning(`合并已完成，但未能切回 ${source}，当前停留在 ${target}`); }
+  }, `已将 ${source} 合并到 ${target}${payload.push ? " 并推送" : ""}`);
+  await loadBranches();
 }
 async function beforeFullGitOperation() {
   if (gitBusy.value || fileMutationBusy.value) return false;
@@ -1663,6 +1890,7 @@ const paletteItems = computed<PaletteItem[]>(() => [
   { id: 'editor-quick-open', group: '编辑器', title: '快速打开文件', hint: keyHint('quick-open'), run: () => showQuickOpen() },
   { id: 'editor-quick-recent', group: '编辑器', title: '最近打开的文件', hint: keyHint('recent-files'), run: () => showQuickOpen(true) },
   { id: 'editor-git', group: '编辑器', title: '源代码管理', hint: keyHint('git-panel'), run: () => showPanel('git') },
+  { id: 'editor-build', group: '编辑器', title: '构建与发布', hint: keyHint('build-panel'), run: () => showPanel('build') },
   { id: 'editor-terminal', group: '编辑器', title: terminalOpen.value ? '关闭悬浮终端' : '打开悬浮终端', hint: keyHint('terminal'), run: toggleTerminal },
   { id: 'editor-analyze', group: '编辑器', title: 'AI 分析当前文件', run: () => activeDocument.value && analyzeFile(activeDocument.value) },
   { id: 'editor-problems', group: '编辑器', title: '显示问题面板', hint: keyHint('problems-panel'), run: () => showPanel('problems') },
@@ -1672,10 +1900,45 @@ const paletteItems = computed<PaletteItem[]>(() => [
   { id: 'editor-reopen', group: '编辑器', title: '重新打开刚关闭的文件', hint: keyHint('reopen-tab'), run: reopenClosedDocument },
 ]);
 function openSearchResult(entry: RemoteFileEntry) { quickOpen.value = false; void openFile(entry.path, entry.size); }
+const buildRemoteURL = ref("");
+const buildCommit = ref("");
+const buildRepoRoot = ref("");
+let buildContextRoot = "";
+let buildContextBusy = false;
+async function loadBuildContext() {
+  if (buildContextBusy || buildContextRoot === props.rootPath) return;
+  buildContextBusy = true;
+  const root = props.rootPath;
+  const [remote, head, repo] = await Promise.allSettled([
+    git.rootCommand(root, "remote get-url origin"),
+    git.rootCommand(root, "rev-parse --short HEAD"),
+    git.root(root),
+  ]);
+  buildContextBusy = false;
+  if (root !== props.rootPath) return;
+  buildRemoteURL.value = remote.status === "fulfilled" ? remote.value.trim() : "";
+  buildCommit.value = head.status === "fulfilled" ? head.value.trim() : "";
+  buildRepoRoot.value = repo.status === "fulfilled" ? repo.value.trim() : "";
+  buildContextRoot = root;
+}
+function resolveBuildPath(path: string) {
+  const value = path.startsWith("/") ? path : props.rootPath.replace(/\/+$/, "") + "/" + path;
+  const parts: string[] = [];
+  for (const part of value.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { parts.pop(); continue; }
+    parts.push(part);
+  }
+  return "/" + parts.join("/");
+}
+function openBuildLocation(path: string, line: number, column: number) {
+  void openFile(resolveBuildPath(path), undefined, { line, column });
+}
 function showPanel(next: typeof panel.value) {
   panelOpen.value = panel.value === next ? !panelOpen.value : true;
   panel.value = next;
   if (next === "git" && !gitStatus.value && !gitLoading.value) void refreshGit(true, false, true);
+  if (next === "build") void loadBuildContext();
   if (next === "search") nextTick(() => projectSearch.value?.focus());
   if (next === "outline") void refreshStorageUsage();
   if (next === "problems" && !problems.value.length) ElMessage.info('当前没有发现可定位的问题');
@@ -1721,6 +1984,7 @@ function handleKeyboard(event: KeyboardEvent) {
     else if (action === 'files-panel') showPanel('files');
     else if (action === 'problems-panel') showPanel('problems');
     else if (action === 'git-panel') showPanel('git');
+    else if (action === 'build-panel') showPanel('build');
     else if (action === 'project-search') { panel.value = 'search'; panelOpen.value = true; nextTick(() => projectSearch.value?.focus()); }
     else if (action === 'terminal') toggleTerminal();
     else if (action === 'next-tab') cycleDocument(1);
@@ -1862,15 +2126,16 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
         <button :class="{ active: panel === 'files' && panelOpen }" title="资源管理器 (Alt+1)" aria-label="文件" @click="showPanel('files')"><Files :size="20" /></button>
         <button :class="{ active: panel === 'search' && panelOpen }" title="项目全文搜索 (Ctrl+Shift+F)" aria-label="项目全文搜索" @click="showPanel('search')"><Search :size="20" /></button>
         <button :class="{ active: panel === 'git' && panelOpen }" title="源代码管理 (Alt+9)" aria-label="源代码管理" @click="showPanel('git')"><GitBranch :size="20" /><i v-if="gitStatus?.changes.length">{{ gitStatus.changes.length }}</i></button>
+        <button :class="{ active: panel === 'build' && panelOpen }" title="构建与发布 (Ctrl+Shift+B)" aria-label="构建与发布" @click="showPanel('build')"><Hammer :size="20" /></button>
         <button :class="{ active: panel === 'outline' && panelOpen }" title="文件结构 (Ctrl+F12)" aria-label="文件大纲" @click="showPanel('outline')"><ListTree :size="20" /><i v-if="activeDocument?.symbols.length">{{ activeDocument.symbols.length }}</i></button>
         <button :class="{ active: panel === 'problems' && panelOpen }" title="问题 (Alt+6)" aria-label="问题" @click="showPanel('problems')"><CircleAlert :size="20" /><i v-if="problems.length">{{ problems.length }}</i></button>
         <button v-if="referenceWord" :class="{ active: panel === 'references' && panelOpen }" title="符号引用" aria-label="符号引用" @click="showPanel('references')"><Search :size="20" /></button>
         <button class="code-focus-toggle" :class="{ active: focusMode }" :title="focusMode ? '退出专注模式' : '进入专注模式'" :aria-label="focusMode ? '退出专注模式' : '进入专注模式'" :aria-pressed="focusMode" :data-label="focusMode ? '退出专注模式' : '进入专注模式'" @click="emit('focus-mode', !focusMode)"><Minimize2 v-if="focusMode" :size="19" /><Maximize2 v-else :size="19" /></button>
       </nav>
       <aside v-show="panelOpen" class="code-side-panel">
-        <header class="code-panel-title"><strong>{{ panel === 'files' ? '资源管理器' : panel === 'search' ? '文件搜索' : panel === 'outline' ? '文件大纲' : panel === 'problems' ? '问题' : panel === 'references' ? '符号引用' : '源代码管理' }}</strong>
+        <header class="code-panel-title"><strong>{{ panel === 'files' ? '资源管理器' : panel === 'search' ? '文件搜索' : panel === 'build' ? '构建与发布' : panel === 'outline' ? '文件大纲' : panel === 'problems' ? '问题' : panel === 'references' ? '符号引用' : '源代码管理' }}</strong>
           <template v-if="panel === 'files'"><button aria-label="全部折叠目录" title="全部折叠目录" :disabled="treeLoading || !expandedPaths.length" @click="fileTree?.collapseAll()"><ChevronsDownUp :size="14" /></button><button aria-label="刷新目录" title="刷新目录" :disabled="treeLoading" @click="refreshTree"><RefreshCw :size="14" /></button></template>
-          <template v-else-if="panel === 'git'"><button aria-label="刷新 Git" title="刷新 Git" :disabled="gitLoading || (!!gitBusy || fullGitBusy || fileMutationBusy)" @click="refreshGit(true, false, true)"><RefreshCw :size="14" /></button><button aria-label="拉取更新" :title="gitStatus?.tracking ? `从 ${gitStatus.tracking} 拉取更新` : '当前分支没有上游分支'" :disabled="!gitStatus?.tracking || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click="sync('pull')"><GitPullRequest :size="15" /></button><button aria-label="打开 Git 管理" title="打开 Git 管理" :disabled="fullGitBusy || fileMutationBusy" @click="openGitManager('status')"><Settings2 :size="15" /></button></template>
+          <template v-else-if="panel === 'git'"><button aria-label="刷新 Git" title="刷新 Git" :disabled="gitLoading || (!!gitBusy || fullGitBusy || fileMutationBusy)" @click="refreshGit(true, false, true)"><RefreshCw :size="14" /></button><button aria-label="同步远程" :title="gitStatus?.behind ? '拉取 ' + gitStatus.behind + ' 个提交' : gitStatus?.ahead ? '推送 ' + gitStatus.ahead + ' 个提交' : !gitStatus?.tracking ? '发布当前分支到远程' : '抓取远程更新'" :disabled="!repository || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click="syncAll"><RefreshCw :size="15" /></button><button aria-label="合并分支" title="把当前分支合并到其他分支" :disabled="!repository || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy || !gitStatus?.branch || gitStatus.branch === 'HEAD' || !!conflicts.length" @click="openMergeBranchDialog"><GitMerge :size="15" /></button><button aria-label="打开 Git 管理" title="打开 Git 管理" :disabled="fullGitBusy || fileMutationBusy" @click="openGitManager('status')"><Settings2 :size="15" /></button></template>
         </header>
         <div v-show="panel === 'files'" class="code-file-panel-host"><RemoteFileTree ref="fileTree" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :active-path="activeDocument?.path" :visible="visible && panelOpen && panel === 'files'" :locked="locked" :badge="badge" :before-mutation="beforeFileMutation" :delete-warning="deleteWarning" :expanded-paths="expandedPaths" @expanded="expandedPaths = $event" @open="selectFile" @changed="filesChanged" @loading="treeLoading = $event" @busy="fileMutationBusy = $event" /></div>
         <CodeProjectSearch v-show="panel === 'search'" ref="projectSearch" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :state-key="stateKey" :locked="locked" @open="(path, line, column) => openFile(path, undefined, { line, column })" @changed="projectChanged" />
@@ -1881,15 +2146,15 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
           <div v-if="gitLoading && !gitStatus" class="code-panel-empty">正在读取仓库…</div>
           <div v-if="gitError" class="code-inline-error">{{ gitError }}<button :disabled="gitLoading" @click="refreshGit(true, false, true)">重新连接</button><button @click="openGitManager('status')">仓库设置 / 初始化</button></div>
           <template v-if="gitStatus">
-            <div class="code-scm-repository" :title="repository"><button :aria-label="gitRepositoryOpen ? '折叠仓库' : '展开仓库'" :aria-expanded="gitRepositoryOpen" @click="gitRepositoryOpen = !gitRepositoryOpen"><ChevronDown :size="14" :class="{ closed: !gitRepositoryOpen }" /></button><strong @click="gitRepositoryOpen = !gitRepositoryOpen">{{ gitStatus.branch || rootName }}</strong><span>{{ gitStatus.changes.length }}</span><small v-if="gitStatus.ahead || gitStatus.behind">↑{{ gitStatus.ahead }} ↓{{ gitStatus.behind }}</small><div class="code-scm-sync" role="group" aria-label="Git 同步"><button v-if="gitStatus.behind" aria-label="拉取 Git 更新" title="拉取最新代码" :disabled="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('pull')"><GitPullRequest :size="14" /><span>拉取 {{ gitStatus.behind }}</span></button><button v-if="gitStatus.ahead" aria-label="推送 Git 提交" title="推送提交" :disabled="!gitStatus.tracking || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('push')"><Upload :size="14" /><span>推送 {{ gitStatus.ahead }}</span></button><span v-if="gitStatus.tracking && !gitStatus.ahead && !gitStatus.behind" class="code-scm-synced"><Check :size="12" />已同步</span></div></div>
+            <div class="code-scm-repository" :title="repository"><button :aria-label="gitRepositoryOpen ? '折叠仓库' : '展开仓库'" :aria-expanded="gitRepositoryOpen" @click="gitRepositoryOpen = !gitRepositoryOpen"><ChevronDown :size="14" :class="{ closed: !gitRepositoryOpen }" /></button><strong @click="gitRepositoryOpen = !gitRepositoryOpen">{{ gitStatus.branch || rootName }}</strong><span>{{ gitStatus.changes.length }}</span><small v-if="gitStatus.ahead || gitStatus.behind">↑{{ gitStatus.ahead }} ↓{{ gitStatus.behind }}</small><div class="code-scm-sync" role="group" aria-label="Git 同步"><button v-if="gitStatus.behind" aria-label="拉取 Git 更新" title="拉取最新代码" :disabled="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('pull')"><CloudDownload :size="14" /><span>拉取 {{ gitStatus.behind }}</span></button><button v-if="gitStatus.ahead || (!gitStatus.tracking && gitStatus.branch && gitStatus.branch !== 'HEAD')" aria-label="推送 Git 提交" :title="gitStatus.tracking ? '推送提交' : '发布当前分支并自动设置上游'" :disabled="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="sync('push')"><Upload :size="14" /><span>{{ gitStatus.ahead ? '推送 ' + gitStatus.ahead : '发布分支' }}</span></button><button v-if="gitStatus.tracking && !gitStatus.ahead && !gitStatus.behind" class="code-scm-synced" aria-label="抓取远程更新" title="分支已同步，点击抓取远程更新" :disabled="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click.stop="syncAll"><Check :size="12" /><span>已同步</span></button></div></div>
             <div v-if="gitRepositoryOpen" class="code-scm-repository-body">
             <div class="code-scm-fixed">
-            <div class="code-commit-scope" role="group" aria-label="提交范围"><button :aria-pressed="commitScope === 'staged'" title="只提交已暂存文件" @click="commitScope = 'staged'">暂存内容 {{ stagedChanges.length }}</button><button :aria-pressed="commitScope === 'all'" title="暂存并提交全部更改" @click="commitScope = 'all'">全部 {{ changes.length }}</button><button :aria-pressed="commitScope === 'amend'" title="修改上一次提交" @click="commitScope = 'amend'">修改上次提交</button></div>
-            <div class="code-commit-composer"><textarea v-model="commitMessage" aria-label="提交说明" :placeholder="`消息 (Ctrl+Enter) 在“${gitStatus.branch}”上${commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部更改'}`" rows="2" :disabled="aiCommitLoading" @keydown.ctrl.enter.prevent="commit()" @keydown.meta.enter.prevent="commit()" /><button aria-label="AI 生成提交说明" :disabled="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :title="conflicts.length ? '请先处理合并冲突' : !changes.length ? '没有可分析的代码变更' : '根据全部代码变更生成提交说明'" @click="generateCommitMessage"><Sparkles :size="14" /><span>{{ aiCommitLoading ? '生成中' : 'AI' }}</span></button></div>
+            <div class="code-commit-scope" role="group" aria-label="提交范围"><button :aria-pressed="commitScope === 'staged'" title="只提交已暂存文件" @click="commitScope = 'staged'">暂存内容 {{ stagedChanges.length }}</button><button :aria-pressed="commitScope === 'all'" title="暂存并提交全部更改" @click="commitScope = 'all'">全部 {{ changes.length }}</button></div>
+            <div class="code-commit-composer"><textarea v-model="commitMessage" aria-label="提交说明" :placeholder="`消息 (Ctrl+Enter) 在“${gitStatus.branch}”上${commitScope === 'staged' ? '提交暂存内容' : '提交全部更改'}`" rows="2" :disabled="aiCommitLoading" @keydown.ctrl.enter.prevent="commit()" @keydown.meta.enter.prevent="commit()" /><button aria-label="AI 生成提交说明" :disabled="!!gitBusy || fullGitBusy || fileMutationBusy || gitLoading" :title="conflicts.length ? '请先处理合并冲突' : !changes.length ? '没有可分析的代码变更' : '根据全部代码变更生成提交说明'" @click="generateCommitMessage"><Sparkles :size="14" /><span>{{ aiCommitLoading ? '生成中' : 'AI' }}</span></button></div>
             <GitAIStatus :loading="aiCommitLoading" :metrics="aiCommitMetrics" @cancel="aiCommitController?.abort()" />
-            <OperationFeedback :pending="gitBusy && gitBusy !== 'ai-commit' ? gitProgress || operationLabel(gitBusy) : undefined" :error="gitOperationError" retry-label="刷新 Git 状态" @retry="refreshGit(true, false, true)" @dismiss="gitOperationError = ''" />
+            <OperationFeedback :pending="gitBusy && gitBusy !== 'ai-commit' && !commitBusy ? gitProgress || operationLabel(gitBusy) : undefined" :error="gitOperationError" retry-label="刷新 Git 状态" @retry="refreshGit(true, false, true)" @dismiss="gitOperationError = ''" />
             <p v-if="dirtyDocuments.length" class="code-git-note">{{ dirtyDocuments.length }} 个文件尚未保存，Git 操作使用远程已保存的内容。</p>
-            <div class="code-commit-actions"><button class="code-commit-button" :aria-label="gitStatus.behind ? '拉取最新代码' : commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部更改'" :title="gitStatus.behind ? `本地分支落后 ${gitStatus.behind} 个提交，请先从顶部拉取` : commitScope === 'staged' ? `提交 ${stagedChanges.length} 个已暂存文件` : commitScope === 'all' ? `暂存全部 ${changes.length} 个更改并提交` : `修改上次提交`" :disabled="(!commitCandidates.length || !commitMessage.trim()) || !!conflicts.length || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading || gitStatus.behind > 0" @click="commitPrimary"><Check :size="14" />{{ gitBusy.startsWith('commit') ? '正在提交…' : commitScope === 'staged' ? '提交暂存内容' : commitScope === 'amend' ? '修改上次提交' : '提交全部' }}</button><el-dropdown ref="commitDropdown" trigger="click" placement="bottom-end" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading" @command="commitMenuAction"><button class="code-commit-menu-button" aria-label="更多提交操作" title="更多提交操作" :disabled="!!conflicts.length || !commitMessage.trim() || (!!gitBusy || fullGitBusy || fileMutationBusy) || gitLoading"><ChevronDown :size="14" /></button><template #dropdown><el-dropdown-menu class="code-commit-menu"><el-dropdown-item command="commit" :disabled="!commitCandidates.length">提交{{ commitScope === 'staged' ? '暂存内容' : '全部' }}</el-dropdown-item><el-dropdown-item command="amend">提交(修改)</el-dropdown-item><el-dropdown-item command="push" :disabled="!commitCandidates.length" divided>提交和推送</el-dropdown-item><el-dropdown-item command="sync" :disabled="!commitCandidates.length">提交和同步</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
+            <div class="code-commit-actions"><button class="code-commit-button" :class="{ 'is-busy': commitBusy }" :aria-label="commitPrimaryLabel" :aria-busy="commitBusy" :title="commitBusy ? commitPrimaryLabel : commitPrimaryHint" :disabled="commitActionsDisabled" @click="commitPrimary"><Check :size="14" />{{ commitPrimaryLabel }}</button><el-dropdown ref="commitDropdown" trigger="click" placement="bottom-end" :disabled="commitActionsDisabled" @command="commitMenuAction"><button class="code-commit-menu-button" aria-label="更多提交操作" title="更多提交操作" :disabled="commitActionsDisabled"><ChevronDown :size="14" /></button><template #dropdown><el-dropdown-menu class="code-commit-menu"><el-dropdown-item command="commit" :disabled="!commitCandidates.length">{{ commitPrimaryAction === 'commit' ? '✓ ' : '' }}提交{{ commitScope === 'staged' ? '暂存内容' : '全部' }}</el-dropdown-item><el-dropdown-item command="push" :disabled="!commitCandidates.length">{{ commitPrimaryAction === 'push' ? '✓ ' : '' }}提交并推送</el-dropdown-item><el-dropdown-item command="sync" :disabled="!commitCandidates.length">{{ commitPrimaryAction === 'sync' ? '✓ ' : '' }}提交并同步</el-dropdown-item><el-dropdown-item divided disabled>选择后会记住默认操作</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
             </div>
             <div class="code-change-groups">
             <section v-if="conflicts.length" class="code-conflict-focus"><header><span><CircleAlert :size="14" />合并冲突</span><small>{{ conflicts.length }} 个待处理</small></header><button v-for="change in conflicts" :key="change.path" class="code-conflict-file" @click="openGitManager('status', change)"><FileDiff :size="14" /><span>{{ change.path }}</span><ChevronRight :size="13" /></button><button class="code-inline-link" @click="openGitManager('status')">打开冲突专注模式</button></section>
@@ -1899,6 +2164,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
             </div>
           </template>
         </div>
+        <CodeBuildPanel v-show="panel === 'build'" ref="buildPanel" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :repo-root="buildRepoRoot" :branch="gitStatus?.branch || ''" :remoteURL="buildRemoteURL" :commit="buildCommit" :visible="visible && panelOpen && panel === 'build'" :locked="locked" @open="openBuildLocation" />
       </aside>
       <div v-show="panelOpen" class="code-panel-separator" :class="{ resizing: resizingPanel }" role="separator" tabindex="0" aria-label="调整侧栏宽度" aria-orientation="vertical" :aria-valuenow="panelWidth" :aria-valuemin="180" :aria-valuemax="panelMaximum()" @pointerdown="startPanelDrag" @keydown="panelResizeKey" @dblclick="resizePanel(260)" />
       <main class="code-editor-area">
@@ -1927,7 +2193,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
         <FloatingTerminalPanel v-model="terminalOpen" v-model:bounds="terminalBounds" :host-name="host.name" :active="visible && !locked" @resizing="terminalResizing = $event"><div ref="dockElement" class="code-terminal-mount" /></FloatingTerminalPanel>
       </main>
     </div>
-    <footer class="code-status-bar"><div class="code-status-nav" role="group" aria-label="项目导航"><button aria-label="后退到上一个位置" title="后退 (Alt+←)" :disabled="!canNavigateBack" @click="navigateHistory(-1)"><ArrowLeft :size="12" /></button><button aria-label="前进到下一个位置" title="前进 (Alt+→)" :disabled="!canNavigateForward" @click="navigateHistory(1)"><ArrowRight :size="12" /></button></div><el-popover v-model:visible="branchPopoverOpen" placement="top-start" trigger="manual" :width="290" popper-class="code-branch-popper"><template #reference><button aria-label="切换 Git 分支" :disabled="!repository || branchLoading" @click="toggleBranchPopover"><GitBranch :size="12" />{{ gitStatus?.branch || 'Git' }}<span v-if="gitStatus">{{ gitStatus.changes.length }} 个更改</span></button></template><section class="code-branch-picker" role="dialog" aria-label="切换分支"><header><strong>切换分支</strong><button class="code-branch-picker-new" aria-label="新建分支" title="从当前分支新建" :disabled="!repository || !!gitBusy" @click="createWorkspaceBranch()"><CirclePlus :size="13" />新建</button><button aria-label="刷新分支" title="刷新分支" :disabled="branchLoading" @click="loadBranches"><RefreshCw :size="13" /></button></header><label class="code-branch-search"><Search :size="12" /><input v-model="branchFilter" aria-label="筛选分支" placeholder="筛选本地和远程分支" /><span>{{ filteredLocalBranches.length + filteredRemoteBranches.length }}</span></label><p v-if="branchError" class="error">{{ branchError }}<button :disabled="branchLoading" @click="loadBranches">重试</button></p><p v-else-if="branchLoading && !branchesLoaded">正在读取分支…</p><div v-else class="code-branch-groups"><section v-for="group in sidebarBranchGroups" :key="group.key" class="code-branch-group" role="group" :aria-label="group.label"><h4><span>{{ group.label }}</span><small>{{ group.items.length }}</small></h4><button v-for="item in group.items" :key="item.name" :class="{ current: item.current, recent: recentWorkspaceBranches.includes(item.name) }" :disabled="!!gitBusy" :title="item.current ? '当前分支；右键可从此分支新建' : '单击切换，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitBranch :size="13" /><span>{{ item.name }}</span><em v-if="item.current">当前</em><Check v-else-if="recentWorkspaceBranches.includes(item.name)" :size="12" /></button><p v-if="!group.items.length" class="empty">没有匹配分支</p></section><section class="code-branch-group" role="group" aria-label="远程分支"><h4><span>远程分支</span><small>{{ filteredRemoteBranches.length }}</small></h4><button v-for="item in filteredRemoteBranches" :key="item.name" :disabled="!!gitBusy" :title="'单击创建/切换本地分支，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitPullRequest :size="13" /><span>{{ item.name }}</span><em v-if="branchOverviewFor(item.name, true)?.default" class="default">默认</em></button><p v-if="!filteredRemoteBranches.length" class="empty">暂无匹配的远程分支</p></section></div></section></el-popover><span v-if="failedSaveCount" class="code-save-status error" role="status" :title="`${failedSaveCount} 个文件需要处理保存冲突或远程缺失`">{{ failedSaveCount }} 个文件待处理</span><span class="code-status-host">{{ host.username }}@{{ host.address }}</span><span v-if="fileSaveStatus" class="code-save-status" :class="{ error: activeDocument?.saveError || activeDocument?.conflict || activeDocument?.remoteChanged || activeDocument?.remoteMissing, pending: activeDocument?.saving }" role="status" aria-live="polite" :title="activeDocument?.savedAt ? `上次保存 ${new Date(activeDocument.savedAt).toLocaleTimeString()}` : ''">{{ fileSaveStatus }}</span><span v-if="activeDocument?.metadataWarning" class="code-save-status warning" :title="activeDocument.metadataWarning">权限/时间未完整保留</span><span v-if="remoteCheckLabel" class="code-remote-check">{{ remoteCheckLabel }}</span><EditorStatusControls v-if="activeDocument && !activeDocument.loading && !activeDocument.error" :path="activeDocument.path" :content="activeDocument.content" :line="activeDocument.line" :column="activeDocument.column" :language="activeDocument.language" :indent="activeDocument.indent || '4'" :disabled="activeDocument.saving || fileMutationBusy || locked" @language="activeDocument.language = $event" @indent="activeDocument.indent = $event" @ending="activeDocument.content = withLineEnding(activeDocument.content, $event)" @goto="editorRefs.get(activeID)?.promptGoTo()" /><button title="切换文件大纲 (Alt+O)" aria-label="切换文件大纲" @click="showPanel('outline')"><ListTree :size="12" />大纲</button><EditorPreferencesPopover :settings="editorSettings" :usage="editorUsage" :disabled="locked" @change="updateEditorSettings" @clear-snapshots="clearSnapshots" /></footer>
+    <footer class="code-status-bar"><div class="code-status-nav" role="group" aria-label="项目导航"><button aria-label="后退到上一个位置" title="后退 (Alt+←)" :disabled="!canNavigateBack" @click="navigateHistory(-1)"><ArrowLeft :size="12" /></button><button aria-label="前进到下一个位置" title="前进 (Alt+→)" :disabled="!canNavigateForward" @click="navigateHistory(1)"><ArrowRight :size="12" /></button></div><el-popover v-model:visible="branchPopoverOpen" placement="top-start" trigger="manual" :width="290" popper-class="code-branch-popper"><template #reference><button aria-label="切换 Git 分支" :disabled="!repository || branchLoading" @click="toggleBranchPopover"><GitBranch :size="12" />{{ gitStatus?.branch || 'Git' }}<span v-if="gitStatus">{{ gitStatus.changes.length }} 个更改</span></button></template><section class="code-branch-picker" role="dialog" aria-label="切换分支"><header><strong>切换分支</strong><button class="code-branch-picker-new" aria-label="新建分支" title="从当前分支新建" :disabled="!repository || !!gitBusy" @click="createWorkspaceBranch()"><CirclePlus :size="13" />新建</button><button aria-label="获取远程分支" title="抓取远程分支和标签" :disabled="!repository || branchLoading || branchFetching || !!gitBusy" @click="fetchWorkspaceBranches"><CloudDownload :size="13" /></button><button aria-label="刷新分支" title="刷新分支" :disabled="branchLoading" @click="loadBranches"><RefreshCw :size="13" /></button></header><label class="code-branch-search"><Search :size="12" /><input v-model="branchFilter" aria-label="筛选分支" placeholder="筛选本地和远程分支" /><span>{{ filteredLocalBranches.length + filteredRemoteBranches.length }}</span></label><p v-if="branchError" class="error">{{ branchError }}<button :disabled="branchLoading" @click="loadBranches">重试</button></p><p v-else-if="branchLoading && !branchesLoaded">正在读取分支…</p><div v-else class="code-branch-groups"><section v-for="group in sidebarBranchGroups" :key="group.key" class="code-branch-group" role="group" :aria-label="group.label"><h4><span>{{ group.label }}</span><small>{{ group.items.length }}</small></h4><button v-for="item in group.items" :key="item.name" :class="{ current: item.current, recent: recentWorkspaceBranches.includes(item.name) }" :disabled="!!gitBusy" :title="item.current ? '当前分支；右键可从此分支新建' : '单击切换，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitBranch :size="13" /><span>{{ item.name }}</span><em v-if="item.current">当前</em><Check v-else-if="recentWorkspaceBranches.includes(item.name)" :size="12" /></button><p v-if="!group.items.length" class="empty">没有匹配分支</p></section><section class="code-branch-group" role="group" aria-label="远程分支"><h4><span>远程分支</span><small>{{ filteredRemoteBranches.length }}</small></h4><button v-for="item in filteredRemoteBranches" :key="item.name" :disabled="!!gitBusy" :title="'单击创建/切换本地分支，右键打开分支操作'" @click="switchWorkspaceBranch(item)" @contextmenu="showBranchMenu($event, item)"><GitPullRequest :size="13" /><span>{{ item.name }}</span><em v-if="branchOverviewFor(item.name, true)?.default" class="default">默认</em></button><p v-if="!filteredRemoteBranches.length" class="empty">暂无匹配的远程分支<button v-if="workspaceRemotes.length" :disabled="branchLoading || branchFetching || !!gitBusy" @click="fetchWorkspaceBranches">{{ branchFetching ? '正在抓取…' : '获取远程分支' }}</button></p></section></div></section></el-popover><span v-if="failedSaveCount" class="code-save-status error" role="status" :title="`${failedSaveCount} 个文件需要处理保存冲突或远程缺失`">{{ failedSaveCount }} 个文件待处理</span><span class="code-status-host">{{ host.username }}@{{ host.address }}</span><span v-if="fileSaveStatus" class="code-save-status" :class="{ error: activeDocument?.saveError || activeDocument?.conflict || activeDocument?.remoteChanged || activeDocument?.remoteMissing, pending: activeDocument?.saving }" role="status" aria-live="polite" :title="activeDocument?.savedAt ? `上次保存 ${new Date(activeDocument.savedAt).toLocaleTimeString()}` : ''">{{ fileSaveStatus }}</span><span v-if="activeDocument?.metadataWarning" class="code-save-status warning" :title="activeDocument.metadataWarning">权限/时间未完整保留</span><span v-if="remoteCheckLabel" class="code-remote-check">{{ remoteCheckLabel }}</span><EditorStatusControls v-if="activeDocument && !activeDocument.loading && !activeDocument.error" :path="activeDocument.path" :content="activeDocument.content" :line="activeDocument.line" :column="activeDocument.column" :language="activeDocument.language" :indent="activeDocument.indent || '4'" :disabled="activeDocument.saving || fileMutationBusy || locked" @language="activeDocument.language = $event" @indent="activeDocument.indent = $event" @ending="activeDocument.content = withLineEnding(activeDocument.content, $event)" @goto="editorRefs.get(activeID)?.promptGoTo()" /><button title="切换文件大纲 (Alt+O)" aria-label="切换文件大纲" @click="showPanel('outline')"><ListTree :size="12" />大纲</button><EditorPreferencesPopover :settings="editorSettings" :usage="editorUsage" :disabled="locked" @change="updateEditorSettings" @clear-snapshots="clearSnapshots" /></footer>
     <nav v-if="activeDocument" class="code-mobile-actions" aria-label="编辑器移动操作"><button aria-label="保存文件" :disabled="activeDocument.readOnly || !isDirty(activeDocument) || activeDocument.saving" @click="saveDocument(activeDocument)"><Save :size="15" />保存</button><button aria-label="查找文件" @click="editorRefs.get(activeID)?.search()"><Search :size="15" />查找</button><button aria-label="格式化当前文件或选区" :disabled="activeDocument.readOnly" @click="formatActive"><WandSparkles :size="15" />格式化</button><button aria-label="文件大纲" @click="showPanel('outline')"><ListTree :size="15" />大纲</button><button aria-label="AI 分析当前文件" @click="analyzeFile(activeDocument)"><Sparkles :size="15" />分析</button><button aria-label="查看问题" @click="showPanel('problems')"><CircleAlert :size="15" />问题<i v-if="problems.length" class="code-mobile-problem-count">{{ problems.length }}</i></button></nav>
     <Teleport to="body">
       <nav v-if="branchMenu" ref="branchMenuElement" class="code-tab-context-menu code-branch-context-menu" role="menu" :aria-label="`分支操作 · ${branchMenu.item.name}`" :style="{ left: `${branchMenu.x}px`, top: `${branchMenu.y}px` }" @pointerdown.stop @contextmenu.prevent @keydown="branchMenuKey">
@@ -1935,7 +2201,8 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
           <GitBranch :size="16" />
           <span><strong>{{ branchMenu.item.name }}</strong><small>{{ branchMenu.item.remote ? '远程分支' : branchMenu.item.current ? '当前分支' : '本地分支' }} · {{ branchMenu.item.hash }}</small></span>
         </header>
-                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('switch')"><GitBranch :size="14" /><span>切换到此分支</span></button>
+                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('switch')"><GitBranch :size="14" /><span>仅切换到此分支</span></button>
+                <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('switch-sync')"><CloudDownload :size="14" /><span>切换并同步最新代码</span></button>
                 <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('create')"><CirclePlus :size="14" /><span>从此分支新建…</span></button>
                 <button role="menuitem" :disabled="branchMenu.item.current || !!gitBusy || fullGitBusy || fileMutationBusy" @click="branchMenuAction('merge')"><GitMerge :size="14" /><span>合并到当前分支…</span></button>
         <hr />
@@ -1967,8 +2234,10 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
     <CodeFormatPreviewDialog v-if="!locked" v-model="formatOpen" :path="activeDocument?.path || ''" :before="formatBefore" :after="formatAfter" :busy="formatBusy" :formatter-name="formatContext?.formatterName" :parser="formatContext?.parser" :scope="formatContext?.scope" @apply="applyFormat" />
     <CodeHistoryDialog v-if="activeDocument && !locked" v-model="historyOpen" :workspace="stateKey" :path="activeDocument.path" :current="activeDocument.content" :locked="locked" @restore="restoreHistory" />
     <CodeGitTraceDialog v-if="activeDocument && !locked" v-model="gitTraceOpen" :host-i-d="host.id" :repository="repository || ''" :path="relativeRemotePath(repository, activeDocument.path)" :line="activeDocument.line" :dirty="isDirty(activeDocument)" />
+    <CodeMergeBranchDialog v-if="!locked" v-model="mergeDialogOpen" :host-id="host.id" :repository="repository || ''" :current="gitStatus?.branch || ''" :busy="!!gitBusy || fullGitBusy || !!fileMutationBusy" @confirm="mergeIntoBranch" />
     <CommandPalette v-if="!locked" v-model="commandPaletteOpen" :items="paletteItems" />
     <div v-if="quickOpen" class="code-quick-overlay" @click.self="quickOpen = false"><section ref="quickDialog" class="code-quick-open" role="dialog" :aria-label="quickOpenRecentOnly ? '最近打开的文件' : '快速打开文件'" aria-modal="true" tabindex="-1"><header><History v-if="quickOpenRecentOnly" :size="16" /><Search v-else :size="16" /><input ref="quickInput" v-model="quickQuery" role="combobox" :aria-label="quickOpenRecentOnly ? '搜索最近打开的文件' : '快速搜索文件'" aria-controls="code-quick-results" aria-expanded="true" :aria-activedescendant="searchResults.length ? `code-quick-result-${quickSelected}` : undefined" :placeholder="quickOpenRecentOnly ? '最近打开的文件；输入可继续筛选' : '按文件名或路径查找'" @keydown="quickNavigate" /><button aria-label="关闭快速打开" @click="quickOpen = false"><X :size="15" /></button></header><div class="code-quick-heading"><span>文件</span><span>所在目录</span></div><div id="code-quick-results" class="code-search-results" role="listbox" aria-label="文件搜索结果"><button v-for="(entry, index) in searchResults" :id="`code-quick-result-${index}`" :key="entry.path" class="code-quick-result" :class="{ active: quickSelected === index }" role="option" :aria-selected="quickSelected === index" :title="relativeRemotePath(rootPath, entry.path)" @pointermove="quickSelected = index" @click="openSearchResult(entry)"><FileTypeIcon :path="entry.path" :size="14" /><span>{{ fileName(entry.path) }}</span><small>{{ directoryLabel(entry.path) }}</small></button><p v-if="!searchResults.length" class="code-panel-empty">{{ indexing ? '正在查找文件…' : '没有匹配的文件' }}</p></div><footer><div class="code-index-summary" role="status" aria-live="polite"><span>{{ indexing ? `${indexProgress.mode} · ${indexProgress.directories} 个目录 · ${indexProgress.files} 个文件` : `${indexedFiles.length} 个文件 · ${indexProgress.mode}` }}{{ indexLimited ? ' · 已达到索引上限，已有结果仍可使用' : '' }}<span v-if="indexError"> · {{ indexError }}</span></span><small>排除 {{ indexProgress.ignored }}<button type="button" :disabled="indexing" @click="indexFiles(true)">重建索引</button></small></div><span>↑ ↓ 选择 · Enter 打开 · Esc 关闭</span></footer></section></div>
+    <CodeBranchMergePreviewDialog v-if="!locked" :model-value="Boolean(pendingMergePreview)" :preview="pendingMergePreview?.preview" @update:model-value="value => { if (!value) closeMergePreview() }" @confirm="confirmPendingMerge" />
   </section>
 </template>
 

@@ -85,6 +85,10 @@ type API struct {
 	shareViewers      map[string]map[string]*shareViewerConnection
 	shareFailures     map[string]shareFailure
 	gitTasks          *gitTaskManager
+	archives          *archiveManager
+	archiveOnce       sync.Once
+	sftpPoolIdle      *sftpPool
+	sftpOnce          sync.Once
 	sessionAgentLocks sync.Map
 	symbolCache       sync.Map
 }
@@ -273,6 +277,10 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/sftp/{hostID}/mkdir", a.sftpMkdir)
 		r.Post("/api/sftp/{hostID}/rename", a.sftpRename)
 		r.Post("/api/sftp/{hostID}/delete", a.sftpDelete)
+		r.Post("/api/sftp/{hostID}/archive", a.sftpArchiveStart)
+		r.Get("/api/sftp/{hostID}/archive", a.sftpArchiveList)
+		r.Get("/api/sftp/{hostID}/archive/{taskID}", a.sftpArchiveTask)
+		r.Post("/api/sftp/{hostID}/archive/{taskID}/cancel", a.sftpArchiveCancel)
 		r.Get("/api/forwards", a.portForwards)
 		r.Post("/api/forwards", a.savePortForward)
 		r.Put("/api/forwards/{id}", a.savePortForward)

@@ -20,17 +20,22 @@ import (
 type cachedAITranscript struct {
 	path     string
 	size     int64
+	consumed int64
 	modified int64
 	checked  time.Time
+	resolved time.Time
 	messages []aiTranscriptMessage
 }
 
 var aiTranscriptCache sync.Map
 
 const (
-	aiTranscriptLimitLines = 600
-	aiTranscriptLimitBytes = 2 << 20
-	aiTranscriptCandidates = 24
+	aiTranscriptLimitLines  = 600
+	aiTranscriptLimitBytes  = 2 << 20
+	aiTranscriptCandidates  = 24
+	aiTranscriptTailBytes   = 1 << 20
+	aiTranscriptDeltaBytes  = 256 << 10
+	aiTranscriptStickyAge   = 3 * time.Minute
 )
 
 type aiTranscriptMessage struct {
@@ -44,7 +49,7 @@ type aiTranscriptMessage struct {
 // Anthropic store display-independent JSONL records under the remote account.
 // Only user/assistant prose is returned; tools, reasoning and system context
 // never enter the mobile transcript.
-func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope string, foreground []string) ([]aiTranscriptMessage, string, error) {
+func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string) ([]aiTranscriptMessage, string, error) {
 	if cli != "codex" && cli != "claude" {
 		return nil, "", errors.New("当前版本仅支持从 Codex 和 Claude Code 的 resume 会话读取消息")
 	}
@@ -53,12 +58,18 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		home = "/root"
 	}
 	resumeID := resumeSessionID(foreground)
+	record = strings.TrimSpace(path.Base(record))
+	if record != "" && !strings.HasSuffix(record, ".jsonl") {
+		record += ".jsonl"
+	}
 	cacheKey := scope + "\x00" + cli + "\x00" + directory
 	if cachedValue, ok := aiTranscriptCache.Load(cacheKey); ok {
 		cached := cachedValue.(cachedAITranscript)
-		if time.Since(cached.checked) < 10*time.Second {
-			if info, statErr := client.Stat(cached.path); statErr == nil && info.Size() == cached.size && info.ModTime().UnixNano() == cached.modified {
-				return cached.messages, cached.path, nil
+		sticky := record != "" && path.Base(cached.path) == record
+		if cached.path != "" && (sticky || (record == "" && time.Since(cached.resolved) < aiTranscriptStickyAge)) {
+			if refreshed, readErr := refreshAITranscript(ctx, client, cached, cli); readErr == nil {
+				aiTranscriptCache.Store(cacheKey, refreshed)
+				return refreshed.messages, refreshed.path, nil
 			}
 		}
 	}
@@ -73,7 +84,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 			if count >= maxFiles || ctx.Err() != nil {
 				return false
 			}
-			if size <= 0 || size > 32<<20 || !strings.HasSuffix(name, ".jsonl") {
+			if size <= 0 || size > 512<<20 || !strings.HasSuffix(name, ".jsonl") {
 				return true
 			}
 			count++
@@ -93,45 +104,164 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 	if len(candidates) > aiTranscriptCandidates {
 		candidates = candidates[:aiTranscriptCandidates]
 	}
-	for index := 0; index < len(candidates); index++ {
-		selected := candidates[index]
-		if resumeID != "" {
-			exact := strings.TrimSuffix(path.Base(selected.path), ".jsonl") == resumeID
-			if !exact && index < len(candidates)-1 {
-				continue
+	// Prefer the session the CLI was resumed with, then the transcript the
+	// client already displays, then the most recently written file. Without
+	// this a second CLI started in the same directory replaces the view.
+	order := make([]int, 0, len(candidates))
+	queued := make([]bool, len(candidates))
+	queue := func(index int) {
+		if index < 0 || index >= len(candidates) || queued[index] {
+			return
+		}
+		queued[index] = true
+		order = append(order, index)
+	}
+	if resumeID != "" {
+		for index := range candidates {
+			if strings.TrimSuffix(path.Base(candidates[index].path), ".jsonl") == resumeID {
+				queue(index)
 			}
-			if !exact {
-				break
-			}
-		}
-		file, openErr := client.Open(selected.path)
-		if openErr != nil {
-			continue
-		}
-		if cli == "codex" && !codexTranscriptMatches(file, directory) {
-			_ = file.Close()
-			continue
-		}
-		if cli == "claude" && !claudeTranscriptMatches(file, directory) {
-			_ = file.Close()
-			continue
-		}
-		if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
-			_ = file.Close()
-			continue
-		}
-		messages, parseErr := parseAITranscript(file, cli, aiTranscriptLimitLines, aiTranscriptLimitBytes)
-		_ = file.Close()
-		if parseErr == nil && len(messages) > 0 {
-			cached := cachedAITranscript{path: selected.path, checked: time.Now(), messages: messages}
-			if info, statErr := client.Stat(selected.path); statErr == nil {
-				cached.size, cached.modified = info.Size(), info.ModTime().UnixNano()
-			}
-			aiTranscriptCache.Store(cacheKey, cached)
-			return messages, selected.path, nil
 		}
 	}
+	if record != "" {
+		for index := range candidates {
+			if path.Base(candidates[index].path) == record {
+				queue(index)
+			}
+		}
+	}
+	for index := range candidates {
+		queue(index)
+	}
+	var lastErr error
+	for _, index := range order {
+		selected := candidates[index]
+		file, openErr := client.Open(selected.path)
+		if openErr != nil {
+			lastErr = openErr
+			continue
+		}
+		matched := false
+		if cli == "codex" {
+			matched = codexTranscriptMatches(file, directory)
+		} else {
+			matched = claudeTranscriptMatches(file, directory)
+		}
+		_ = file.Close()
+		if !matched {
+			continue
+		}
+		messages, consumed, size, modified, readErr := readAITranscriptTail(client, selected.path, cli)
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if len(messages) == 0 {
+			continue
+		}
+		cached := cachedAITranscript{
+			path: selected.path, size: size, consumed: consumed,
+			modified: modified, checked: time.Now(), resolved: time.Now(),
+			messages: messages,
+		}
+		aiTranscriptCache.Store(cacheKey, cached)
+		return messages, selected.path, nil
+	}
+	if lastErr != nil {
+		return nil, "", lastErr
+	}
 	return nil, "", errors.New("CLI resume 会话中没有可读取的对话消息")
+}
+
+// refreshAITranscript re-reads the transcript the client is bound to. An
+// unchanged file is served from cache, appended turns are read as a byte range,
+// and a rewritten file falls back to the tail window.
+func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cachedAITranscript, cli string) (cachedAITranscript, error) {
+	if err := ctx.Err(); err != nil {
+		return cached, err
+	}
+	info, err := client.Stat(cached.path)
+	if err != nil {
+		return cached, err
+	}
+	size, modified := info.Size(), info.ModTime().UnixNano()
+	if size == cached.size && modified == cached.modified && len(cached.messages) > 0 {
+		cached.checked = time.Now()
+		return cached, nil
+	}
+	if cached.consumed > 0 && size > cached.consumed && size-cached.size <= aiTranscriptDeltaBytes {
+		delta, consumed, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli)
+		if readErr == nil {
+			merged := make([]aiTranscriptMessage, 0, len(cached.messages)+len(delta))
+			merged = append(merged, cached.messages...)
+			merged = append(merged, delta...)
+			if len(merged) > aiTranscriptLimitLines {
+				merged = merged[len(merged)-aiTranscriptLimitLines:]
+			}
+			cached.messages, cached.size, cached.consumed = merged, size, consumed
+			cached.modified, cached.checked = modified, time.Now()
+			return cached, nil
+		}
+	}
+	messages, consumed, parsedSize, parsedModified, readErr := readAITranscriptTail(client, cached.path, cli)
+	if readErr != nil {
+		return cached, readErr
+	}
+	cached.messages, cached.size, cached.consumed = messages, parsedSize, consumed
+	cached.modified, cached.checked = parsedModified, time.Now()
+	cached.resolved = time.Now()
+	return cached, nil
+}
+
+// readAITranscriptTail reads the newest part of a transcript. Resume files grow
+// to hundreds of megabytes, so the head of a file is the oldest conversation
+// and must never drive the live view.
+func readAITranscriptTail(client *sftp.Client, name, cli string) ([]aiTranscriptMessage, int64, int64, int64, error) {
+	info, err := client.Stat(name)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	size := info.Size()
+	start := size - aiTranscriptTailBytes
+	if start < 0 {
+		start = 0
+	}
+	messages, consumed, readErr := readAITranscriptWindow(client, name, start, size, cli)
+	if readErr != nil {
+		return nil, 0, size, info.ModTime().UnixNano(), readErr
+	}
+	if len(messages) > aiTranscriptLimitLines {
+		messages = messages[len(messages)-aiTranscriptLimitLines:]
+	}
+	return messages, consumed, size, info.ModTime().UnixNano(), nil
+}
+
+// readAITranscriptWindow parses complete JSONL records in [start, end) and
+// returns the offset just past the last complete record, so a later read can
+// resume from an exact line boundary.
+func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, cli string) ([]aiTranscriptMessage, int64, error) {
+	file, err := client.Open(name)
+	if err != nil {
+		return nil, start, err
+	}
+	defer file.Close()
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return nil, start, err
+	}
+	reader := bufio.NewReaderSize(io.LimitReader(file, end-start), 64<<10)
+	messages := make([]aiTranscriptMessage, 0, 128)
+	consumed := start
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			consumed += int64(len(line))
+			messages = append(messages, parseAITranscriptLine(line[:len(line)-1], cli)...)
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	return messages, consumed, nil
 }
 
 func resumeSessionID(foreground []string) string {
@@ -263,6 +393,15 @@ func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
 	if role != "user" && role != "assistant" {
 		return nil
 	}
+	if flag, _ := record["isSidechain"].(bool); flag {
+		return nil
+	}
+	if flag, _ := record["isMeta"].(bool); flag {
+		return nil
+	}
+	if flag, _ := record["isCompactSummary"].(bool); flag {
+		return nil
+	}
 	message, _ := record["message"].(map[string]any)
 	content := message["content"]
 	text := transcriptText(content, role)
@@ -272,10 +411,35 @@ func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
 	return []aiTranscriptMessage{{ID: "claude:" + stringValue(record["uuid"]), Role: role, Content: text, Timestamp: stringValue(record["timestamp"])}}
 }
 
+// injectedUserText lists the wrappers Codex and Claude Code write around
+// machine generated context. They arrive as user records but are not part of
+// the conversation the terminal is showing.
+var injectedUserText = []string{
+	"<environment_context>",
+	"<user_instructions>",
+	"<turn_aborted>",
+	"<local-command-",
+	"<command-name>",
+	"<command-message>",
+	"<command-args>",
+	"<ide_opened_file>",
+	"<ide_selection>",
+	"# AGENTS.md instructions",
+	"# Context from my IDE setup",
+	"Caveat: The messages below",
+	"This session is being continued from a previous conversation",
+	"[Request interrupted",
+}
+
 func visibleUserText(value string) bool {
 	trimmed := strings.TrimSpace(value)
-	if trimmed == "" || strings.HasPrefix(trimmed, "<environment_context>") || strings.HasPrefix(trimmed, "<turn_aborted>") || strings.HasPrefix(trimmed, "<local-command-") {
+	if trimmed == "" {
 		return false
+	}
+	for _, prefix := range injectedUserText {
+		if strings.HasPrefix(trimmed, prefix) {
+			return false
+		}
 	}
 	return true
 }

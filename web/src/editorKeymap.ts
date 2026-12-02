@@ -2,7 +2,7 @@ export type EditorKeymap = 'phpstorm' | 'vscode';
 export type EditorShortcutAction =
   | 'save' | 'save-all' | 'format' | 'command-palette' | 'quick-open' | 'recent-files'
   | 'definition' | 'references' | 'project-search' | 'files-panel' | 'problems-panel'
-  | 'git-panel' | 'outline' | 'terminal' | 'next-tab' | 'previous-tab' | 'close-tab'
+  | 'git-panel' | 'build-panel' | 'outline' | 'terminal' | 'next-tab' | 'previous-tab' | 'close-tab'
   | 'reopen-tab' | 'markdown-preview' | 'next-problem' | 'previous-problem';
 
 type KeyboardInput = Pick<KeyboardEvent, 'code' | 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
@@ -17,7 +17,7 @@ const shortcuts: Record<EditorKeymap, Partial<Record<EditorShortcutAction, strin
     save: 'Mod+S', 'save-all': 'Mod+Shift+S', format: 'Mod+Alt+L', 'command-palette': 'Mod+Shift+A',
 
     'quick-open': 'Mod+Shift+N', 'recent-files': 'Mod+E', definition: 'Mod+B', references: 'Shift+F12',
-    'project-search': 'Mod+Shift+F', 'files-panel': 'Alt+1', 'problems-panel': 'Alt+6', 'git-panel': 'Alt+9',
+    'project-search': 'Mod+Shift+F', 'files-panel': 'Alt+1', 'problems-panel': 'Alt+6', 'git-panel': 'Alt+9', 'build-panel': 'Mod+Shift+B',
     outline: 'Mod+F12', terminal: 'Mod+`', 'next-tab': 'Mod+Tab', 'previous-tab': 'Mod+Shift+Tab',
     'close-tab': 'Mod+W', 'reopen-tab': 'Mod+Shift+T', 'markdown-preview': 'Mod+Shift+V',
     'next-problem': 'F8', 'previous-problem': 'Shift+F8',
@@ -26,7 +26,7 @@ const shortcuts: Record<EditorKeymap, Partial<Record<EditorShortcutAction, strin
     save: 'Mod+S', 'save-all': 'Mod+K S', format: 'Shift+Alt+F', 'command-palette': 'Mod+Shift+P',
     'quick-open': 'Mod+P', 'recent-files': 'Mod+R', definition: 'F12', references: 'Shift+F12',
     'project-search': 'Mod+Shift+F', 'files-panel': 'Mod+Shift+E', 'problems-panel': 'Mod+Shift+M',
-    'git-panel': 'Mod+Shift+G', outline: 'Mod+Shift+O', terminal: 'Mod+`', 'next-tab': 'Mod+Tab',
+    'git-panel': 'Mod+Shift+G', 'build-panel': 'Mod+Shift+B', outline: 'Mod+Shift+O', terminal: 'Mod+`', 'next-tab': 'Mod+Tab',
     'previous-tab': 'Mod+Shift+Tab', 'close-tab': 'Mod+W', 'reopen-tab': 'Mod+Shift+T',
     'markdown-preview': 'Mod+Shift+V', 'next-problem': 'F8', 'previous-problem': 'Shift+F8',
   },
@@ -90,7 +90,7 @@ export function editorShortcutHelp(keymap: EditorKeymap) {
     ['保存', 'save'], ['保存全部', 'save-all'], ['格式化', 'format'], ['快速打开文件', 'quick-open'],
     ['最近打开', 'recent-files'], ['查找操作', 'command-palette'], ['转到定义', 'definition'],
     ['查找引用', 'references'], ['项目搜索', 'project-search'], ['资源管理器', 'files-panel'],
-    ['问题面板', 'problems-panel'], ['Git 面板', 'git-panel'], ['文件大纲', 'outline'],
+    ['问题面板', 'problems-panel'], ['Git 面板', 'git-panel'], ['构建与发布', 'build-panel'], ['文件大纲', 'outline'],
     ['终端', 'terminal'], ['下一/上一问题', 'next-problem'],
   ].map(([label, action]) => ({ label, keys: shortcutFor(action as EditorShortcutAction, keymap) }));
 }

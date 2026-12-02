@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>方案 A</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#08090b;color:#e8ebf1;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;overflow:hidden}
+.app{display:flex;height:100vh}
+.rail{width:56px;flex:0 0 56px;background:#0a0b0e;border-right:1px solid #1b2027;display:flex;flex-direction:column;align-items:center;padding:10px 0 12px}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#4d7cfe,#7b5cff);display:grid;place-items:center;font-weight:800;font-size:13px;color:#fff;letter-spacing:-.3px;margin-bottom:12px}
+.railgroup{display:flex;flex-direction:column;gap:4px}
+.rico{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;color:#6f7987}
+.rico svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.rico.active{color:#cfe0ff;background:rgba(77,124,254,.16)}
+.railbottom{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:10px}
+.avatar{width:30px;height:30px;border-radius:50%;background:#1b2028;border:1px solid #2a313c;display:grid;place-items:center;font-size:12px;color:#c9d2e0}
+.side{width:288px;flex:0 0 288px;background:#0d0f13;border-right:1px solid #1b2027;display:flex;flex-direction:column;overflow:hidden}
+.sidehead{height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-bottom:1px solid #171b21;color:#c7cfdb}
+.kbd{font:11px/1 ui-monospace,Menlo,monospace;color:#7f8898;border:1px solid #262c35;border-radius:5px;padding:3px 5px;background:#12151a}
+.sidesearch{margin:10px 12px 6px;height:34px;border-radius:8px;background:#14181e;border:1px solid #232932;display:flex;align-items:center;gap:8px;padding:0 10px;color:#6f7987;font-size:12px}
+.sidesearch svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8}
+.sidetools{display:flex;align-items:center;justify-content:space-between;padding:2px 14px 8px;color:#79828f;font-size:11.5px}
+.sidetools b{color:#9aa4b3;font-weight:500}
+.tree{padding:0 6px;overflow:hidden;flex:1}
+.gp{display:flex;align-items:center;gap:7px;height:30px;padding:0 8px;color:#97a1b1;font-size:12px}
+.gp .cv{color:#5d6675;font-size:9px}
+.gp .cnt{margin-left:auto;color:#5f6877;font-size:11px}
+.host{display:flex;gap:9px;align-items:center;height:44px;border-radius:8px;padding:0 8px 0 10px}
+.hico{width:26px;height:26px;border-radius:7px;background:#1b2129;border:1px solid #2a313c;display:grid;place-items:center;font-size:11px;color:#9fb4d8;flex:0 0 26px}
+.hn{font-size:12.5px;color:#dde3ec}
+.hm{font-size:11px;color:#6f7987;margin-top:1px}
+.dot{width:5px;height:5px;border-radius:50%;background:#3ecf8e;display:inline-block;margin-right:5px;vertical-align:1px}
+.main{flex:1;min-width:0;display:flex;flex-direction:column;background:#08090b}
+.tabbar{height:44px;display:flex;align-items:stretch;gap:2px;border-bottom:1px solid #1b2027;background:#0a0b0e;padding-left:6px}
+.tab{display:flex;align-items:center;gap:8px;padding:0 14px;font-size:12.5px;color:#8b94a4;border-right:1px solid #1b2027}
+.tab.active{background:#0d1015;color:#dbe2ec;box-shadow:inset 0 2px 0 #4d7cfe}
+.tab .tx{color:#5f6877;font-size:11px}
+.tabadd{width:38px;display:grid;place-items:center;color:#6f7987;font-size:15px}
+.page{flex:1;display:flex;flex-direction:column;min-height:0}
+.pagetop{padding:18px 24px 0;border-bottom:1px solid #1b2027}
+.searchwrap{display:flex;gap:12px;align-items:center}
+.bigsearch{flex:1;height:46px;border-radius:10px;background:#11151a;border:1px solid rgba(77,124,254,.55);box-shadow:0 0 0 3px rgba(77,124,254,.1);display:flex;align-items:center;gap:10px;padding:0 14px}
+.bigsearch svg{width:17px;height:17px;fill:none;stroke:#6f96ff;stroke-width:1.9}
+.bigsearch .q{font-size:15px;color:#eef2f8;letter-spacing:.2px}
+.bigsearch .caret{width:1px;height:17px;background:#6f96ff;margin-left:-6px}
+.bigsearch .sk{margin-left:auto;font:11px/1 ui-monospace,Menlo,monospace;color:#79828f;border:1px solid #262c35;border-radius:5px;padding:4px 6px}
+.segment{display:flex;background:#11151a;border:1px solid #232932;border-radius:10px;padding:4px;gap:3px;height:46px;align-items:center}
+.segment button{height:34px;border:0;background:transparent;color:#8b94a4;font:12.5px/1 inherit;padding:0 14px;border-radius:7px;display:flex;align-items:center;gap:7px;cursor:default;font-family:inherit}
+.segment button b{font-weight:600;font-size:11px;color:#6f7987;background:#1a1f27;border-radius:4px;padding:1px 5px}
+.segment button.on{background:rgba(77,124,254,.18);color:#cfe0ff;box-shadow:inset 0 0 0 1px rgba(77,124,254,.35)}
+.segment button.on b{background:rgba(77,124,254,.28);color:#dce7ff}
+.chips{display:flex;align-items:center;gap:8px;padding:14px 0 16px;flex-wrap:wrap}
+.chip{height:27px;display:flex;align-items:center;gap:6px;border:1px solid #232932;border-radius:999px;padding:0 11px;color:#8b94a4;font-size:12px;background:#0f1217}
+.chip b{color:#66707f;font-weight:500;font-size:11px}
+.chip.on{background:rgba(77,124,254,.14);border-color:rgba(77,124,254,.4);color:#c9daff}
+.chip.sel{color:#aab4c4}
+.chip .cr{color:#5d6675;font-size:9px;margin-left:1px}
+.vline{width:1px;height:16px;background:#232932;margin:0 2px}
+.chipnote{margin-left:auto;color:#5f6877;font-size:11.5px}
+.body{flex:1;display:flex;min-height:0}
+.list{flex:1;min-width:0;overflow:hidden;padding:8px 10px 0}
+.gh{display:flex;align-items:center;gap:8px;padding:14px 10px 7px;color:#79828f;font-size:11.5px;letter-spacing:.3px}
+.gh b{font-weight:600;color:#98a2b3}
+.gh .cnt{color:#5a6373;font-size:11px;background:#12161c;border:1px solid #1f252e;border-radius:999px;padding:0 7px;line-height:17px}
+.row{display:flex;align-items:center;gap:11px;height:52px;border-radius:9px;padding:0 12px 0 10px;position:relative}
+.row.sel{background:#131a27;box-shadow:inset 0 0 0 1px rgba(77,124,254,.32)}
+.row.sel:before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:#4d7cfe}
+.rico2{width:30px;height:30px;flex:0 0 30px;border-radius:8px;background:#1a2029;border:1px solid #2a313c;display:grid;place-items:center;font-size:10.5px;color:#9db4d9;letter-spacing:.3px}
+.rico2.f{background:#1c2430;color:#9fb8e0}
+.rico2.c{background:#241f2e;color:#c3a8f0}
+.rt{min-width:0}
+.rn{font-size:13px;color:#e6ebf3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm{font-size:11.5px;color:#6f7987;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rm em{font-style:normal;color:#8b94a4}
+.mark{background:rgba(77,124,254,.3);color:#e2ecff;border-radius:3px;padding:0 1px}
+.badge{margin-left:auto;font-size:11px;color:#8ea6cf;background:#141b26;border:1px solid #223046;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.badge.g{color:#79c9a4;background:#121c18;border-color:#1f3529}
+.insp{width:358px;flex:0 0 358px;border-left:1px solid #1b2027;background:#0b0e12;overflow:hidden;position:relative}
+.insphead{display:flex;gap:12px;align-items:center;padding:20px 20px 16px}
+.bigico{width:42px;height:42px;border-radius:11px;background:#1b222c;border:1px solid #2b3340;display:grid;place-items:center;color:#a8c0e8;font-size:13px}
+.iname{font-size:15px;color:#eef2f8}
+.istatus{font-size:11.5px;color:#7f8898;margin-top:3px}
+.secure{display:flex;gap:6px;padding:0 20px 14px}
+.tag{font-size:11px;color:#9aa7bd;background:#141922;border:1px solid #232b37;border-radius:5px;padding:2px 7px}
+.hitbar{margin:0 20px 4px;background:#101722;border:1px solid #1e2b3e;border-radius:8px;padding:9px 11px;font-size:11.5px;color:#8ea6cf;display:flex;align-items:center;gap:8px}
+.hitbar .lv{color:#5f6877}
+.sec{padding:16px 20px 0}
+.sech{font-size:11px;color:#5f6877;letter-spacing:.6px;margin-bottom:8px}
+.kv{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;padding:6px 0;color:#b7c0cf}
+.kv span{color:#6f7987}
+.sess{display:flex;align-items:center;gap:9px;padding:7px 0;font-size:12.5px;color:#c3cbd8}
+.sess .st{width:6px;height:6px;border-radius:50%;background:#3ecf8e}
+.sess .st.d{background:#5a6373}
+.sess .tt{margin-left:auto;color:#5f6877;font-size:11px}
+.act{display:flex;gap:8px;padding:18px 20px}
+.btn{flex:1;height:34px;border-radius:8px;display:grid;place-items:center;font-size:12.5px;background:#151a21;border:1px solid #262d38;color:#b7c0cf}
+.btn.pri{background:#3f6fe8;border-color:#5b86f0;color:#fff}
+.foot{position:absolute;right:20px;bottom:14px;color:#4e5766;font-size:11px}
+</style></head>
+<body>
+<div class="app">
+  <div class="rail">
+    <div class="logo">jx</div>
+    <div class="railgroup">
+      <div class="rico active"><svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.2" rx="1.6"/><rect x="3.5" y="13.8" width="17" height="6.2" rx="1.6"/><path d="M7 7.1h.01M7 16.9h.01"/></svg></div>
+      <div class="rico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8M12 3.6c2.4 2.3 3.7 5.2 3.7 8.4s-1.3 6.1-3.7 8.4c-2.4-2.3-3.7-5.2-3.7-8.4S9.6 5.9 12 3.6z"/></svg></div>
+      <div class="rico"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8L20.4 20.4"/></svg></div>
+      <div class="rico"><svg viewBox="0 0 24 24"><path d="M3.6 7.6a2 2 0 0 1 2-2h3.7l2 2.4h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2H5.6a2 2 0 0 1-2-2z"/></svg></div>
+    </div>
+    <div class="railbottom">
+      <div class="rico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.8v2.1M12 18.1v2.1M4.6 12h2.1M17.3 12h2.1M6.8 6.8l1.5 1.5M15.7 15.7l1.5 1.5M17.2 6.8l-1.5 1.5M8.3 15.7l-1.5 1.5"/></svg></div>
+      <div class="avatar">A</div>
+    </div>
+  </div>
+
+  <aside class="side">
+    <div class="sidehead"><span>主机</span><span class="kbd">⌘K</span></div>
+    <div class="sidesearch"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8L20.4 20.4"/></svg>搜索主机、分组或标签</div>
+    <div class="sidetools"><span><b>12</b> 台主机</span><span style="letter-spacing:6px;color:#5f6877">✕ ◉ ＋</span></div>
+    <div class="tree">
+      <div class="gp"><span class="cv">▾</span>生产环境<span class="cnt">5</span></div>
+      <div class="host"><div class="hico">生</div><div><div class="hn">生产网关</div><div class="hm"><span class="dot"></span>SSH · 10.24.8.5</div></div></div>
+      <div class="host"><div class="hico">生</div><div><div class="hn">生产数据库</div><div class="hm"><span class="dot"></span>SSH · 10.24.8.16</div></div></div>
+      <div class="host"><div class="hico">生</div><div><div class="hn">生产应用 01</div><div class="hm"><span class="dot"></span>SSH · 10.24.8.21</div></div></div>
+      <div class="host"><div class="hico">生</div><div><div class="hn">生产应用 02</div><div class="hm"><span class="dot"></span>SSH · 10.24.8.22</div></div></div>
+      <div class="host"><div class="hico">生</div><div><div class="hn">生产缓存</div><div class="hm"><span class="dot"></span>SSH · 10.24.8.30</div></div></div>
+      <div class="gp"><span class="cv">▾</span>预发布<span class="cnt">2</span></div>
+      <div class="host"><div class="hico">预</div><div><div class="hn">预发布数据库</div><div class="hm"><span class="dot"></span>SSH · 10.24.9.16</div></div></div>
+      <div class="host"><div class="hico">预</div><div><div class="hn">预发布应用服务器</div><div class="hm"><span class="dot"></span>SSH · staging.internal</div></div></div>
+      <div class="gp"><span class="cv">▸</span>测试<span class="cnt">1</span></div>
+      <div class="gp"><span class="cv">▸</span>基础设施<span class="cnt">2</span></div>
+      <div class="gp"><span class="cv">▸</span>监控<span class="cnt">1</span></div>
+      <div class="gp"><span class="cv">▸</span>演示<span class="cnt">1</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="tabbar">
+      <div class="tab active">⌕ 搜索 · 生产 <span class="tx">✕</span></div>
+      <div class="tab">生产数据库</div>
+      <div class="tabadd">＋</div>
+    </div>
+    <div class="page">
+      <div class="pagetop">
+        <div class="searchwrap">
+          <div class="bigsearch">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.4"/><path d="M15.8 15.8L20.4 20.4"/></svg>
+            <span class="q">生产</span><span class="caret"></span>
+            <span class="sk">Esc 清除</span>
+          </div>
+          <div class="segment">
+            <button>本服 <b>12</b></button>
+            <button class="on">全服 <b>48</b></button>
+          </div>
+        </div>
+        <div class="chips">
+          <div class="chip on">全部 <b>34</b></div>
+          <div class="chip">主机 <b>9</b></div>
+          <div class="chip">文件 <b>18</b></div>
+          <div class="chip">命令 <b>5</b></div>
+          <div class="chip">内网 Web <b>2</b></div>
+          <div class="vline"></div>
+          <div class="chip sel">分组：全部 <span class="cr">▾</span></div>
+          <div class="chip sel">标签：全部 <span class="cr">▾</span></div>
+          <div class="chip sel">排序：相关度 <span class="cr">▾</span></div>
+          <div class="chipnote">48 台主机 · 已扫描 12 台在线主机</div>
+        </div>
+      </div>
+      <div class="body">
+        <div class="list">
+          <div class="gh"><b>连接主机</b><span class="cnt">9</span><span style="color:#4e5766">按分组</span></div>
+          <div class="row sel">
+            <div class="rico2">DB</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>数据库</div><div class="rm">SSH · 10.24.8.16 · 生产环境 / 华东 / 数据库 · <em>展开全部命中</em></div></div>
+            <div class="badge">名称 · IP · 标签</div>
+          </div>
+          <div class="row">
+            <div class="rico2">DB</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>缓存</div><div class="rm">SSH · 10.24.8.30 · 生产环境 / 华东 / 中间件 · 标签 Redis</div></div>
+            <div class="badge">IP 命中</div>
+          </div>
+          <div class="row">
+            <div class="rico2">APP</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>应用 01</div><div class="rm">SSH · 10.24.8.21 · 生产环境 / 华东 / 应用集群 · 在线</div></div>
+            <div class="badge">名称 命中</div>
+          </div>
+          <div class="row">
+            <div class="rico2">APP</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>应用 02</div><div class="rm">SSH · 10.24.8.22 · 生产环境 / 华东 / 应用集群 · 在线</div></div>
+            <div class="badge">名称 命中</div>
+          </div>
+          <div class="row">
+            <div class="rico2">GW</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>网关</div><div class="rm">SSH · 10.24.8.5 · 生产环境 / 华东 / 入口 · 延迟 12ms</div></div>
+            <div class="badge">名称 命中</div>
+          </div>
+
+          <div class="gh"><b>文件 · 全服</b><span class="cnt">18</span><span style="color:#4e5766">按主机聚合</span></div>
+          <div class="row">
+            <div class="rico2 f">CNF</div>
+            <div class="rt"><div class="rn">my.cnf</div><div class="rm"><span class="mark">生产</span>数据库 · /etc/mysql/my.cnf · 3 处内容命中 · 2 天前</div></div>
+            <div class="badge">内容命中</div>
+          </div>
+          <div class="row">
+            <div class="rico2 f">LOG</div>
+            <div class="rt"><div class="rn">error.log</div><div class="rm"><span class="mark">生产</span>数据库 · /var/log/mysql/error.log · 12 处 · 4 小时前</div></div>
+            <div class="badge">内容命中</div>
+          </div>
+          <div class="row">
+            <div class="rico2 f">YML</div>
+            <div class="rt"><div class="rn"><span class="mark">生产</span>环境配置</div><div class="rm"><span class="mark">生产</span>应用 01 · /opt/app/config/production.yaml · 1 处 · 昨天</div></div>
+            <div class="badge">文件名命中</div>
+          </div>
+
+          <div class="gh"><b>历史命令</b><span class="cnt">5</span></div>
+          <div class="row">
+            <div class="rico2 c">$</div>
+            <div class="rt"><div class="rn">systemctl restart mysql</div><div class="rm"><span class="mark">生产</span>数据库 · 2026-12-01 22:14 · deploy</div></div>
+            <div class="badge g">可再执行</div>
+          </div>
+        </div>
+
+        <div class="insp">
+          <div class="insphead">
+            <div class="bigico">DB</div>
+            <div><div class="iname">生产数据库</div><div class="istatus"><span class="dot"></span>在线 · SSH 22 · 延迟 18ms</div></div>
+          </div>
+          <div class="secure"><span class="tag">生产</span><span class="tag">MySQL</span><span class="tag">P0</span><span class="tag">核心</span></div>
+          <div class="hitbar"><span>命中 3 处</span><span class="lv">名称 · IP · 标签</span></div>
+          <div class="sec">
+            <div class="sech">连接信息</div>
+            <div class="kv"><span>地址</span><b>10.24.8.16</b></div>
+            <div class="kv"><span>用户</span><b>deploy</b></div>
+            <div class="kv"><span>分组</span><b>生产环境 / 华东 / 数据库</b></div>
+            <div class="kv"><span>最近连接</span><b>2 小时前</b></div>
+          </div>
+          <div class="sec">
+            <div class="sech">最近会话</div>
+            <div class="sess"><span class="st"></span>deploy@prod-db<span class="tt">2 小时前</span></div>
+            <div class="sess"><span class="st d"></span>tmux · prod-db<span class="tt">昨天</span></div>
+          </div>
+          <div class="sec">
+            <div class="sech">快捷操作</div>
+          </div>
+          <div class="act">
+            <div class="btn pri">连接 ↵</div>
+            <div class="btn">SFTP</div>
+            <div class="btn">复制 IP</div>
+          </div>
+          <div class="foot">↑↓ 选择 · ↵ 打开 · ⇥ 切到全服</div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body></html>

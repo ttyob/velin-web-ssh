@@ -2,7 +2,7 @@ import type { CodeLanguageId } from "./codeLanguageDetection";
 import type { EditorIndent } from "./editorPreferences";
 import type { FloatingPanelBounds } from "./floatingPanel";
 export type WorkspaceDocumentState = { path: string; line: number; column: number; scroll: number; language?: CodeLanguageId; indent?: EditorIndent; markdownPreview?: boolean; /** Legacy localStorage draft removed after IndexedDB migration. */ draft?: string; saved?: string; version?: string };
-export type WorkspaceState = { documents: WorkspaceDocumentState[]; activePath: string; panel: 'files' | 'search' | 'git' | 'outline' | 'problems' | 'references'; panelOpen: boolean; width: number; gitView: 'list' | 'tree'; expanded: string[]; terminalOpen: boolean; terminalHeight: number; terminalBounds?: FloatingPanelBounds; commitMessage: string };
+export type WorkspaceState = { documents: WorkspaceDocumentState[]; activePath: string; panel: 'files' | 'search' | 'git' | 'build' | 'outline' | 'problems' | 'references'; panelOpen: boolean; width: number; gitView: 'list' | 'tree'; expanded: string[]; terminalOpen: boolean; terminalHeight: number; terminalBounds?: FloatingPanelBounds; commitMessage: string };
 export function workspaceStateKey(userID: string, hostID: string, root: string) { return `velin-code-workspace:v2:${encodeURIComponent(userID)}:${encodeURIComponent(hostID)}:${encodeURIComponent(root)}`; }
 export function loadWorkspaceState(key: string): Partial<WorkspaceState> {
   try {

@@ -59,4 +59,17 @@ class TerminalPort {
     }
     onMessage?.call(message);
   }
+
+  /// Renderer → controller. The renderer lives in this isolate and cannot know
+  /// the binding generation, so the port stamps it instead of the page echoing
+  /// it back. Without this helpers such as `rendered` and `input` are dropped
+  /// by [receive]'s envelope check and the session never finishes syncing.
+  void emit(Map<String, dynamic> message) {
+    onMessage?.call({
+      'version': 1,
+      ...message,
+      'sessionID': sessionID,
+      'generation': generation,
+    });
+  }
 }

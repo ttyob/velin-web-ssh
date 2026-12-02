@@ -286,6 +286,30 @@ const mappedBackups = mapMergeConflictBackups([conflictBackup], { mapPos: positi
 assert.deepEqual(mappedBackups[0].current, { from: 7, to: 23 })
 assert.equal(takeMergeConflictBackup(mappedBackups, 9)?.index, 0)
 console.log('PASS: floating terminal boundaries and resize anchors; indentation detection and line ending conversion; actionable Git failure hints')
+const { baseSegments, conflictLayout, lineCount, locateBlocks, mapBaseRange } = await loadModule(new URL('../src/gitMergeDiff.ts', import.meta.url))
+const markerDoc = 'head\n<<<<<<< HEAD\ncurrent\n=======\nincoming\n>>>>>>> feature\ntail\n'
+const markerLayout = conflictLayout(markerDoc, { from: 5, to: 59, left: 'current\n', right: 'incoming\n' })
+assert.deepEqual(markerLayout, {
+  start: { from: 5, to: 18 },
+  ours: { from: 18, to: 26 },
+  separator: { from: 26, to: 34 },
+  theirs: { from: 34, to: 43 },
+  end: { from: 43, to: 59 },
+})
+const baseLayoutDoc = '<<<<<<< HEAD\na\n||||||| base\nb\n=======\nc\n>>>>>>> t\n'
+const baseLayout = conflictLayout(baseLayoutDoc, { from: 0, to: baseLayoutDoc.length, left: 'a\n', right: 'c\n' })
+assert.deepEqual(baseLayout.ours, { from: 13, to: 15 })
+assert.deepEqual(baseLayout.separator, { from: 30, to: 38 })
+assert.deepEqual(baseLayout.theirs, { from: 38, to: 40 })
+assert.deepEqual(locateBlocks('x\nfoo\ny\nfoo\n', ['foo\n', 'foo\n']), [{ from: 2, to: 6 }, { from: 8, to: 12 }])
+assert.equal(locateBlocks('x\nfoo\n', ['missing\n'])[0], undefined)
+assert.equal(lineCount('a\nb\n'), 2)
+assert.equal(lineCount(''), 0)
+const renameChunk = { fromA: 2, toA: 4, fromB: 2, toB: 5, changes: [] }
+assert.deepEqual(mapBaseRange([renameChunk], { from: 2, to: 4 }), { from: 2, to: 5 })
+assert.deepEqual(mapBaseRange([renameChunk], { from: 0, to: 6 }), { from: 0, to: 7 })
+assert.deepEqual(baseSegments([renameChunk], [{ fromA: 4, toA: 6, fromB: 5, toB: 7, changes: [] }]), [{ from: 2, to: 6 }])
+console.log('PASS: merge conflict layout folding, block locating and base-anchored alignment')
 const { editorShortcutAction, editorShortcutChordAction, editorShortcutPrefix, shortcutFor } = await loadModule(new URL('../src/editorKeymap.ts', import.meta.url))
 assert.equal(editorShortcutAction({ code: 'KeyS', key: 's', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }, 'phpstorm'), 'save')
 assert.equal(editorShortcutAction({ code: 'F12', key: 'F12', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }, 'phpstorm'), 'outline')
@@ -301,3 +325,99 @@ assert.equal(nextRefreshDelay({ online: true, visible: true, failures: 0, idleMi
 assert.equal(nextRefreshDelay({ online: true, visible: true, failures: 2, idleMilliseconds: 0 }), 18000)
 assert.equal(isNetworkFailure(new TypeError('Failed to fetch')), true)
 console.log('PASS: adaptive editor refresh and network retry backoff')
+const { parseYaml, parseGithubWorkflow, parseGitlabPipeline, detectPipeline, buildRunCommand, parseLogLocation, ciProvider, normalizeRemote, ciWebURL, jobScript, parsePipelineConfig, remoteTriggerCommand } = await loadModule(new URL('../src/buildPipeline.ts', import.meta.url))
+const workflowText = [
+  'name: CI',
+  'on: [push, pull_request]',
+  'env:',
+  '  NODE_ENV: production',
+  'jobs:',
+  '  build:',
+  '    runs-on: ubuntu-latest',
+  '    env:',
+  '      FOO: bar',
+  '    steps:',
+  '      - uses: actions/checkout@v4',
+  '      - name: Build',
+  '        working-directory: web',
+  '        run: |',
+  '          npm ci',
+  '          npm run build',
+  '  test:',
+  '    runs-on: ubuntu-latest',
+  '    continue-on-error: true',
+  '    steps:',
+  '      - run: npm test',
+].join('\n')
+const workflowDoc = parseYaml(workflowText)
+assert.equal(workflowDoc.name, 'CI')
+assert.deepEqual(workflowDoc.on, ['push', 'pull_request'])
+assert.equal(workflowDoc.jobs.build.steps[1].run, 'npm ci\nnpm run build\n')
+const github = parseGithubWorkflow('.github/workflows/ci.yml', workflowText)
+assert.equal(github.provider, 'github')
+assert.equal(github.jobs.length, 2)
+assert.equal(github.jobs[0].runnable, true)
+assert.equal(github.jobs[0].stage, '构建')
+assert.deepEqual(github.jobs[0].env, { NODE_ENV: 'production', FOO: 'bar' })
+assert.deepEqual(github.jobs[0].commands, [{ run: 'npm ci\nnpm run build\n', cwd: 'web' }])
+assert.equal(github.jobs[1].allowFailure, true)
+assert.equal(github.jobs[1].stage, '测试')
+const gitlabText = [
+  'stages: [build, test, deploy]',
+  'variables:',
+  '  GLOBAL: \'1\'',
+  '.setup:',
+  '  before_script:',
+  '    - echo setup',
+  'build:',
+  '  extends: .setup',
+  '  stage: build',
+  '  script:',
+  '    - npm ci',
+  '    - npm run build',
+  'deploy:',
+  '  stage: deploy',
+  '  script: ./deploy.sh',
+  '  environment: production',
+].join('\n')
+const gitlab = parseGitlabPipeline('.gitlab-ci.yml', gitlabText)
+assert.equal(gitlab.jobs.length, 2)
+const gitlabBuild = gitlab.jobs.find(job => job.name === 'build')
+assert.equal(gitlabBuild.runnable, true)
+assert.equal(gitlabBuild.stage, '构建')
+assert.deepEqual(gitlabBuild.commands.map(command => command.run), ['echo setup', 'npm ci', 'npm run build'])
+assert.deepEqual(gitlabBuild.env, { GLOBAL: '1' })
+const gitlabDeploy = gitlab.jobs.find(job => job.stage === '发布')
+assert.equal(gitlabDeploy.confirm, true)
+assert.deepEqual(gitlabDeploy.commands, [{ run: './deploy.sh' }])
+const custom = parsePipelineConfig(JSON.stringify({ jobs: [{ name: '部署', stage: '发布', commands: ['echo deploy'] }, { name: '构建', commands: [{ run: 'npm run build', cwd: 'web' }] }] }))
+assert.equal(custom.error, '')
+assert.equal(custom.pipeline.jobs[0].confirm, true)
+assert.equal(custom.pipeline.jobs[1].stage, '构建')
+assert.equal(custom.pipeline.jobs[1].commands[0].cwd, 'web')
+const detected = detectPipeline(['package.json', 'package-lock.json', 'go.mod'], JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' } }))
+assert.equal(detected.jobs.length, 4)
+assert.deepEqual([...new Set(detected.jobs.map(job => job.stage))].sort(), ['构建', '测试'])
+assert.equal(detectPipeline([], undefined), null)
+const runCommand = buildRunCommand('echo hi\n', 'abc/123')
+assert.equal(runCommand.file, '/tmp/velin-pipeline-abc123')
+assert.match(runCommand.command, /setsid sh -c/)
+assert.match(runCommand.cancel, /kill -TERM -/)
+const script = jobScript({ id: 'x', name: 'x', stage: '构建', commands: [{ run: 'npm test', cwd: 'web' }], env: { A: 'b c' }, notes: [], runnable: true }, '/srv/app')
+assert.match(script, /cd '\/srv\/app'/)
+assert.match(script, /export A='b c'/)
+assert.match(script, /cd '\/srv\/app\/web'/)
+assert.deepEqual(parseLogLocation('src/app.ts:12:5: error'), { path: 'src/app.ts', line: 12, column: 5 })
+assert.deepEqual(parseLogLocation('at foo (/srv/app/web/src/a.vue:3)'), { path: '/srv/app/web/src/a.vue', line: 3, column: 1 })
+assert.equal(parseLogLocation('see https://example.com/a.ts:4'), null)
+assert.equal(parseLogLocation('done in 12ms'), null)
+assert.equal(normalizeRemote('git@github.com:acme/repo.git'), 'https://github.com/acme/repo')
+assert.equal(normalizeRemote('ssh://git@gitlab.com/acme/repo.git'), 'https://gitlab.com/acme/repo')
+assert.equal(ciProvider('git@github.com:acme/repo.git'), 'github')
+assert.equal(ciProvider('https://gitlab.example.com/acme/repo'), 'gitlab')
+assert.equal(ciWebURL('git@github.com:acme/repo.git', 'github'), 'https://github.com/acme/repo/actions')
+assert.equal(ciWebURL('https://gitlab.com/acme/repo.git', 'gitlab'), 'https://gitlab.com/acme/repo/-/pipelines')
+assert.match(remoteTriggerCommand(github, 'dev', 'r1').commands[0].run, /gh workflow run 'ci.yml' --ref 'dev'/)
+assert.match(remoteTriggerCommand(gitlab, 'dev', 'r1').commands[0].run, /glab ci run --branch 'dev'/)
+assert.equal(remoteTriggerCommand({ id: 'd', source: 'detected', title: 'x', jobs: [], warnings: [] }, 'dev', 'r1'), null)
+console.log('PASS: GitHub Actions and GitLab CI pipeline parsing, local run commands and log locations')

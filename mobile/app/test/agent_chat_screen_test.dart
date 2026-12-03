@@ -1105,6 +1105,104 @@ ${List.filled(30, '正文内容，包含 `inline` 和 **强调**。').join('\n\n
     expect(find.textContaining('示例 AI 会话', findRichText: true), findsOneWidget);
     expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
   });
+
+  testWidgets(
+    'restored user prompts survive the first transcript reconciliation',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = AiConversationStore(
+        await SharedPreferences.getInstance(),
+        'restored-user',
+      );
+      await store.saveChat('s1', {
+        'transcriptRecord': 'session.jsonl',
+        'messages': [
+          {
+            'id': 'u1',
+            'role': 'user',
+            'content': '请检查登录流程',
+            'transcriptID': 'u1',
+          },
+          {
+            'id': 'a1',
+            'role': 'assistant',
+            'content': '正在检查',
+            'transcriptID': 'a1',
+          },
+        ],
+      });
+      Map<String, dynamic>? firstQuery;
+      final api = _ConversationApi((path, query) async {
+        if (path.endsWith('/stream')) {
+          firstQuery ??= query;
+          return {
+            'changed': true,
+            'signature': 'same-record',
+            'record': 'session.jsonl',
+            'turnState': 'idle',
+            'replace': true,
+            'messages': [
+              {'id': 'a1', 'role': 'assistant', 'content': '正在检查'},
+            ],
+          };
+        }
+        return {'available': true, 'label': 'Codex', 'cli': 'codex'};
+      });
+
+      await tester.pumpWidget(_liveScreen(store, api, _session));
+      await tester.pumpAndSettle();
+
+      expect(firstQuery, isNot(contains('record')));
+      expect(firstQuery, isNot(contains('after')));
+      expect(find.text('请检查登录流程', findRichText: true), findsOneWidget);
+      expect(find.text('正在检查', findRichText: true), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'legacy snapshot bodies and attachment-only messages stay visible',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = AiConversationStore(
+        await SharedPreferences.getInstance(),
+        'legacy-body',
+      );
+      await store.saveChat('s1', {
+        'messages': [
+          {'role': 'user', 'text': '旧格式正文'},
+          {
+            'role': 'user',
+            'content': [
+              {'type': 'input_text', 'text': '块格式正文'},
+            ],
+          },
+          {
+            'role': 'user',
+            'content': '',
+            'attachments': [
+              {
+                'name': 'screen.png',
+                'remotePath': '/project/clipboard/screen.png',
+                'size': 12,
+              },
+            ],
+          },
+          {'role': 'user', 'content': ''},
+        ],
+      });
+
+      await tester.pumpWidget(_screen(store));
+      await tester.pumpAndSettle();
+
+      expect(find.text('旧格式正文', findRichText: true), findsOneWidget);
+      expect(find.text('块格式正文', findRichText: true), findsOneWidget);
+      expect(find.text('screen.png'), findsOneWidget);
+      expect(find.text('附件消息（历史正文未保存）'), findsOneWidget);
+      expect(find.text('这条历史消息没有可显示的正文'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
 
 Widget _liveScreen(

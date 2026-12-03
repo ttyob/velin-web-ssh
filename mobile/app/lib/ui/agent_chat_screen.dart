@@ -94,27 +94,77 @@ class _ChatMessage {
         .where((role) => role.name == roleName)
         .firstOrNull;
     if (role == null) return null;
-    if (role == _ChatRole.user &&
-        isInjected(value['content'] as String? ?? '')) {
+    final primary = _contentText(value['content'], role);
+    final content = cleanContent(
+      primary.trim().isNotEmpty
+          ? primary
+          : _contentText(
+              value['text'] ?? value['message'] ?? value['body'],
+              role,
+            ),
+    );
+    final sendError = value['sendError'] as String? ?? '';
+    final attachments = (value['attachments'] as List? ?? const [])
+        .map(_Attachment.fromJson)
+        .whereType<_Attachment>()
+        .toList();
+    if (role == _ChatRole.user && isInjected(content)) {
       return null;
     }
     // Older builds stored a separate terminal transcript. It is intentionally
     // excluded from the unified model conversation.
     if (value['mode'] == 'cli') return null;
+    // A blank row with only a timestamp is not useful. Keep attachment-only
+    // and failed-send records, but drop snapshots whose body was lost.
+    if (content.isEmpty && attachments.isEmpty && sendError.isEmpty) {
+      return null;
+    }
     return _ChatMessage(
       role,
-      value['content'] as String? ?? '',
+      content,
       timestamp: value['timestamp'] as String? ?? '',
       model: value['model'] as String? ?? '',
       tokens: (value['tokens'] as num?)?.toInt(),
       transcriptID: value['transcriptID'] as String? ?? '',
-      sendError: value['sendError'] as String? ?? '',
-      attachments: (value['attachments'] as List? ?? const [])
-          .map(_Attachment.fromJson)
-          .whereType<_Attachment>()
-          .toList(),
+      sendError: sendError,
+      attachments: attachments,
     );
   }
+
+  /// Local snapshots changed shape over time. Accept the current string body,
+  /// the old text/message aliases and serialized content-block arrays so a
+  /// restored prompt never turns into an empty timestamp-only card.
+  static String _contentText(Object? value, _ChatRole role) {
+    if (value is String) return value;
+    if (value is List) {
+      final parts = <String>[];
+      for (final item in value) {
+        final text = _contentText(item, role);
+        if (text.trim().isNotEmpty) parts.add(text);
+      }
+      return parts.join('\n\n');
+    }
+    if (value is Map) {
+      final type = value['type'];
+      if (type is String && type.isNotEmpty) {
+        final allowed = role == _ChatRole.user
+            ? const {'text', 'input_text'}
+            : const {'text', 'output_text'};
+        if (!allowed.contains(type)) return '';
+      }
+      for (final key in const ['text', 'content', 'message', 'body']) {
+        final text = _contentText(value[key], role);
+        if (text.trim().isNotEmpty) return text;
+      }
+    }
+    return '';
+  }
+
+  static String cleanContent(String value) => value
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll('\u0000', '')
+      .trim();
 
   /// Codex and Claude Code store injected context (environment blocks,
   /// AGENTS.md instructions, slash-command echoes) as user records. None of it
@@ -150,9 +200,14 @@ class _ChatMessage {
         : value['role'] == 'assistant'
         ? _ChatRole.assistant
         : null;
-    final content = value['content'] as String? ?? '';
+    final content = cleanContent(
+      _contentText(
+        value.containsKey('content') ? value['content'] : value['text'],
+        role ?? _ChatRole.assistant,
+      ),
+    );
     final id = value['id'] as String? ?? '';
-    if (role == null || content.trim().isEmpty || id.isEmpty) return null;
+    if (role == null || content.isEmpty || id.isEmpty) return null;
     if (role == _ChatRole.user && isInjected(content)) return null;
     return _ChatMessage(
       role,
@@ -210,6 +265,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
   String _transcriptSignature = '';
   int? _transcriptRefreshGeneration, _connectingGeneration;
   String _transcriptRecord = '';
+  String _restoredRecord = '';
   bool _transcriptReconciled = false;
   bool busy = false;
   bool _canceling = false;
@@ -345,6 +401,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
       _stopCliPolling();
       _transcriptSignature = '';
       _transcriptRecord = '';
+      _restoredRecord = '';
       _transcriptReconciled = false;
       _invalidReported = false;
       busy = false;
@@ -398,11 +455,16 @@ class AgentChatScreenState extends State<AgentChatScreen>
         savedAttachments.map(_Attachment.fromJson).whereType<_Attachment>(),
       );
     }
+    // Keep the saved record as a comparison hint only. It is deliberately not
+    // sent as the first request cursor: the terminal may now be running a
+    // different CLI in the same directory. Once the server resolves the
+    // current record, a mismatch still clears the stale bubbles.
+    _restoredRecord = saved['transcriptRecord'] as String? ?? '';
     // Resolve the current terminal's CLI again on entry. An older client may
     // have saved a record belonging to another CLI in the same directory.
     if (widget.demo) {
       _transcriptSignature = saved['transcriptSignature'] as String? ?? '';
-      _transcriptRecord = saved['transcriptRecord'] as String? ?? '';
+      _transcriptRecord = _restoredRecord;
     }
   }
 
@@ -582,11 +644,12 @@ class AgentChatScreenState extends State<AgentChatScreen>
     }
     _transcriptRefreshGeneration = generation;
     try {
+      final firstRefresh = !_transcriptReconciled;
       final value = await activeGateway.conversationTranscript(
         since: _transcriptSignature,
-        record: _transcriptRecord,
+        record: firstRefresh ? '' : _transcriptRecord,
         activitySince: _activitySignature,
-        after: !_transcriptReconciled
+        after: firstRefresh
             ? ''
             : messages
                       .where((m) => m.transcriptID.isNotEmpty)
@@ -596,7 +659,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
       );
       if (!mounted || generation != _generation) return;
       _pollFailures = 0;
-      final firstRefresh = !_transcriptReconciled;
       if (_loading || _syncError.isNotEmpty || firstRefresh) {
         setState(() {
           _loading = false;
@@ -630,10 +692,11 @@ class AgentChatScreenState extends State<AgentChatScreen>
           .toList();
       final signature = value['signature'] as String? ?? '';
       final record = value['record'] as String? ?? '';
+      final previousRecord = firstRefresh ? _restoredRecord : _transcriptRecord;
       final recordChanged =
           record.isNotEmpty &&
-          (firstRefresh ||
-              _transcriptRecord.isNotEmpty && record != _transcriptRecord);
+          previousRecord.isNotEmpty &&
+          record != previousRecord;
       if (signature.isEmpty ||
           (signature == _transcriptSignature && !recordChanged)) {
         return;
@@ -660,6 +723,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
         final previousCount = messages.length;
         messages.removeWhere(
           (message) =>
+              message.role == _ChatRole.assistant &&
               message.transcriptID.isNotEmpty &&
               !ids.contains(message.transcriptID),
         );
@@ -1659,9 +1723,8 @@ class AgentChatScreenState extends State<AgentChatScreen>
 
   Widget _bubble(_ChatMessage message) {
     final user = message.role == _ChatRole.user;
-    final long =
-        message.content.length > 1800 ||
-        '\n'.allMatches(message.content).length > 24;
+    final content = message.content.trim();
+    final long = content.length > 1800 || '\n'.allMatches(content).length > 24;
     final expanded = _expandedMessages.contains(message.localID);
     Duration? responseTime;
     final at = DateTime.tryParse(message.timestamp);
@@ -1684,9 +1747,11 @@ class AgentChatScreenState extends State<AgentChatScreen>
       if (message.tokens != null) '${message.tokens} tokens',
       if (responseTime != null) '响应 ${responseTime.inSeconds} 秒',
     ].join(' · ');
-    final markdown = long && !expanded
+    final markdown = content.isEmpty
         ? null
-        : wrapLongMarkdownLines(message.content);
+        : long && !expanded
+        ? null
+        : wrapLongMarkdownLines(content);
     return GestureDetector(
       onLongPress: () => _messageMenu(message),
       child: Align(
@@ -1744,12 +1809,75 @@ class AgentChatScreenState extends State<AgentChatScreen>
                     ),
                   ],
                   Expanded(
-                    child: markdown == null
-                        ? Text(
-                            message.content.substring(
-                              0,
-                              message.content.length.clamp(0, 1800),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (message.attachments.isNotEmpty) ...[
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final item in message.attachments)
+                                GestureDetector(
+                                  onTap: () => _openRemotePath(item.remotePath),
+                                  child: Container(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 220,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: V.bg.withValues(alpha: .45),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: V.line.withValues(alpha: .65),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.attach_file,
+                                          size: 13,
+                                          color: V.muted,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            item.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: V.text,
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (content.isNotEmpty) const SizedBox(height: 8),
+                        ],
+                        if (content.isEmpty)
+                          Text(
+                            message.attachments.isEmpty
+                                ? '这条历史消息没有可显示的正文'
+                                : '附件消息（历史正文未保存）',
+                            style: TextStyle(
+                              color: V.muted,
+                              fontSize: 12,
+                              height: 1.45,
                             ),
+                          )
+                        else if (markdown == null)
+                          Text(
+                            content.substring(0, content.length.clamp(0, 1800)),
                             maxLines: 12,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1758,7 +1886,8 @@ class AgentChatScreenState extends State<AgentChatScreen>
                               fontSize: 14,
                             ),
                           )
-                        : MobileMarkdown(
+                        else
+                          MobileMarkdown(
                             data: markdown,
                             selectable: false,
                             onOpenPath: _openRemotePath,
@@ -1766,6 +1895,8 @@ class AgentChatScreenState extends State<AgentChatScreen>
                                 ? null
                                 : _previewCodeReplacement,
                           ),
+                      ],
+                    ),
                   ),
                 ],
               ),

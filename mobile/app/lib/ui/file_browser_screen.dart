@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/models.dart';
 import '../core/remote_api.dart';
@@ -12,6 +13,15 @@ import 'code_editor_screen.dart';
 import 'native_tool_surface.dart';
 import 'remote_file_icon.dart';
 import 'theme.dart';
+import '../tools/transfer_task_center.dart';
+import 'task_center_screen.dart';
+import 'workspace_file_actions.dart';
+
+class _BrowserMemory {
+  String directory = '';
+  bool showHidden = false;
+  final offsets = <String, double>{};
+}
 
 class RemoteFileEntry {
   final String name, path, mode;
@@ -47,11 +57,13 @@ class FileBrowserScreen extends StatefulWidget {
   final RemoteApi api;
   final RemoteHost host;
   final RemoteSession session;
+  final String? initialPath;
   const FileBrowserScreen({
     super.key,
     required this.api,
     required this.host,
     required this.session,
+    this.initialPath,
   });
 
   @override
@@ -63,16 +75,92 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   bool loading = true, showHidden = false, emptyDirectory = false;
   String directory = '', error = '';
   CancelToken? _cancel;
+  static final _memories = Expando<Map<String, _BrowserMemory>>();
+  late final _BrowserMemory _memory;
+  late final TransferTaskCenter _center;
+  final _scroll = ScrollController();
+  List<RemoteFileEntry> _shown = [];
+  String get _preferenceKey =>
+      'sftp.browser.${widget.api.base}|${widget.api.account}|${widget.host.id}|${widget.session.id}';
+
+  void _filter() {
+    _shown = showHidden
+        ? entries
+        : entries.where((e) => !e.name.startsWith('.')).toList();
+  }
 
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    final memories = _memories[widget.api] ??= {};
+    _memory = memories.putIfAbsent(
+      '${widget.host.id}/${widget.session.id}',
+      _BrowserMemory.new,
+    );
+    showHidden = _memory.showHidden;
+    _center = TransferTaskCenter.of(widget.api);
+    unawaited(
+      _center.restoreArchives(widget.session).catchError((Object _) {}),
+    );
+    _scroll.addListener(_rememberOffset);
+    unawaited(_restore());
+  }
+
+  Future<void> _restore() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final raw = preferences.getString(_preferenceKey);
+      if (_memory.directory.isEmpty && raw != null) {
+        final saved = jsonDecode(raw) as Map;
+        _memory.directory = saved['directory'] as String? ?? '';
+        _memory.showHidden = saved['hidden'] == true;
+        final offsets = saved['offsets'];
+        if (offsets is Map) {
+          for (final entry in offsets.entries) {
+            if (entry.value is num) {
+              _memory.offsets['${entry.key}'] = (entry.value as num).toDouble();
+            }
+          }
+        }
+      }
+    } catch (_) {
+      /* A damaged preference must not block browsing. */
+    }
+    if (!mounted) return;
+    showHidden = _memory.showHidden;
+    final initial = widget.initialPath;
+    await _load(
+      initial != null && initial.startsWith('/')
+          ? initial
+          : (_memory.directory.isEmpty ? null : _memory.directory),
+    );
+  }
+
+  Future<void> _persist() async {
+    final key = _preferenceKey;
+    final value = jsonEncode({
+      'directory': _memory.directory,
+      'hidden': _memory.showHidden,
+      'offsets': _memory.offsets,
+    });
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(key, value);
+    } catch (_) {}
+  }
+
+  void _rememberOffset() {
+    if (_scroll.hasClients && directory.isNotEmpty) {
+      _memory.offsets[directory] = _scroll.offset;
+    }
   }
 
   @override
   void dispose() {
     _cancel?.cancel();
+    _rememberOffset();
+    unawaited(_persist());
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -100,6 +188,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   }
 
   Future<void> _load([String? target]) async {
+    _rememberOffset();
     _cancel?.cancel();
     final cancel = CancelToken();
     _cancel = cancel;
@@ -129,19 +218,31 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
               return a.name.toLowerCase().compareTo(b.name.toLowerCase());
             });
       if (!mounted || cancel.isCancelled) return;
+      final resolved = map['path'] as String? ?? path;
+      final restoreOffset = _memory.offsets[resolved] ?? 0;
       setState(() {
-        directory = map['path'] as String? ?? path;
+        directory = resolved;
         entries = list;
+        _memory.directory = directory;
+        _filter();
         loading = false;
       });
+      unawaited(_persist());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients && !cancel.isCancelled) {
+          _scroll.jumpTo(
+            restoreOffset.clamp(0, _scroll.position.maxScrollExtent),
+          );
+        }
+      });
     } on DioException catch (e) {
-      if (CancelToken.isCancel(e) || !mounted) return;
+      if (CancelToken.isCancel(e) || cancel.isCancelled || !mounted) return;
       setState(() {
         error = '目录读取失败：${e.message ?? e.error}';
         loading = false;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && !cancel.isCancelled) {
         setState(() {
           error = '目录读取失败：$e';
           loading = false;
@@ -170,34 +271,60 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   }
 
   Future<void> _open(RemoteFileEntry file) async {
-    if (file.directory) {
-      await _load(file.path);
-      return;
-    }
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(title: Text(file.name), subtitle: Text(file.path)),
-            ListTile(
-              leading: const Icon(Icons.edit_note_rounded),
-              title: const Text('在代码编辑器中打开'),
-              subtitle: Text(
-                file.size > 2 * 1024 * 1024
-                    ? '文件较大，编辑器仍会由服务端限制'
-                    : '保留现有原生编辑器工作区',
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(title: Text(file.name), subtitle: Text(file.path)),
+              if (!file.directory)
+                ListTile(
+                  leading: const Icon(Icons.edit_note_rounded),
+                  title: const Text('在代码编辑器中打开'),
+                  subtitle: Text(
+                    file.size > 2 * 1024 * 1024
+                        ? '文件较大，编辑器仍会由服务端限制'
+                        : '保留现有原生编辑器工作区',
+                  ),
+                  onTap: () => Navigator.pop(sheet, 'edit'),
+                ),
+              if (!file.directory)
+                ListTile(
+                  leading: const Icon(Icons.download_rounded),
+                  title: const Text('下载'),
+                  onTap: () => Navigator.pop(sheet, 'download'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.terminal),
+                title: const Text('在终端定位'),
+                onTap: () => Navigator.pop(sheet, 'terminal'),
               ),
-              onTap: () => Navigator.pop(sheet, 'edit'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.download_rounded),
-              title: const Text('下载'),
-              onTap: () => Navigator.pop(sheet, 'download'),
-            ),
-            const SizedBox(height: 10),
-          ],
+              ListTile(
+                leading: const Icon(Icons.auto_awesome),
+                title: const Text('添加到 AI'),
+                onTap: () => Navigator.pop(sheet, 'ai'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.archive_outlined),
+                title: const Text('压缩为 tar.gz'),
+                onTap: () => Navigator.pop(sheet, 'compress'),
+              ),
+              if (!file.directory)
+                ListTile(
+                  leading: const Icon(Icons.unarchive_outlined),
+                  title: const Text('解压到当前目录'),
+                  onTap: () => Navigator.pop(sheet, 'extract'),
+                ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('删除'),
+                onTap: () => Navigator.pop(sheet, 'delete'),
+              ),
+              const SizedBox(height: 10),
+            ],
+          ),
         ),
       ),
     );
@@ -206,7 +333,74 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       await _openEditor(file.path);
     } else if (action == 'download') {
       await _download(file);
+    } else if (action == 'terminal') {
+      await WorkspaceFileActions.locateInTerminal(
+        context,
+        api: widget.api,
+        host: widget.host,
+        session: widget.session,
+        path: file.path,
+        directory: file.directory,
+      );
+    } else if (action == 'ai') {
+      await WorkspaceFileActions.addToAi(
+        context,
+        api: widget.api,
+        host: widget.host,
+        session: widget.session,
+        path: file.path,
+      );
+    } else if (action == 'delete') {
+      await _delete(file);
+    } else if (action == 'compress' || action == 'extract') {
+      await _archive(file, action);
     }
+  }
+
+  Future<void> _tasks() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => TaskCenterScreen(center: _center)),
+    );
+    if (mounted) await _load(directory.isEmpty ? null : directory);
+  }
+
+  Future<void> _archive(RemoteFileEntry file, String action) async {
+    var confirmed = false;
+    if (action == 'extract') {
+      confirmed =
+          await showDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: const Text('解压到当前目录？'),
+              content: const Text('压缩包中的同名文件可能覆盖远端文件。'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('确认解压'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+      if (!confirmed || !mounted) return;
+    }
+    _center.archive(
+      session: widget.session,
+      request: {
+        'action': action,
+        'directory': directory,
+        'paths': [file.path],
+        if (action == 'compress') 'name': '${file.name}.tar.gz',
+        'format': 'tar.gz',
+      },
+      overwriteConfirmed: confirmed,
+    );
+    await _tasks();
   }
 
   Future<void> _openEditor(String path) async {
@@ -225,28 +419,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   }
 
   Future<void> _download(RemoteFileEntry file) async {
-    try {
-      final bytes = await widget.api.requestBytes(
-        '/api/sftp/${widget.host.id}/download',
-        query: {'path': file.path, 'session': widget.session.id},
-      );
-      final saved = await FilePicker.platform.saveFile(
-        dialogTitle: '保存远端文件',
-        fileName: file.name,
-        bytes: Uint8List.fromList(bytes),
-      );
-      if (mounted && saved != null) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('文件已保存')));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('下载失败：$e')));
-      }
-    }
+    _center.download(session: widget.session, path: file.path);
+    await _tasks();
   }
 
   Future<void> _upload() async {
@@ -261,20 +435,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         final file = File(entry.path!);
         final target =
             '${directory.replaceFirst(RegExp(r'/+$'), '')}/${entry.name}';
-        await widget.api.upload(
-          widget.session,
-          target,
-          file,
-          CancelToken(),
-          (_, __) {},
-        );
+        _center.upload(session: widget.session, path: target, file: file);
       }
-      await _load(directory);
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('上传完成')));
-      }
+      await _tasks();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -350,11 +513,21 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     await _load(directory);
   }
 
+  Future<void> _guard(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('文件操作失败：$e')));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final shown = entries
-        .where((file) => showHidden || !file.name.startsWith('.'))
-        .toList();
+    final shown = _shown;
     return NativeToolSurface(
       title: '文件与目录',
       subtitle: directory.isEmpty ? widget.host.name : directory,
@@ -363,8 +536,18 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       onRefresh: () => _load(directory.isEmpty ? null : directory),
       actions: [
         IconButton(
+          tooltip: '任务中心',
+          onPressed: _tasks,
+          icon: const Icon(Icons.sync_alt),
+        ),
+        IconButton(
           tooltip: '显示隐藏文件',
-          onPressed: () => setState(() => showHidden = !showHidden),
+          onPressed: () => setState(() {
+            showHidden = !showHidden;
+            _memory.showHidden = showHidden;
+            _filter();
+            unawaited(_persist());
+          }),
           icon: Icon(
             showHidden
                 ? Icons.visibility_off_outlined
@@ -374,8 +557,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         ),
         PopupMenuButton<String>(
           onSelected: (value) async {
-            if (value == 'new') await _mkdir();
-            if (value == 'upload') await _upload();
+            if (value == 'new') await _guard(_mkdir);
+            if (value == 'upload') await _guard(_upload);
           },
           itemBuilder: (_) => const [
             PopupMenuItem(value: 'new', child: Text('新建目录')),
@@ -418,6 +601,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                         : '这里没有可见文件。',
                   )
                 : ListView.separated(
+                    controller: _scroll,
                     padding: const EdgeInsets.only(bottom: 16),
                     itemCount: shown.length,
                     separatorBuilder: (_, __) => Divider(
@@ -446,23 +630,15 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
                               : '${_formatSize(file.size)}${file.modifiedAt == null ? '' : ' · ${file.modifiedAt!.toString().substring(0, 16)}'}',
                           style: TextStyle(fontSize: 10, color: V.muted),
                         ),
-                        trailing: file.directory
-                            ? const Icon(Icons.chevron_right_rounded, size: 20)
-                            : PopupMenuButton<String>(
-                                onSelected: (value) {
-                                  if (value == 'delete') {
-                                    unawaited(_delete(file));
-                                  }
-                                },
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text('删除'),
-                                  ),
-                                ],
-                              ),
-                        onTap: () => _open(file),
-                        onLongPress: () => _delete(file),
+                        trailing: IconButton(
+                          tooltip: '文件操作',
+                          icon: const Icon(Icons.more_vert),
+                          onPressed: () => _guard(() => _open(file)),
+                        ),
+                        onTap: () => _guard(
+                          () => file.directory ? _load(file.path) : _open(file),
+                        ),
+                        onLongPress: () => _guard(() => _open(file)),
                       );
                     },
                   ),

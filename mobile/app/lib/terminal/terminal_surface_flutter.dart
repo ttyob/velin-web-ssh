@@ -21,6 +21,8 @@ class TerminalSurface extends StatefulWidget {
 class _TerminalSurfaceState extends State<TerminalSurface> {
   static const double _minFontSize = 10;
   static const double _maxFontSize = 28;
+  static const double _minZoom = 1;
+  static const double _maxZoom = 4;
   static const double _lineHeight = 1.25;
   static const EdgeInsets _padding = EdgeInsets.fromLTRB(10, 8, 10, 16);
 
@@ -46,13 +48,16 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
   int _reportedRows = 0;
   final Map<int, Offset> _pointers = <int, Offset>{};
   double _pinchStart = 0;
-  double _pinchFontSize = 13;
+  double _pinchZoom = 1;
+  Offset _pinchAnchor = Offset.zero;
+  double _zoom = 1;
+  Offset _pan = Offset.zero;
+  Size _viewport = Size.zero;
   Offset? _tapOrigin;
   DateTime? _tapStartedAt;
   Offset? _lastTap;
   DateTime? _lastTapAt;
   Timer? _clipboardTimer;
-  Timer? _fontTimer;
   double _measuredFor = -1;
   double _measuredCell = 8;
   bool _resizeScheduled = false;
@@ -197,7 +202,14 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         return;
       case 'fit':
       case 'knob':
+        return;
       case 'zoomReset':
+        if (_zoom != _minZoom || _pan != Offset.zero) {
+          setState(() {
+            _zoom = _minZoom;
+            _pan = Offset.zero;
+          });
+        }
         return;
     }
   }
@@ -253,42 +265,67 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
       _tapStartedAt = DateTime.now();
     }
     _pointers[event.pointer] = event.localPosition;
-    if (_pointers.length == 2) {
-      _pinchStart = _pointerDistance();
-      _pinchFontSize = _fontSize;
-    }
+    if (_pointers.length == 2) _beginPinch();
   }
 
   void _pointerMove(PointerMoveEvent event) {
     if (!_pointers.containsKey(event.pointer)) return;
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length != 2 || _pinchStart <= 0) return;
-    final distance = _pointerDistance();
-    if (distance <= 0) return;
-    final next = (_pinchFontSize * distance / _pinchStart).clamp(
-      _minFontSize,
-      _maxFontSize,
-    );
-    if ((next - _fontSize).abs() < 0.2) return;
-    setState(() => _fontSize = next);
+    _applyPinch();
   }
 
   void _pointerUp(PointerEvent event) {
     _pointers.remove(event.pointer);
     if (_pointers.isEmpty) _settleTap(event);
     if (_pointers.length < 2) _pinchStart = 0;
-    if (_pointers.isEmpty) {
-      _fontTimer?.cancel();
-      _fontTimer = Timer(const Duration(milliseconds: 450), () {
-        if (!mounted) return;
-        _emit({'type': 'fontSizeChanged', 'size': _fontSize});
-      });
-    }
   }
 
-  /// Double tap keeps the old shortcut for one-handed use; the pinch above
-  /// stays the precise control. Both run off raw pointer events so xterm's own
-  /// scroll and selection gestures keep working.
+  /// A pinch scales the painted canvas. The grid, the PTY columns and the
+  /// font metrics stay put, which is how the WebView build scaled `#mount`.
+  /// Panning rides along with the two fingers so a zoomed view can be moved
+  /// without stealing single finger selection and scrolling from xterm.
+  void _beginPinch() {
+    _pinchStart = _pointerDistance();
+    _pinchZoom = _zoom;
+    _pinchAnchor = (_pointerCenter() - _pan) / _zoom;
+  }
+
+  void _applyPinch() {
+    final distance = _pointerDistance();
+    if (distance <= 0) return;
+    final next = (_pinchZoom * distance / _pinchStart).clamp(
+      _minZoom,
+      _maxZoom,
+    );
+    final pan = _pointerCenter() - _pinchAnchor * next;
+    setState(() {
+      _zoom = next;
+      _pan = _clampPan(pan);
+    });
+  }
+
+  void _setZoom(double zoom, {Offset? anchor}) {
+    final next = zoom.clamp(_minZoom, _maxZoom);
+    final point = anchor ?? Offset(_viewport.width / 2, _viewport.height / 2);
+    final content = (point - _pan) / _zoom;
+    setState(() {
+      _zoom = next;
+      _pan = _clampPan(point - content * next);
+    });
+  }
+
+  /// Keeps the scaled canvas covering the viewport instead of letting it be
+  /// dragged out of sight, matching the scroll bounds of the WebView build.
+  Offset _clampPan(Offset pan) {
+    final dx = math.min(0.0, _viewport.width - _viewport.width * _zoom);
+    final dy = math.min(0.0, _viewport.height - _viewport.height * _zoom);
+    return Offset(pan.dx.clamp(dx, 0.0), pan.dy.clamp(dy, 0.0));
+  }
+
+  /// Double tap toggles the canvas between fit and 2x around the finger, the
+  /// one-handed shortcut kept from the WebView build. Pinch stays the precise
+  /// control; both run off raw pointers so xterm keeps its own gestures.
   void _settleTap(PointerEvent event) {
     final origin = _tapOrigin;
     final startedAt = _tapStartedAt;
@@ -310,12 +347,10 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         (last - event.localPosition).distance < 28) {
       _lastTap = null;
       _lastTapAt = null;
-      final next = _fontSize >= 18
-          ? 12.0
-          : (_fontSize + 2).clamp(_minFontSize, _maxFontSize);
-      _setFont(next);
-      _fontTimer?.cancel();
-      _emit({'type': 'fontSizeChanged', 'size': _fontSize});
+      _setZoom(
+        _zoom > _minZoom + .01 ? _minZoom : 2,
+        anchor: event.localPosition,
+      );
       return;
     }
     _lastTap = event.localPosition;
@@ -326,6 +361,12 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
     final values = _pointers.values.toList(growable: false);
     if (values.length < 2) return 0;
     return (values[0] - values[1]).distance;
+  }
+
+  Offset _pointerCenter() {
+    final values = _pointers.values.toList(growable: false);
+    if (values.length < 2) return Offset.zero;
+    return (values[0] + values[1]) / 2;
   }
 
   /// xterm measures its cell from the paragraph of the terminal style, so the
@@ -487,13 +528,46 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
   @override
   void dispose() {
     _clipboardTimer?.cancel();
-    _fontTimer?.cancel();
     widget.port.unbind();
     _scroll.dispose();
     _controller.removeListener(_selectionChanged);
     _controller.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// Paints the terminal at [_zoom] without touching the grid, so a pinch
+  /// never resizes the PTY. The transform lands after layout, and the clip
+  /// keeps the scaled canvas inside the viewport while it is panned.
+  Widget _canvas(BoxConstraints constraints, Widget view) {
+    _viewport = Size(constraints.maxWidth, constraints.maxHeight);
+    final content = _fitWidth
+        ? view
+        : SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: _selectionMode
+                ? const NeverScrollableScrollPhysics()
+                : null,
+            child: SizedBox(
+              width: math.max(
+                constraints.maxWidth,
+                _term.viewWidth * _cellWidth + _padding.horizontal + 2,
+              ),
+              height: constraints.maxHeight,
+              child: view,
+            ),
+          );
+    if (_zoom == _minZoom && _pan == Offset.zero) return content;
+    return ClipRect(
+      child: Transform.translate(
+        offset: _pan,
+        child: Transform.scale(
+          scale: _zoom,
+          alignment: Alignment.topLeft,
+          child: content,
+        ),
+      ),
+    );
   }
 
   @override
@@ -521,22 +595,7 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         onPointerMove: _pointerMove,
         onPointerUp: _pointerUp,
         onPointerCancel: _pointerUp,
-        child: _fitWidth
-            ? view
-            : SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                physics: _selectionMode
-                    ? const NeverScrollableScrollPhysics()
-                    : null,
-                child: SizedBox(
-                  width: math.max(
-                    constraints.maxWidth,
-                    _term.viewWidth * _cellWidth + _padding.horizontal + 2,
-                  ),
-                  height: constraints.maxHeight,
-                  child: view,
-                ),
-              ),
+        child: _canvas(constraints, view),
       );
     },
   );

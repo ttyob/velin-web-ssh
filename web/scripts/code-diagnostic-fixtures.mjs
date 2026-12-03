@@ -6,6 +6,7 @@ import { yaml } from '@codemirror/lang-yaml'
 import { css } from '@codemirror/lang-css'
 import { go } from '@codemirror/lang-go'
 import { python } from '@codemirror/lang-python'
+import { php } from '@codemirror/lang-php'
 import { readFile } from 'node:fs/promises'
 import ts from 'typescript'
 
@@ -21,6 +22,7 @@ const languages = {
   css: css(),
   go: go(),
   python: python(),
+  php: php(),
 }
 
 export const { diagnosticCoverage, jsonDiagnostics } = diagnostics

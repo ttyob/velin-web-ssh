@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show ImageFilter;
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -21,6 +22,9 @@ import 'host_editor.dart';
 import 'service_profiles_screen.dart';
 import 'web_services_screen.dart';
 import 'terminal_screen.dart';
+import 'performance_screen.dart';
+import 'task_center_screen.dart';
+import '../tools/transfer_task_center.dart';
 import 'theme.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -56,6 +60,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int tab = 0, filter = 0;
   final GlobalKey<AgentChatScreenState> _aiChatKey = GlobalKey();
   Timer? poll;
+  bool _foreground = true, _loadInFlight = false;
+  String _dataSignature = '';
+  final _workspaceBucket = PageStorageBucket();
+  Timer? _workspaceSave;
+  String get _workspaceKey => 'mobile.workspace.$scope';
+
+  void _saveWorkspace() {
+    unawaited(
+      widget.preferences.setString(
+        _workspaceKey,
+        jsonEncode({
+          'filter': filter,
+          'search': search,
+          'searchOpen': searchOpen,
+        }),
+      ),
+    );
+  }
+
+  static const _fontSizes = <double>[12, 13, 14, 15, 16, 18];
   String? _aiSessionID;
   bool _aiValidated = false;
   AiConversationCapability? _aiCapability;
@@ -66,16 +90,49 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _aiChromeVisible = true;
   int _previousTab = 0;
   String get scope => '${widget.api?.base}|${widget.api?.account ?? 'demo'}';
+
+  /// Pinch sizing and older builds can leave a free-form value or an unknown
+  /// palette id behind; the dropdowns snap to an option they actually offer
+  /// so opening settings never trips over saved state.
+  static double _nearestFontSize(double value) => _fontSizes.reduce(
+    (a, b) => (a - value).abs() <= (b - value).abs() ? a : b,
+  );
+
+  String get _terminalTheme {
+    final saved = widget.preferences.getString('mobile.terminalTheme') ?? '';
+    return terminalPalettes.containsKey(saved) ? saved : 'graphite';
+  }
+
   AiConversationStore get _aiStore =>
       AiConversationStore(widget.preferences, scope);
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    try {
+      final saved = jsonDecode(
+        widget.preferences.getString(_workspaceKey) ?? '{}',
+      );
+      if (saved is Map) {
+        filter = saved['filter'] == 2 ? 2 : 0;
+        search = saved['search'] as String? ?? '';
+        searchOpen = saved['searchOpen'] == true;
+        searchController.text = search;
+      }
+    } catch (_) {}
     _aiSessionID = _aiStore.boundSessionID;
     _load();
     poll = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      if (!mounted ||
+          !_foreground ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (tab == 1 && _aiSessionID != null) {
+        // The conversation tab keeps its own transcript poll; refreshing the
+        // whole session list here only rebuilt the page under the chat.
+        _validateAiBinding(showNotice: true);
+      } else {
         _load(silent: true);
       }
     });
@@ -93,6 +150,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     poll?.cancel();
+    _workspaceSave?.cancel();
+    _saveWorkspace();
     searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -100,6 +159,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       _load(silent: true);
       if (tab == 1 && _aiSessionID != null) {
@@ -109,7 +169,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _load({bool silent = false}) async {
-    if (widget.user['sessionLocked'] == true) return;
+    if (widget.user['sessionLocked'] == true || _loadInFlight) return;
+    _loadInFlight = true;
+    final activeApi = widget.api;
     if (!silent) setState(() => busy = true);
     try {
       if (widget.demo) {
@@ -123,10 +185,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           widget.api!.sessions(),
           widget.api!.hosts(),
         ]);
-        sessions = data[0] as List<RemoteSession>;
-        hosts = data[1] as List<RemoteHost>;
+        if (!mounted || activeApi != widget.api) return;
+        final nextSessions = data[0] as List<RemoteSession>;
+        final nextHosts = data[1] as List<RemoteHost>;
+        final signature = jsonEncode([
+          nextSessions
+              .map(
+                (s) => [
+                  s.id,
+                  s.hostID,
+                  s.name,
+                  s.mode,
+                  s.status,
+                  s.error,
+                  s.createdAt?.toIso8601String(),
+                ],
+              )
+              .toList(),
+          nextHosts
+              .map(
+                (h) => [
+                  h.id,
+                  h.name,
+                  h.address,
+                  h.username,
+                  h.directory,
+                  h.protocol,
+                  h.config,
+                ],
+              )
+              .toList(),
+        ]);
+        if (_dataSignature != signature) {
+          sessions = nextSessions;
+          hosts = nextHosts;
+          _dataSignature = signature;
+          if (mounted) setState(() {});
+        }
       }
-      if (mounted) setState(() => error = '');
+      if (mounted && error.isNotEmpty) setState(() => error = '');
       if (mounted &&
           _aiSessionID != null &&
           tab == 1 &&
@@ -136,7 +233,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) setState(() => error = '$e');
     } finally {
-      if (mounted) setState(() => busy = false);
+      _loadInFlight = false;
+      if (mounted && busy) setState(() => busy = false);
     }
   }
 
@@ -329,6 +427,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return false;
     }
     if (_aiValidating) return true;
+    final activeApi = widget.api;
     _aiValidating = true;
     AiConversationCapability? capability;
     String? reason;
@@ -340,18 +439,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         reason = capability.reason;
       }
     } on ApiFailure catch (error) {
+      if (error.status == 0 ||
+          error.status >= 500 ||
+          error.status == 429 ||
+          error.status == 401 ||
+          error.status == 403) {
+        // A temporary outage or expired login does not delete a saved binding.
+        return false;
+      }
       reason = error.status == 404 || error.code == 'session_not_attached'
           ? '终端连接已断开'
           : error.message;
     } catch (error) {
-      reason = '$error';
+      return false;
+    } finally {
+      _aiValidating = false;
     }
-    _aiValidating = false;
+    if (!mounted || activeApi != widget.api || _aiSessionID != session.id) {
+      return false;
+    }
     if (reason == null) {
-      if (mounted) {
+      final next = capability;
+      // The 15s poll revalidates the binding; only rebuild the page when the
+      // capability actually moved, otherwise every check repaints the tab.
+      final unchanged =
+          _aiValidated &&
+          next != null &&
+          _aiCapability?.available == next.available &&
+          _aiCapability?.label == next.label;
+      if (mounted && !unchanged) {
         setState(() {
           _aiValidated = true;
-          _aiCapability = capability;
+          _aiCapability = next;
         });
       }
       if (mounted && _aiInvalidNoticeShown) {
@@ -1142,7 +1261,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             initialCapability: _aiCapability,
             onContentStateChanged: _setAiContent,
             onChromeVisibilityChanged: _setAiChromeVisible,
-            onChangeSession: _chooseAiSession,
             onSessionInvalid: (reason) async {
               await _invalidateAiBinding(reason, showNotice: true);
             },
@@ -1323,7 +1441,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await File(old).delete();
         } catch (_) {}
       }
-      await FilePicker.platform.clearTemporaryFiles();
     } catch (e) {
       if (mounted) notice(context, '图片无法使用，请换一张试试');
     }
@@ -1518,11 +1635,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             style: TextStyle(color: V.muted, fontSize: 12),
           ),
           trailing: DropdownButton<double>(
-            value: widget.preferences.getDouble('mobile.fontSize') ?? 13,
+            value: _nearestFontSize(
+              widget.preferences.getDouble('mobile.fontSize') ?? 13,
+            ),
             dropdownColor: V.surface,
             underline: const SizedBox.shrink(),
             style: TextStyle(color: V.accent, fontFamily: V.mono),
-            items: [12.0, 13.0, 14.0, 15.0, 16.0, 18.0]
+            items: _fontSizes
                 .map(
                   (v) =>
                       DropdownMenuItem(value: v, child: Text('${v.toInt()}')),
@@ -1544,9 +1663,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             style: TextStyle(color: V.muted, fontSize: 12),
           ),
           trailing: DropdownButton<String>(
-            value:
-                widget.preferences.getString('mobile.terminalTheme') ??
-                'graphite',
+            value: _terminalTheme,
             dropdownColor: V.surface,
             underline: const SizedBox.shrink(),
             style: TextStyle(color: V.accent, fontFamily: V.mono),
@@ -1571,6 +1688,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ]),
       _group('本地数据', [
+        if (widget.api != null)
+          ListenableBuilder(
+            listenable: TransferTaskCenter.of(widget.api!),
+            builder: (context, _) {
+              final center = TransferTaskCenter.of(widget.api!);
+              return ListTile(
+                leading: const Icon(Icons.downloading_rounded),
+                title: const Text('任务中心'),
+                subtitle: Text('${center.activeCount} 个任务进行中 · 上传、下载、压缩和解压'),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => TaskCenterScreen(center: center),
+                  ),
+                ),
+              );
+            },
+          ),
+        SwitchListTile(
+          title: const Text('流畅模式'),
+          subtitle: const Text('减少毛玻璃和背景装饰，降低绘制负担'),
+          value: V.reduceEffects,
+          onChanged: (value) async {
+            await widget.preferences.setBool('mobile.reduceEffects', value);
+            V.select(reducedEffects: value);
+            if (mounted) setState(() {});
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.speed_rounded),
+          title: const Text('性能诊断'),
+          subtitle: const Text('采样帧耗时和内存，定位卡顿场景'),
+          onTap: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute(builder: (_) => const PerformanceScreen()),
+          ),
+        ),
         ListTile(
           leading: Icon(Icons.cleaning_services_outlined, color: V.yellow),
           title: const Text('清理本地草稿与最近记录'),
@@ -1611,7 +1765,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       const SizedBox(height: 32),
       Center(
         child: Text(
-          '✦ Jeex Terminal · 0.1.2 ✦',
+          '✦ Jeex Terminal · 0.1.15 ✦',
           style: TextStyle(
             color: V.muted,
             fontSize: 11,
@@ -1644,7 +1798,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           GestureDetector(
             key: ValueKey('filter-$value'),
             behavior: HitTestBehavior.opaque,
-            onTap: () => setState(() => filter = value),
+            onTap: () {
+              setState(() => filter = value);
+              _saveWorkspace();
+            },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -1779,6 +1936,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       child: ClipRRect(
         borderRadius: BorderRadius.circular(30),
         child: BackdropFilter(
+          enabled: !V.reduceEffects,
           filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -1996,7 +2154,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     key: const ValueKey('session-search'),
                     controller: searchController,
                     autofocus: true,
-                    onChanged: (value) => setState(() => search = value),
+                    onChanged: (value) {
+                      setState(() => search = value);
+                      _workspaceSave?.cancel();
+                      _workspaceSave = Timer(
+                        const Duration(milliseconds: 350),
+                        _saveWorkspace,
+                      );
+                    },
                     decoration: InputDecoration(
                       hintText: tab == 2 ? '搜索主机' : '搜索会话或主机',
                       prefixIcon: const Icon(Icons.search, size: 18),
@@ -2023,17 +2188,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               Expanded(
-                child: tab < 3 && busy && sessions.isEmpty && error.isEmpty
-                    ? const Center(
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : [
-                        _sessionList,
-                        _aiConversation,
-                        _hostList,
-                        _proxy,
-                        _settings,
-                      ][tab](),
+                child: PageStorage(
+                  bucket: _workspaceBucket,
+                  child: KeyedSubtree(
+                    key: PageStorageKey('home:$scope:$tab'),
+                    child: tab < 3 && busy && sessions.isEmpty && error.isEmpty
+                        ? const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : [
+                            _sessionList,
+                            _aiConversation,
+                            _hostList,
+                            _proxy,
+                            _settings,
+                          ][tab](),
+                  ),
+                ),
               ),
             ],
           ),

@@ -11,7 +11,12 @@ await import('./git-trace.mjs')
 
 async function loadModule(path) {
   const source = await readFile(path, 'utf8')
-  const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
+  let output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
+  if (output.includes('./nativeEditorStorage')) {
+    const dependency = await readFile(new URL('../src/nativeEditorStorage.ts', import.meta.url), 'utf8')
+    const compiled = ts.transpileModule(dependency, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText
+    output = output.replace('./nativeEditorStorage', `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
+  }
   return import(`data:text/javascript;base64,${Buffer.from(output).toString('base64')}`)
 }
 

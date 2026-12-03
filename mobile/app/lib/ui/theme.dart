@@ -137,6 +137,7 @@ abstract final class V {
 
   static String _customPath = '';
   static double _dim = .5;
+  static bool reduceEffects = false;
 
   /// User-chosen backdrop photo (when selected and still on disk).
   static File? get customImage {
@@ -155,7 +156,9 @@ abstract final class V {
     String? backdrop, {
     String? file,
     double? dim,
+    bool? reducedEffects,
   }) {
+    reduceEffects = reducedEffects ?? reduceEffects;
     _customPath = file ?? _customPath;
     _dim = (dim ?? _dim).clamp(0.0, .9);
     _palette = palettes.firstWhere(
@@ -170,12 +173,14 @@ abstract final class V {
     String? backdrop,
     String? file,
     double? dim,
+    bool? reducedEffects,
   }) {
     restore(
       palette ?? _palette.id,
       backdrop ?? _backdrop,
       file: file,
       dim: dim,
+      reducedEffects: reducedEffects,
     );
     revision.value++;
   }
@@ -426,6 +431,7 @@ class SoftPanel extends StatelessWidget {
       child: ClipPath(
         clipper: ShapeBorderClipper(shape: shape),
         child: BackdropFilter(
+          enabled: !V.reduceEffects,
           filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
           child: Material(
             color: V.surface.withValues(alpha: .66),
@@ -524,7 +530,7 @@ class Scene extends StatelessWidget {
     fit: StackFit.expand,
     children: [
       DecoratedBox(decoration: BoxDecoration(color: V.bg)),
-      if (V.customImage != null)
+      if (!V.reduceEffects && V.customImage != null)
         Positioned.fill(
           child: IgnorePointer(
             child: AnimatedSwitcher(
@@ -542,7 +548,7 @@ class Scene extends StatelessWidget {
             ),
           ),
         )
-      else if (V.artAsset != null)
+      else if (!V.reduceEffects && V.artAsset != null)
         Positioned.fill(
           child: IgnorePointer(
             child: AnimatedSwitcher(
@@ -659,6 +665,7 @@ class _Toast extends StatelessWidget {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(22),
                   child: BackdropFilter(
+                    enabled: !V.reduceEffects,
                     filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
                     child: DecoratedBox(
                       decoration: BoxDecoration(

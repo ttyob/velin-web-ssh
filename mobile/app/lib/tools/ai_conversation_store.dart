@@ -16,6 +16,10 @@ class AiConversationStore {
   String get bindingKey => '${keyPrefix}binding.$scope';
   String chatKey(String sessionID) => '${keyPrefix}chat.$scope.$sessionID';
   String get recentKey => '${keyPrefix}binding-recent.$scope';
+  String get inputKey => '${keyPrefix}enter-sends.$scope';
+  bool get enterSends => preferences.getBool(inputKey) ?? true;
+  Future<void> setEnterSends(bool value) =>
+      preferences.setBool(inputKey, value);
 
   String? get recentSessionID {
     final raw = preferences.getString(recentKey);
@@ -71,7 +75,11 @@ class AiConversationStore {
   Future<void> clearScope() async {
     final prefix = '${keyPrefix}chat.$scope.';
     for (final key in preferences.getKeys().where(
-      (key) => key == bindingKey || key.startsWith(prefix) || key == recentKey,
+      (key) =>
+          key == bindingKey ||
+          key.startsWith(prefix) ||
+          key == recentKey ||
+          key == inputKey,
     )) {
       await preferences.remove(key);
     }

@@ -77,6 +77,11 @@ assert((await syntaxTreeDiagnostics('package main\nfunc main( {', 'go', '/repo/m
 assert.deepEqual(await syntaxTreeDiagnostics('value = [1, 2, 3]\nprint(f"{value[0]}")\n', 'python', '/repo/a.py'), [])
 assert((await syntaxTreeDiagnostics('def broken(:\n  return [1]\n', 'python', '/repo/a.py')).length > 0)
 
+assert.deepEqual(await syntaxTreeDiagnostics("<?php foreach ($list as &$admin) { $admin['roles'] = []; }", 'php', '/repo/index.php'), [])
+assert.deepEqual(await syntaxTreeDiagnostics("<?php foreach ($list as $key => &$admin) { $admin['roles'] = []; }", 'php', '/repo/index.php'), [])
+assert((await syntaxTreeDiagnostics("<?php foreach ($list as &$admin) {", 'php', '/repo/index.php')).length > 0)
+assert((await syntaxTreeDiagnostics("<?php foreach ($list as $item) { $x = match ($y) { 1 => &$z }; }", 'php', '/repo/index.php')).length > 0)
+
 const { extractCodeSymbols, currentSymbolAt } = await load('codeOutline.ts')
 const tsSymbols = extractCodeSymbols('export class Service {}\nexport async function run() {}\nconst helper = async () => true;\n', 'typescript')
 assert.deepEqual(tsSymbols.map(item => [item.kind, item.name]), [['class', 'Service'], ['function', 'run'], ['function', 'helper']])

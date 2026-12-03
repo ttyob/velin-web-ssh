@@ -190,6 +190,28 @@ func (a *API) sessionAIConversationInput(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "bytes": n, "status": "written"})
 }
 
+// Escape cancels a turn in both supported CLIs without terminating the CLI.
+func (a *API) sessionAIConversationInterrupt(w http.ResponseWriter, r *http.Request) {
+	live, err := a.terminals.Get(currentUser(r).ID, chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "session_not_attached", "终端当前未连接")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	lines, err := live.ForegroundCommandLines(ctx)
+	cli, _ := detectAICLI(lines)
+	if err != nil || (cli != "codex" && cli != "claude") {
+		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI")
+		return
+	}
+	if _, err := live.WriteExternal(ctx, []byte("\x1b")); err != nil {
+		writeError(w, http.StatusConflict, "ai_input_rejected", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
 func (a *API) sessionAIConversationScreen(w http.ResponseWriter, r *http.Request) {
 	live, err := a.terminals.Get(currentUser(r).ID, chi.URLParam(r, "id"))
 	if err != nil {
@@ -258,7 +280,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	defer sftpClient.Close()
 	scope := client.User() + "@" + client.RemoteAddr().String()
 	record := strings.TrimSpace(r.URL.Query().Get("record"))
-	messages, transcriptPath, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines)
+	messages, transcriptPath, turnState, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 		return
@@ -268,14 +290,31 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	response := map[string]any{
 		"changed": signature != since, "signature": signature, "cli": cli,
 		"label": label, "directory": directory, "count": len(messages),
-		"record": filepath.Base(transcriptPath),
+		"record": filepath.Base(transcriptPath), "turnState": turnState.String(),
 	}
 	// The client keeps its own history, so an unchanged transcript is
 	// acknowledged without resending it on every poll.
 	if signature != since {
-		response["messages"] = messages
+		response["messages"] = aiTranscriptDelta(messages, strings.TrimSpace(r.URL.Query().Get("after")), since, record == filepath.Base(transcriptPath))
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// Include the cursor record itself: some CLIs append updates for the same
+// message ID. A missing/expired cursor or changed file falls back to history.
+func aiTranscriptDelta(messages []aiTranscriptMessage, after, since string, sameRecord bool) []aiTranscriptMessage {
+	if sameRecord && after != "" {
+		for index := len(messages) - 1; index >= 0; index-- {
+			if messages[index].ID == after {
+				// Rewrites/compaction require a full refresh, not an append.
+				if transcriptSignature(messages[:index+1]) == since {
+					return messages[index:]
+				}
+				return messages
+			}
+		}
+	}
+	return messages
 }
 
 func transcriptSignature(messages []aiTranscriptMessage) string {
@@ -285,6 +324,10 @@ func transcriptSignature(messages []aiTranscriptMessage) string {
 		_, _ = io.WriteString(hash, "\x00")
 		_, _ = io.WriteString(hash, message.Content)
 		_, _ = io.WriteString(hash, "\x00")
+		_, _ = io.WriteString(hash, message.Timestamp)
+		_, _ = io.WriteString(hash, "\x00")
+		_, _ = io.WriteString(hash, message.Model)
+		_, _ = io.WriteString(hash, "\x00"+strconv.Itoa(message.Tokens)+"\x00")
 	}
 	return strconv.FormatUint(hash.Sum64(), 10)
 }

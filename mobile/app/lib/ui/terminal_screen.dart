@@ -33,7 +33,7 @@ class TerminalScreen extends StatefulWidget {
     required this.session,
     required this.host,
     required this.device,
-    required this.demo,
+    this.demo = false,
     required this.preferences,
     this.onClosePane,
     this.occupiedSessionIDs = const {},
@@ -52,6 +52,25 @@ class _TerminalScreenState extends State<TerminalScreen>
   bool _recovering = false, uploading = false, expanded = false;
   bool inputOpen = false, immersive = false;
   bool _menuOpen = false;
+  bool _submitting = false;
+  static const _keys = <String, List<int>>{
+    'Esc': [27],
+    'Tab': [9],
+    'Ctrl+C': [3],
+    'Ctrl+D': [4],
+    'Ctrl+Z': [26],
+    'Ctrl+A': [1],
+    'Ctrl+E': [5],
+    'Ctrl+U': [21],
+    'Ctrl+K': [11],
+    'Ctrl+W': [23],
+    '↑': [27, 91, 65],
+    '↓': [27, 91, 66],
+    '←': [27, 91, 68],
+    '→': [27, 91, 67],
+    'Enter': [13],
+  };
+  late List<String> _pinnedKeys;
   RemoteSession? _splitSession;
   RemoteHost? _splitHost;
   Axis _splitAxis = Axis.horizontal;
@@ -64,6 +83,12 @@ class _TerminalScreenState extends State<TerminalScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _pinnedKeys =
+        (widget.preferences.getStringList('mobile.terminalShortcuts') ??
+                ['Esc', 'Tab', 'Ctrl+C', '↑', '↓', '←', '→'])
+            .where(_keys.containsKey)
+            .toSet()
+            .toList();
     draft.text =
         widget.initialDraft ?? widget.preferences.getString(draftKey) ?? '';
     inputOpen = widget.initialDraft != null;
@@ -71,6 +96,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       _save?.cancel();
       _save = Timer(const Duration(milliseconds: 350), _persist);
     });
+    if (widget.initialDraft != null) unawaited(_persist());
     terminal =
         SessionController(
             widget.api,
@@ -80,6 +106,7 @@ class _TerminalScreenState extends State<TerminalScreen>
           )
           ..onRecovery = _recover
           ..onContextMenu = _menu
+          ..onPasteDraft = _stagePaste
           ..onFontSizeChanged = (size) =>
               widget.preferences.setDouble('mobile.fontSize', size);
     terminal.fontSize = widget.preferences.getDouble('mobile.fontSize') ?? 13;
@@ -243,6 +270,16 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   Future<void> _submit({bool submit = true}) async {
+    if (_submitting) return;
+    _submitting = true;
+    try {
+      await _submitDraft(submit: submit);
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  Future<void> _submitDraft({required bool submit}) async {
     if (draft.value.composing.isValid && !draft.value.composing.isCollapsed) {
       notice(context, '请先确认输入法候选文字');
       return;
@@ -252,21 +289,31 @@ class _TerminalScreenState extends State<TerminalScreen>
       return;
     }
     final text = draft.text;
+    final connection = terminal.connectionGeneration;
     if (text.isEmpty) return;
     if (RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]').hasMatch(text)) {
       notice(context, '正文包含控制字符，请清理后发送');
       return;
     }
-    if (!terminal.bracketed &&
-        (text.contains('\n') || text.contains('\r') || text.contains('\t'))) {
+    final multiline = text.contains('\n') || text.contains('\r');
+    if (multiline || (!terminal.bracketed && text.contains('\t'))) {
       if (!await confirm(
         context,
-        '远端未启用粘贴保护',
-        '换行或 Tab 可能执行多条命令或触发补全，是否继续？',
-        action: '继续',
+        multiline ? '确认发送多行内容' : '远端未启用粘贴保护',
+        '${multiline ? '多行内容可能执行多条命令，请检查后确认。' : 'Tab 可能触发补全。'}'
+        '${terminal.bracketed ? '\n已启用粘贴保护，仍请确认内容。' : '\n远端未启用粘贴保护。'}'
+        '\n\n${text.length > 1200 ? '${text.substring(0, 1200)}\n…（预览已截断）' : text}',
+        action: submit ? '确认发送并回车' : '确认粘贴',
       )) {
         return;
       }
+    }
+    if (!mounted ||
+        !terminal.canInput ||
+        connection != terminal.connectionGeneration ||
+        draft.text != text ||
+        (draft.value.composing.isValid && !draft.value.composing.isCollapsed)) {
+      return;
     }
     try {
       final body = terminal.bracketed ? '\x1b[200~$text\x1b[201~' : text;
@@ -288,7 +335,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   }
 
   Future<void> _key(String name, List<int> data) async {
-    if (!terminal.canInput) {
+    if (!terminal.canInput || _submitting) {
       notice(context, '请先接管终端');
       return;
     }
@@ -322,10 +369,9 @@ class _TerminalScreenState extends State<TerminalScreen>
       withData: false,
     );
     if (picked == null) return;
-    if (!mounted) {
-      await _clearPickedFiles();
-      return;
-    }
+    // Picker cache is shared with other upload queues; this screen does not
+    // own those paths and must not clear them globally.
+    if (!mounted) return;
     String directory = '';
     try {
       final result = await widget.api!.request(
@@ -333,10 +379,7 @@ class _TerminalScreenState extends State<TerminalScreen>
       );
       directory = result['path'] as String? ?? '';
     } catch (_) {}
-    if (!mounted) {
-      await _clearPickedFiles();
-      return;
-    }
+    if (!mounted) return;
     final selected = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -345,15 +388,11 @@ class _TerminalScreenState extends State<TerminalScreen>
         files: picked.files.map((file) => file.name).toList(),
       ),
     );
-    if (!mounted || selected == null) {
-      await _clearPickedFiles();
-      return;
-    }
+    if (!mounted || selected == null) return;
     if (!selected.startsWith('/') ||
         selected == '/' ||
         selected.split('/').contains('..')) {
       notice(context, '请填写有效的远端项目绝对目录');
-      await _clearPickedFiles();
       return;
     }
     final folder = '${selected.replaceFirst(RegExp(r'/+$'), '')}/clipboard';
@@ -416,14 +455,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     } finally {
       if (mounted) setState(() => uploading = false);
       cancel = null;
-      await _clearPickedFiles();
     }
-  }
-
-  Future<void> _clearPickedFiles() async {
-    try {
-      await FilePicker.platform.clearTemporaryFiles();
-    } catch (_) {}
   }
 
   Future<void> _menu() async {
@@ -864,18 +896,23 @@ class _TerminalScreenState extends State<TerminalScreen>
         notice(context, '剪贴板中没有文本');
         return;
       }
-      final value = draft.value;
-      final selection = value.selection;
-      final start = selection.isValid ? selection.start : value.text.length;
-      final end = selection.isValid ? selection.end : value.text.length;
-      draft.value = TextEditingValue(
-        text: value.text.replaceRange(start, end, text),
-        selection: TextSelection.collapsed(offset: start + text.length),
-      );
-      _openComposer();
+      _stagePaste(text);
     } catch (e) {
       if (mounted) notice(context, '读取剪贴板失败：$e');
     }
+  }
+
+  void _stagePaste(String text) {
+    if (!mounted) return;
+    final value = draft.value;
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    draft.value = TextEditingValue(
+      text: value.text.replaceRange(start, end, text),
+      selection: TextSelection.collapsed(offset: start + text.length),
+    );
+    _openComposer();
   }
 
   Future<void> _renameSession() async {
@@ -968,33 +1005,57 @@ class _TerminalScreenState extends State<TerminalScreen>
     focus.unfocus();
     await showModalBottomSheet<void>(
       context: context,
-      builder: (context) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                '终端快捷键',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _shortcut('Esc', [27]),
-                  _shortcut('Tab', [9]),
-                  _shortcut('Ctrl+C', [3]),
-                  _shortcut('↑', [27, 91, 65]),
-                  _shortcut('↓', [27, 91, 66]),
-                  _shortcut('←', [27, 91, 68]),
-                  _shortcut('→', [27, 91, 67]),
-                  _shortcut('Enter', [13]),
-                ],
-              ),
-            ],
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  '终端快捷键',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in _keys.entries)
+                      _shortcut(entry.key, entry.value),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Text('常用栏配置（按选择顺序排列）'),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final label in _keys.keys)
+                      FilterChip(
+                        label: Text(label),
+                        selected: _pinnedKeys.contains(label),
+                        onSelected: (selected) {
+                          setState(() {
+                            if (selected) {
+                              _pinnedKeys.add(label);
+                            } else {
+                              _pinnedKeys.remove(label);
+                            }
+                          });
+                          update(() {});
+                          unawaited(
+                            widget.preferences.setStringList(
+                              'mobile.terminalShortcuts',
+                              _pinnedKeys,
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1032,52 +1093,84 @@ class _TerminalScreenState extends State<TerminalScreen>
   Widget _composer(double height) => Padding(
     key: const ValueKey('terminal-composer'),
     padding: const EdgeInsets.fromLTRB(0, 5, 4, 5),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          tooltip: '收起输入',
-          onPressed: _hideComposer,
-          icon: Icon(Icons.keyboard_hide_outlined, size: 20, color: V.muted),
-        ),
-        Expanded(
-          child: TextField(
-            key: const ValueKey('terminal-draft'),
-            controller: draft,
-            focusNode: focus,
-            minLines: 1,
-            maxLines: (height * .3 / MediaQuery.textScalerOf(context).scale(22))
-                .floor()
-                .clamp(1, expanded ? 8 : 3),
-            style: const TextStyle(fontSize: 14, height: 1.5),
-            keyboardType: TextInputType.multiline,
-            textInputAction: TextInputAction.newline,
-            decoration: InputDecoration(
-              hintText: terminal.controlled ? '输入，回车换行' : '草稿 · 接管后发送',
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 11,
-              ),
-              suffixIcon: _inputOptions(),
+        if (terminal.inputUncertain)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              SessionController.uncertainInputNotice,
+              style: TextStyle(fontSize: 12),
             ),
           ),
-        ),
-        const SizedBox(width: 2),
-        IconButton.filled(
-          tooltip: terminal.sending ? '等待写入确认' : '发送',
-          onPressed: terminal.canInput ? () => _submit() : null,
-          style: IconButton.styleFrom(
-            backgroundColor: V.accent,
-            foregroundColor: V.bg,
-            shape: V.cut(r: 10),
+        if (_pinnedKeys.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final label in _pinnedKeys)
+                  _shortcut(label, _keys[label]!),
+              ],
+            ),
           ),
-          icon: terminal.sending
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.arrow_upward_rounded, size: 21),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            IconButton(
+              tooltip: '收起输入',
+              onPressed: _hideComposer,
+              icon: Icon(
+                Icons.keyboard_hide_outlined,
+                size: 20,
+                color: V.muted,
+              ),
+            ),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('terminal-draft'),
+                controller: draft,
+                focusNode: focus,
+                minLines: 1,
+                maxLines:
+                    (height * .3 / MediaQuery.textScalerOf(context).scale(22))
+                        .floor()
+                        .clamp(1, expanded ? 8 : 3),
+                style: const TextStyle(fontSize: 14, height: 1.5),
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                autocorrect: false,
+                enableSuggestions: false,
+                smartDashesType: SmartDashesType.disabled,
+                smartQuotesType: SmartQuotesType.disabled,
+                decoration: InputDecoration(
+                  hintText: terminal.controlled ? '输入，回车换行' : '草稿 · 接管后发送',
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  suffixIcon: _inputOptions(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            IconButton.filled(
+              tooltip: terminal.sending ? '等待写入确认' : '发送',
+              onPressed: terminal.canInput ? () => _submit() : null,
+              style: IconButton.styleFrom(
+                backgroundColor: V.accent,
+                foregroundColor: V.bg,
+                shape: V.cut(r: 10),
+              ),
+              icon: terminal.sending
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.arrow_upward_rounded, size: 21),
+            ),
+          ],
         ),
       ],
     ),
@@ -1125,8 +1218,8 @@ class _TerminalScreenState extends State<TerminalScreen>
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          _shortcut('Esc', [27]),
-                          _shortcut('Ctrl+C', [3]),
+                          for (final label in _pinnedKeys)
+                            _shortcut(label, _keys[label]!),
                         ],
                       ),
                     ),
@@ -1359,8 +1452,15 @@ class _TerminalScreenState extends State<TerminalScreen>
                                           ),
                                         ),
                                         TextButton(
-                                          onPressed: () => terminal.connect(),
-                                          child: const Text('重试'),
+                                          onPressed:
+                                              terminal.authenticationExpired
+                                              ? null
+                                              : () => terminal.connect(),
+                                          child: Text(
+                                            terminal.authenticationExpired
+                                                ? '请重新登录'
+                                                : '立即重试',
+                                          ),
                                         ),
                                       ],
                                     ),

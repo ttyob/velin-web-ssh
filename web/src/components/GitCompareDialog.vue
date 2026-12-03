@@ -254,12 +254,10 @@ watch(saving, value => emit("busy", value));
     @load="load(true)"
   />
   <div v-else :class="{ 'git-compare-embedded': embedded }" v-show="modelValue">
-  <GitSurface v-show="!embedded || !analysisOpen" :embedded="embedded" :model-value="modelValue" class="git-full-compare-dialog" title="手动合并 · 完整文件" width="calc(100vw - 40px)" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
-    <div class="git-full-compare-path">{{ change?.path }}</div>
-    <p class="git-full-compare-hint">默认并排对照，可点“手动编辑最终文件”专注修改整份文件。可选用左右块或合并两侧，保存并标记解决前会检查是否仍残留冲突标记。</p>
+  <GitSurface v-show="!embedded || !analysisOpen" :embedded="embedded" :model-value="modelValue" :class="['git-full-compare-dialog', { 'is-merge': merge }]" title="手动合并 · 完整文件" width="calc(100vw - 40px)" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
     <div v-loading="loading" class="git-full-compare-content">
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <GitCompareEditor v-if="ready" :left="left" :right="right" :base="base" :result="initialResult" :merge="merge" @change="result = $event" @conflicts="conflicts = $event" />
+      <GitCompareEditor v-if="ready" :left="left" :right="right" :base="base" :result="initialResult" :merge="merge" :path="change?.path" @change="result = $event" @conflicts="conflicts = $event" />
     </div>
     <template #footer>
       <el-button v-if="merge" :icon="Sparkles" :disabled="!ready || !aiConfigured || saving" :loading="analyzing" @click="analyze">AI 分析</el-button>
@@ -282,23 +280,33 @@ watch(saving, value => emit("busy", value));
 .git-compare-embedded :deep(.git-inline-body) { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .git-compare-embedded .git-full-compare-content { flex: 1; min-height: 0; overflow: hidden; }
 .git-compare-embedded :deep(.git-compare-editor) { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.git-compare-embedded :deep(.git-compare-workspace) { flex: 1; min-height: 0; }
 .git-compare-embedded :deep(.git-compare-body) { flex: 1; height: auto; min-height: 0; }
-.git-compare-embedded :deep(.git-compare-controls), .git-compare-embedded :deep(.git-compare-headings), .git-compare-embedded :deep(.git-global-horizontal) { flex-shrink: 0; }
+.git-compare-embedded :deep(.git-merge-filebar), .git-compare-embedded :deep(.git-compare-controls), .git-compare-embedded :deep(.git-compare-headings), .git-compare-embedded :deep(.git-global-horizontal) { flex-shrink: 0; }
 .git-compare-embedded > .git-inline-surface + .git-inline-surface { position: absolute; inset: 0; z-index: 2; }
 .git-compare-embedded .git-merge-ai-result { flex: 1; max-height: none; min-height: 0; }
 .git-compare-embedded :deep(.cm-editor) { color: var(--text); background: var(--bg); }
 .git-compare-embedded :deep(.cm-gutters) { color: var(--muted); background: var(--surface); border-color: var(--line); }
 .git-compare-embedded :deep(.cm-activeLine), .git-compare-embedded :deep(.cm-activeLineGutter) { color: inherit; background: var(--surface-2); }
 .git-compare-embedded :deep(.cm-cursor) { border-color: var(--text); }
-.git-compare-embedded :deep(.git-line-change), .git-compare-embedded :deep(.git-word-change) { background: #789b832b; }
-.git-compare-embedded :deep(.git-line-conflict) { background: #bd737335; }
 .git-compare-embedded :deep(.git-global-horizontal), .git-compare-embedded :deep(.git-global-vertical) { background: var(--surface); }
 .git-compare-embedded :deep(.git-global-thumb) { background: var(--muted); border-color: var(--surface); }
 
 
-.git-full-compare-path { color: var(--accent-strong); font: 12px/1.5 var(--font-mono, monospace); overflow-wrap: anywhere; margin-bottom: 8px; }
-.git-full-compare-hint { margin: 0 0 10px; color: var(--text-soft); font-size: 12px; }
 .git-merge-side-note { margin-left: auto; color: var(--text-soft); font-size: 12px; }
 .git-full-compare-content { min-height: 300px; }
 .git-merge-ai-result { min-height: 240px; max-height: 65vh; overflow: auto; white-space: pre-wrap; color: var(--text); font: 13px/1.6 var(--font-mono, monospace); }
+</style>
+
+<style>
+/* Fill the dialog with the three panes instead of letting a fixed-height
+   editor overflow the body and scroll its own title strip out of view. */
+.el-dialog.git-full-compare-dialog.is-merge { height: min(92dvh, 1200px); }
+.el-dialog.git-full-compare-dialog.is-merge > .el-dialog__body { display: flex; flex-direction: column; overflow: hidden; padding: 14px 18px 16px !important; }
+.el-dialog.git-full-compare-dialog.is-merge > .el-dialog__body > .git-full-compare-content { display: flex; flex: 1; flex-direction: column; min-height: 0; max-height: none; }
+.el-dialog.git-full-compare-dialog.is-merge .git-compare-editor { height: 100%; min-height: 0; }
+.el-dialog.git-full-compare-dialog.is-merge .git-compare-workspace { flex: 1; min-height: 0; }
+.el-dialog.git-full-compare-dialog.is-merge .git-compare-main { min-height: 0; }
+.el-dialog.git-full-compare-dialog.is-merge .git-compare-body { flex: 1; height: auto; min-height: 240px; }
+.el-dialog.git-full-compare-dialog.is-merge .git-global-horizontal { flex-shrink: 0; }
 </style>

@@ -357,18 +357,28 @@ class AgentGateway {
     return value is Map ? Map<String, dynamic>.from(value) : const {};
   }
 
+  Future<void> interruptConversation() async {
+    await api.request(
+      '/api/sessions/$sessionID/ai-conversation/interrupt',
+      method: 'POST',
+      data: <String, dynamic>{},
+    );
+  }
+
   /// Reads the active Codex/Claude resume transcript. [since] is the previous
   /// opaque signature; [record] pins the transcript file the client already
   /// shows so a second CLI in the same directory cannot take over the view.
   Future<Map<String, dynamic>> conversationTranscript({
     String since = '',
     String record = '',
+    String after = '',
   }) async {
     final value = await api.request(
       '/api/sessions/$sessionID/ai-conversation/stream',
       query: {
         if (since.isNotEmpty) 'since': since,
         if (record.isNotEmpty) 'record': record,
+        if (after.isNotEmpty) 'after': after,
       },
     );
     return value is Map ? Map<String, dynamic>.from(value) : const {};

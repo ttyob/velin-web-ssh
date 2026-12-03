@@ -453,6 +453,7 @@ body {
   color: color-mix(in srgb, var(--icon-cool) 85%, var(--muted));
 }
 .host-copy .host-proto.proto-rdp { color: #69aefc; }
+.host-copy .host-proto.proto-win { color: #4cc2ff; }
 .host-copy .host-proto.proto-vnc { color: #5cc498; }
 :root[data-interface-theme="light"] .host-copy .host-proto.proto-rdp { color: #2b6ec2; }
 :root[data-interface-theme="light"] .host-copy .host-proto.proto-vnc { color: #1f865a; }

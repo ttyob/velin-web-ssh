@@ -39,6 +39,9 @@ func (s *Session) BridgeDirectory(ctx context.Context) (string, error) {
 	if closed || client == nil {
 		return "", errors.New("terminal connection is not available")
 	}
+	if s.windowsHost() {
+		return s.windowsShellDirectory(client)
+	}
 	if meta.SessionMode == "normal" {
 		return s.normalShellDirectory(client, meta)
 	}
@@ -65,6 +68,12 @@ func (s *Session) ForegroundCommandLines(ctx context.Context) ([]string, error) 
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+
+	if s.windowsHost() {
+		// Windows exposes no /proc, and the frontend only needs this to label
+		// agent CLIs; an empty answer keeps polling cheap.
+		return nil, nil
+	}
 
 	script := foregroundCommandLinesScript(meta.ID, "/proc/")
 	if meta.SessionMode != "normal" {

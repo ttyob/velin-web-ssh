@@ -9,6 +9,21 @@ void main() {
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test(
+    'input preference survives reopen and stays scoped to service account',
+    () async {
+      final preferences = await SharedPreferences.getInstance();
+      final first = AiConversationStore(preferences, 'one|alice');
+      final second = AiConversationStore(preferences, 'one|bob');
+      expect(first.enterSends, isTrue);
+      await first.setEnterSends(false);
+      expect(AiConversationStore(preferences, 'one|alice').enterSends, isFalse);
+      expect(second.enterSends, isTrue);
+      await first.clearScope();
+      expect(first.enterSends, isTrue);
+    },
+  );
+
   test('AI binding and transcript are isolated by service account', () async {
     final preferences = await SharedPreferences.getInstance();
     final first = AiConversationStore(preferences, 'https://one|alice');

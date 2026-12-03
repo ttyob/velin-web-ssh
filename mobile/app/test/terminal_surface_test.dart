@@ -64,4 +64,36 @@ void main() {
     expect(rendered['id'], 'w1');
     expect(rendered['generation'], port.generation);
   });
+  testWidgets('pinch zooms the painted canvas instead of the grid', (
+    tester,
+  ) async {
+    final port = TerminalPort('s1');
+    final received = <Map<String, dynamic>>[];
+    port.onMessage = received.add;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: TerminalSurface(port: port)),
+      ),
+    );
+    await tester.pump();
+    received.clear();
+
+    final first = await tester.startGesture(const Offset(140, 300));
+    final second = await tester.startGesture(const Offset(240, 300));
+    await tester.pump();
+    await first.moveTo(const Offset(90, 300));
+    await second.moveTo(const Offset(290, 300));
+    await tester.pump();
+
+    final scaled = tester
+        .widgetList<Transform>(find.byType(Transform))
+        .where((t) => t.transform.getMaxScaleOnAxis() > 1.01);
+    expect(scaled, isNotEmpty, reason: 'canvas should be scaled up');
+    expect(received.where((m) => m['type'] == 'resize'), isEmpty);
+    expect(received.where((m) => m['type'] == 'fontSizeChanged'), isEmpty);
+
+    await first.up();
+    await second.up();
+    await tester.pump();
+  });
 }

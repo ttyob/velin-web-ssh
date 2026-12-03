@@ -234,6 +234,7 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/sessions/{id}/agent/command", a.sessionAgentCommand)
 		r.Get("/api/sessions/{id}/ai-conversation", a.sessionAIConversationInfo)
 		r.Post("/api/sessions/{id}/ai-conversation/input", a.sessionAIConversationInput)
+		r.Post("/api/sessions/{id}/ai-conversation/interrupt", a.sessionAIConversationInterrupt)
 		r.Get("/api/sessions/{id}/ai-conversation/screen", a.sessionAIConversationScreen)
 		r.Get("/api/sessions/{id}/ai-conversation/stream", a.sessionAIConversationStream)
 		r.Get("/api/sessions/{id}/resources", a.sessionResources)
@@ -1172,6 +1173,23 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 		h.RDPDrive = false
 		h.RDPPrinting = false
 		h.RDPMultiMonitor = false
+	}
+	h.Platform = strings.ToLower(strings.TrimSpace(h.Platform))
+	if h.Platform != "" && h.Platform != "linux" && h.Platform != "windows" && h.Platform != "macos" && h.Platform != "bsd" && h.Platform != "unix" {
+		h.Platform = ""
+	}
+	h.DefaultShell = strings.ToLower(strings.TrimSpace(h.DefaultShell))
+	if h.DefaultShell != "" && h.DefaultShell != "powershell" && h.DefaultShell != "pwsh" && h.DefaultShell != "cmd" {
+		writeError(w, 400, "invalid_default_shell", "不支持的默认 Shell")
+		return
+	}
+	if h.Protocol != "ssh" {
+		h.Platform = ""
+		h.DefaultShell = ""
+	}
+	if h.Platform == "windows" {
+		// Windows 主机没有 tmux，持久会话会在建连时才失败，这里直接收敛为普通会话。
+		h.SessionMode = "normal"
 	}
 	if h.ConnectTimeout < 3 || h.ConnectTimeout > 120 || h.KeepaliveInterval < 0 || h.KeepaliveInterval > 300 || h.MaxRetries < 0 || h.MaxRetries > 20 || (h.TerminalType != "xterm-256color" && h.TerminalType != "xterm" && h.TerminalType != "screen-256color") || (h.SessionMode != "tmux" && h.SessionMode != "normal") {
 		writeError(w, 400, "invalid_host_options", "连接参数超出允许范围")

@@ -232,6 +232,75 @@ class RemoteApi {
     return response.data!;
   }
 
+  /// Streams directly to a private temporary file; callers own its lifetime.
+  Future<File> downloadToTemporaryFile(
+    String path, {
+    Map<String, dynamic>? query,
+    CancelToken? cancel,
+    ProgressCallback? onProgress,
+  }) async {
+    final directory = await Directory.systemTemp.createTemp('velin-transfer-');
+    final file = File('${directory.path}/download');
+    final uri = endpoint(
+      path,
+    ).replace(queryParameters: query?.map((k, v) => MapEntry(k, '$v')));
+    try {
+      final response = await _dio.downloadUri(
+        uri,
+        file.path,
+        cancelToken: cancel,
+        onReceiveProgress: onProgress,
+        options: Options(
+          headers: {
+            'Cookie': cookieHeader(uri),
+            'User-Agent': 'Jeex-Terminal-Mobile/0.1',
+          },
+        ),
+      );
+      await _capture(response);
+      final status = response.statusCode ?? 500;
+      if (status < 200 || status >= 300) {
+        if (status == 401) onAccessRequired?.call('unauthorized');
+        throw ApiFailure(status, 'download_failed', '远端文件下载失败 HTTP $status');
+      }
+      return file;
+    } catch (_) {
+      await directory.delete(recursive: true);
+      rethrow;
+    }
+  }
+
+  Future<dynamic> uploadTransfer(
+    RemoteSession session,
+    String remote,
+    File file,
+    CancelToken cancel,
+    ProgressCallback onProgress, {
+    bool overwrite = false,
+  }) async {
+    final token = await request('/api/csrf', cancel: cancel);
+    _csrf = token['token'] as String;
+    if (cancel.isCancelled) throw cancel.cancelError!;
+    return request(
+      '/api/sftp/${session.hostID}/upload',
+      method: 'PUT',
+      data: file.openRead(),
+      query: {
+        'session': session.id,
+        'path': remote,
+        'offset': 0,
+        'overwrite': overwrite,
+      },
+      cancel: cancel,
+      onProgress: onProgress,
+      retryCsrf: false,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': await file.length(),
+      },
+    );
+  }
+
   Future<Map<String, dynamic>> me() async =>
       Map<String, dynamic>.from(await request('/api/auth/me'));
   Future<Map<String, dynamic>> login(

@@ -53,12 +53,13 @@ import CodeReferences, { type ReferenceMatch } from "./CodeReferences.vue";
 import MarkdownPreview from "./MarkdownPreview.vue";
 import { problemFromOffset, sortProblems, type CodeProblem, type ProblemSeverity, type ProblemSource } from "../codeProblems";
 import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWord } from "../codeNavigation";
+import { flushNativeEditorStorage } from '../nativeEditorStorage';
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
 const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string; focusMode?: boolean }>();
 const { host, sessionId } = props;
-const emit = defineEmits<{ dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean]; "focus-mode": [value: boolean] }>();
+const emit = defineEmits<{ 'editor-state': [value: { status: string; dirty: boolean; saving: boolean; path: string }]; dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean]; "focus-mode": [value: boolean] }>();
 const stateKey = workspaceStateKey(useAuthStore().user?.id || "local", props.host.id, props.rootPath);
 const remembered = loadWorkspaceState(stateKey);
 const restoring = ref(true), storageError = ref("");
@@ -683,7 +684,19 @@ function focus() {
   else workspaceElement.value?.focus();
 }
 async function refresh() { refreshTree(); await refreshCleanFiles(); if (repository.value || panel.value === "git") await refreshGit(true, false, true); }
-defineExpose({ confirmClose, focus, refresh });
+async function prepareNativeNavigation() {
+  if (restoring.value || !(await confirmClose())) return false;
+  persistWorkspace();
+  try { await flushNativeEditorStorage(); return true; }
+  catch (error) { storageError.value = message(error); ElMessage.error(storageError.value); return false; }
+}
+function mobileAction(action: string, value = '') {
+  if (action === 'persist') { persistWorkspace(); return; }
+  if (props.locked || restoring.value) return;
+  if (action === 'save' && activeDocument.value) void saveDocument(activeDocument.value);
+  else editorRefs.get(activeID.value)?.mobileAction(action, value);
+}
+defineExpose({ confirmClose, prepareNativeNavigation, mobileAction, focus, refresh });
 function updateGitStatus(status: GitStatus) {
   loadRecentWorkspaceBranches(true);
   if (JSON.stringify(gitStatus.value) !== JSON.stringify(status)) {
@@ -2057,6 +2070,7 @@ function beforeUnload(event: BeforeUnloadEvent) {
   if (dirtyDocuments.value.length || fullGitDirty.value) { event.preventDefault(); event.returnValue = ""; }
 }
 function scheduleAutoRefresh() {
+  if (document.visibilityState === 'hidden') persistWorkspace();
   scheduleNextRefresh();
 }
 function markEditorActive() { lastEditorActivityAt = Date.now(); }
@@ -2072,6 +2086,8 @@ function updateKeyboardInset() {
   keyboardInset.value = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
 }
 watch(() => dirtyDocuments.value.length > 0 || fullGitDirty.value, dirty => emit("dirty", dirty));
+watch(() => [fileSaveStatus.value, dirtyDocuments.value.length, documents.value.some(doc => doc.saving), activeDocument.value?.path] as const,
+  () => emit('editor-state', { status: fileSaveStatus.value || '已保存', dirty: Boolean(dirtyDocuments.value.length), saving: documents.value.some(doc => doc.saving), path: activeDocument.value?.path || '' }), { immediate: true });
 watch(() => props.locked, locked => { if (locked) { quickOpen.value = false; gitDialogOpen.value = false; diffOpen.value = false; analysisOpen.value = false; indexController?.abort(); symbolController?.abort(); } });
 watch(() => activeDocument.value?.path, (path, previous) => { if (path !== previous) gitTraceOpen.value = false; });
 onMounted(() => {

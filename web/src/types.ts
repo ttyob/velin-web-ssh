@@ -127,6 +127,7 @@ export interface Host {
   maxRetries: number;
   terminalType: string;
   sessionMode: "tmux" | "normal";
+  defaultShell: "" | "powershell" | "pwsh" | "cmd";
   jumpHostID: string;
   rdpMode: "web" | "native";
   rdpQuality: "crisp" | "smooth";

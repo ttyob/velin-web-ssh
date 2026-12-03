@@ -1,3 +1,4 @@
+import { hasNativeEditorStorage, nativeEditorValue, writeNativeEditorValue } from './nativeEditorStorage';
 export type StoredWorkspaceDraft = { workspace: string; path: string; draft: string; saved: string; version: string; updatedAt: number };
 export type WorkspaceSnapshot = { id: string; workspace: string; path: string; content: string; version: string; reason: string; createdAt: number };
 export type WorkspaceStorageUsage = { usage: number; quota: number; drafts: number; snapshots: number };
@@ -44,12 +45,14 @@ export async function markWorkspaceFileIndexStale(workspace: string) {
 }
 
 export async function listWorkspaceDrafts(workspace: string) {
+  if (hasNativeEditorStorage()) return JSON.parse(nativeEditorValue(`drafts:${workspace}`) || '[]') as StoredWorkspaceDraft[];
   const db = await database(), transaction = db.transaction('drafts', 'readonly');
   const drafts = await requestResult(transaction.objectStore('drafts').getAll()) as StoredWorkspaceDraft[];
   return drafts.filter(draft => draft.workspace === workspace);
 }
 
 export async function saveWorkspaceDrafts(workspace: string, drafts: StoredWorkspaceDraft[]) {
+  if (hasNativeEditorStorage()) return writeNativeEditorValue(`drafts:${workspace}`, JSON.stringify(drafts));
   const write = draftWrite.then(async () => {
     const db = await database(), transaction = db.transaction('drafts', 'readwrite'), store = transaction.objectStore('drafts');
     const all = await requestResult(store.getAll()) as StoredWorkspaceDraft[];

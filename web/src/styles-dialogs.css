@@ -137,7 +137,7 @@
 }
 .hd-proto-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
   border-radius: 7px;
@@ -170,6 +170,7 @@
   color: var(--text);
 }
 .hd-proto-strip > button.proto-ssh svg { color: #6aa8f5; }
+.hd-proto-strip > button.proto-win svg { color: #4cc2ff; }
 .hd-proto-strip > button.proto-vnc svg { color: #62c9a2; }
 .hd-proto-strip > button.proto-rdp svg { color: #69aefc; }
 
@@ -244,6 +245,20 @@
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+}
+
+.hd-plain-note .hd-inline-action {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #6aa8f5;
+  font: inherit;
+  cursor: pointer;
+}
+
+.hd-plain-note .hd-inline-action:hover {
+  text-decoration: underline;
 }
 
 .host-dialog .el-select .el-tag.el-tag--info {

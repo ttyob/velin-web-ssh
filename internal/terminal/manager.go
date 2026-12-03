@@ -142,6 +142,8 @@ type Session struct {
 	lastOutputAt          time.Time
 	lastInputAt           time.Time
 	tmuxCaptureSafe       bool
+	platform              string
+	startDir              string
 	tmuxHistoryMode       bool
 	tmuxHistoryPos        int
 	tmuxHistoryKnown      bool
@@ -282,6 +284,15 @@ func normalizeSessionMode(preferred, fallback string) string {
 	return "tmux"
 }
 
+// sessionModeForHost keeps Windows hosts on plain sessions: tmux is a POSIX
+// tool and its absence would only surface after a successful SSH handshake.
+func sessionModeForHost(preferred, fallback string, host store.Host) string {
+	if strings.EqualFold(strings.TrimSpace(host.Platform), "windows") {
+		return "normal"
+	}
+	return normalizeSessionMode(preferred, fallback)
+}
+
 func (m *Manager) ActiveCount() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -302,7 +313,7 @@ func (m *Manager) CloseAll() {
 
 func (m *Manager) Create(ctx context.Context, userID string, req CreateRequest) (store.TerminalSession, error) {
 	id := uuid.NewString()
-	mode := normalizeSessionMode(req.SessionMode, req.Host.SessionMode)
+	mode := sessionModeForHost(req.SessionMode, req.Host.SessionMode, req.Host)
 	meta := store.TerminalSession{ID: id, UserID: userID, HostID: req.Host.ID, CredentialID: req.Credential.ID, Name: req.Name, RemoteUser: req.Host.Username, SessionMode: mode, TmuxSocket: "velin-webssh-" + m.deploymentID, TmuxName: "ws_" + strings.ReplaceAll(id, "-", ""), OwnerMarker: m.deploymentID + ":" + userID + ":" + id, Status: "creating"}
 	if meta.Name == "" {
 		meta.Name = req.Host.Name
@@ -346,7 +357,10 @@ func (m *Manager) Test(ctx context.Context, userID string, host store.Host, cred
 	if platform != "" {
 		_ = m.store.UpdateHostSystem(userID, host.ID, platform, distribution)
 	}
-	mode := normalizeSessionMode("", host.SessionMode)
+	mode := sessionModeForHost("", host.SessionMode, host)
+	if platform == "windows" {
+		mode = "normal"
+	}
 	if mode == "normal" {
 		return TestResult{LatencyMS: time.Since(started).Milliseconds(), SessionMode: mode, Platform: platform, Distribution: distribution}, nil
 	}
@@ -559,6 +573,9 @@ func (s *Session) CurrentDirectory() (string, error) {
 	if client == nil {
 		return "", errors.New("terminal connection is not available")
 	}
+	if s.windowsHost() {
+		return s.windowsShellDirectory(client)
+	}
 	if meta.SessionMode == "normal" {
 		return s.normalShellDirectory(client, meta)
 	}
@@ -749,10 +766,19 @@ func (s *Session) connect(ctx context.Context, host store.Host, cred store.Crede
 		return err
 	}
 	platform, distribution := detectHostSystem(client)
+	if platform == "" {
+		// The SSH banner is the only signal available before a shell exists.
+		// Fall back to the host form so a saved Windows host never degrades to
+		// a tmux attempt just because detection came back empty.
+		platform = strings.ToLower(strings.TrimSpace(host.Platform))
+	}
 	if platform != "" {
 		_ = s.manager.store.UpdateHostSystem(s.meta.UserID, host.ID, platform, distribution)
 	}
-	tmuxMode := s.meta.SessionMode != "normal"
+	s.mu.Lock()
+	s.platform = platform
+	s.mu.Unlock()
+	tmuxMode := s.meta.SessionMode != "normal" && platform != "windows"
 	if tmuxMode {
 		// Startup restores several workspace tabs concurrently. Serialize tmux
 		// server mutations and capture-pane so older remote tmux versions do not
@@ -828,14 +854,14 @@ func (s *Session) connect(ctx context.Context, host store.Host, cred store.Crede
 	if tmuxMode {
 		attach := fmt.Sprintf("exec tmux -L %s attach-session -t %s", s.meta.TmuxSocket, s.meta.TmuxName)
 		err = sshSess.Start(attach)
-	} else if strings.TrimSpace(host.InitialDir) != "" && platform != "windows" {
+	} else if platform == "windows" {
+		err = s.startWindowsShell(sshSess, host)
+	} else if strings.TrimSpace(host.InitialDir) != "" {
 		start := fmt.Sprintf("cd %s && exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(strings.TrimSpace(host.InitialDir)), shellQuote(s.meta.ID))
 		err = sshSess.Start(start)
-	} else if platform != "windows" {
+	} else {
 		start := fmt.Sprintf("exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(s.meta.ID))
 		err = sshSess.Start(start)
-	} else {
-		err = sshSess.Shell()
 	}
 	if err != nil {
 		sshSess.Close()
@@ -2142,4 +2168,99 @@ func joinSegments(segments [][]byte, size int) []byte {
 		out = append(out, segment...)
 	}
 	return out
+}
+
+// windowsHost reports whether this session was opened against Windows.
+func (s *Session) windowsHost() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.platform == "windows"
+}
+
+// startWindowsShell opens the configured Windows shell. Win32-OpenSSH gives
+// the session a ConPTY, so PowerShell and cmd stay interactive and
+// window-change resizes keep working. An empty DefaultShell keeps sshd's own
+// default shell.
+func (s *Session) startWindowsShell(sshSess *ssh.Session, host store.Host) error {
+	command, directory := windowsShellCommand(host.DefaultShell, host.InitialDir)
+	s.mu.Lock()
+	s.startDir = directory
+	s.mu.Unlock()
+	if command == "" {
+		return sshSess.Shell()
+	}
+	return sshSess.Start(command)
+}
+
+// windowsShellCommand builds the line handed to Win32-OpenSSH, which runs it
+// through cmd.exe /c. The start directory is applied inside the child shell
+// that stays attached to the terminal.
+func windowsShellCommand(shell, initialDir string) (string, string) {
+	directory := strings.TrimSpace(initialDir)
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "cmd":
+		prompt := "prompt $E]7;file:///$P$E\\$_$P$G"
+		if directory == "" {
+			return "cmd.exe /K \x22chcp 65001>nul & " + prompt + "\x22", ""
+		}
+		return "cmd.exe /K \x22chcp 65001>nul & " + prompt + " & cd /d " + cmdDirectoryArgument(directory) + "\x22", directory
+	case "pwsh":
+		return "pwsh.exe -NoLogo -NoExit -Command " + powershellStartup(directory), directory
+	case "powershell":
+		return "powershell.exe -NoLogo -NoExit -Command " + powershellStartup(directory), directory
+	}
+	if directory == "" {
+		return "", ""
+	}
+	// Following the server default shell leaves no way to inject a startup
+	// directory, so fall back to cmd.exe, which every Windows install ships.
+	return "cmd.exe /K \x22chcp 65001>nul & prompt $E]7;file:///$P$E\\$_$P$G & cd /d " + cmdDirectoryArgument(directory) + "\x22", directory
+}
+
+func powershellStartup(directory string) string {
+	script := "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; function global:prompt { $p=(Get-Location).Path; $u=[Uri]::new($p).AbsoluteUri; [Console]::Write(([string][char]27+']7;'+$u+[char]7)); 'PS '+$p+'> ' }"
+	if directory != "" {
+		script += "; Set-Location -LiteralPath '" + strings.ReplaceAll(directory, "'", "''") + "'"
+	}
+	return "\x22" + script + "\x22"
+}
+
+func cmdDirectoryArgument(directory string) string {
+	if strings.ContainsAny(directory, " &|<>^\x22") {
+		return "\x22" + strings.ReplaceAll(directory, "\x22", "") + "\x22"
+	}
+	return directory
+}
+
+// windowsShellDirectory reports the directory new tabs should open with. A
+// Windows session cannot be probed through /proc, so the configured start
+// directory wins and the user profile is the fallback.
+func (s *Session) windowsShellDirectory(client *ssh.Client) (string, error) {
+	s.mu.RLock()
+	directory := s.startDir
+	s.mu.RUnlock()
+	if directory != "" {
+		return windowsPath(directory), nil
+	}
+	out, err := run(client, "powershell.exe -NoProfile -Command \x22[Console]::Out.Write($env:USERPROFILE)\x22")
+	if err != nil {
+		return "", fmt.Errorf("windows session did not report a directory: %w", err)
+	}
+	value := strings.TrimSpace(string(out))
+	if value == "" {
+		return "", errors.New("windows session did not report a directory")
+	}
+	value = windowsPath(value)
+	s.mu.Lock()
+	s.startDir = value
+	s.mu.Unlock()
+	return value, nil
+}
+
+func windowsPath(value string) string {
+	value = strings.ReplaceAll(strings.TrimSpace(value), "\x5c", "/")
+	if len(value) >= 2 && value[1] == ':' && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z')) {
+		value = "/" + value
+	}
+	return value
 }

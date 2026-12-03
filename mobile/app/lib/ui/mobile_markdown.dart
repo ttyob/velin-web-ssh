@@ -1,26 +1,108 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'theme.dart';
+import 'safe_markdown.dart';
+
+String? remotePathFromLink(String value) {
+  try {
+    // decodeComponent accepts URI-encoded input, not arbitrary Unicode prose.
+    // Encode raw characters first while preserving existing percent escapes.
+    String decode(String text) =>
+        Uri.decodeComponent(Uri.encodeComponent(text).replaceAll('%25', '%'));
+    if (value.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+        decode(value).split('/').contains('..')) {
+      return null;
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.hasAuthority && (uri.scheme != 'file' || uri.host.isNotEmpty) ||
+        uri.scheme.isNotEmpty && uri.scheme != 'file') {
+      return null;
+    }
+    var path = decode(uri.path).replaceFirst(RegExp(r':\d+(?::\d+)?$'), '');
+    if (path.isEmpty ||
+        path.contains(RegExp(r'[\x00-\x1f\x7f]')) ||
+        path.split('/').contains('..')) {
+      return null;
+    }
+    if (!path.startsWith('/') &&
+        (!path.contains('/') || path.contains(RegExp(r'\s')))) {
+      return null;
+    }
+    return path;
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
+}
 
 /// Markdown tuned for narrow mobile bubbles. Prose wraps inside the bubble;
 /// fenced code and tables use independent horizontal scrolling.
 class MobileMarkdown extends StatelessWidget {
   final String data;
-  const MobileMarkdown({super.key, required this.data});
+  final bool selectable;
+  final ValueChanged<String>? onOpenPath, onApplyCode;
+  const MobileMarkdown({
+    super.key,
+    required this.data,
+    this.selectable = true,
+    this.onOpenPath,
+    this.onApplyCode,
+  });
 
   @override
-  Widget build(BuildContext context) => MarkdownBody(
+  Widget build(BuildContext context) => SafeMarkdown(
     data: data,
-    selectable: true,
-    shrinkWrap: true,
-    softLineBreak: true,
+    selectable: selectable,
     styleSheet: _style(context),
-    builders: {'pre': _CodeBlockBuilder()},
-    onTapLink: (text, href, title) {
+    builders: {
+      'pre': _CodeBlockBuilder(onApply: onApplyCode),
+      if (onOpenPath != null) 'code': _PathBuilder(onOpenPath!),
+    },
+    onTapLink: (text, href, title) async {
       if (href != null && href.isNotEmpty) {
-        Clipboard.setData(ClipboardData(text: href));
+        final path = remotePathFromLink(href);
+        if (path != null && onOpenPath != null) {
+          onOpenPath!(path);
+          return;
+        }
+        await Clipboard.setData(ClipboardData(text: href));
+        if (context.mounted) {
+          final uri = Uri.tryParse(href);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('链接已复制'),
+              action: uri != null && {'http', 'https'}.contains(uri.scheme)
+                  ? SnackBarAction(
+                      label: '浏览器打开',
+                      onPressed: () async {
+                        try {
+                          final opened = await launchUrl(
+                            uri,
+                            mode: LaunchMode.externalApplication,
+                          );
+                          if (!opened && context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('无法打开浏览器，请粘贴链接访问')),
+                            );
+                          }
+                        } catch (_) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('无法打开浏览器，请粘贴链接访问')),
+                            );
+                          }
+                        }
+                      },
+                    )
+                  : null,
+            ),
+          );
+        }
       }
     },
   );
@@ -83,7 +165,7 @@ String wrapLongMarkdownLines(String value, {int run = 72}) {
         ..write('\n');
       continue;
     }
-    if (inFence) {
+    if (inFence || RegExp(r'\[[^\]]*\]\([^)]*\)|`[^`]+`').hasMatch(line)) {
       output
         ..write(line)
         ..write('\n');
@@ -111,6 +193,8 @@ String wrapLongMarkdownLines(String value, {int run = 72}) {
 }
 
 class _CodeBlockBuilder extends MarkdownElementBuilder {
+  final ValueChanged<String>? onApply;
+  _CodeBlockBuilder({this.onApply});
   @override
   Widget? visitElementAfterWithContext(
     BuildContext context,
@@ -119,6 +203,63 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
     TextStyle? parentStyle,
   ) {
     final code = element.textContent.trimRight();
+    final diff =
+        code.startsWith('diff --git ') ||
+        code.startsWith('--- ') && code.contains('\n+++ ');
+    return _CodeBlock(code: code, onApply: diff ? null : onApply, diff: diff);
+  }
+}
+
+class _PathBuilder extends MarkdownElementBuilder {
+  final ValueChanged<String> onOpen;
+  _PathBuilder(this.onOpen);
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    if (element.textContent.contains('\n') ||
+        element.attributes['class']?.startsWith('language-') == true) {
+      return null;
+    }
+    final path = remotePathFromLink(element.textContent);
+    if (path == null) return null;
+    return GestureDetector(
+      onTap: () => onOpen(path),
+      child: Text(
+        element.textContent,
+        style: TextStyle(
+          color: V.sky,
+          fontFamily: V.mono,
+          decoration: TextDecoration.underline,
+        ),
+      ),
+    );
+  }
+}
+
+class _CodeBlock extends StatefulWidget {
+  final String code;
+  final ValueChanged<String>? onApply;
+  final bool diff;
+  const _CodeBlock({required this.code, this.onApply, this.diff = false});
+  @override
+  State<_CodeBlock> createState() => _CodeBlockState();
+}
+
+class _CodeBlockState extends State<_CodeBlock> {
+  bool expanded = false;
+  @override
+  Widget build(BuildContext context) {
+    final code = widget.code;
+    final lines = code.split('\n');
+    final long = lines.length > 24 || code.length > 4000;
+    final preview = lines.take(24).join('\n');
+    final shown = long && !expanded
+        ? preview.substring(0, preview.length.clamp(0, 4000))
+        : code;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 8),
@@ -151,13 +292,46 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
                 onPressed: () => Clipboard.setData(ClipboardData(text: code)),
                 icon: Icon(Icons.copy_rounded, size: 15, color: V.muted),
               ),
+              if (widget.onApply != null)
+                IconButton(
+                  tooltip: '预览替换文件',
+                  onPressed: () => widget.onApply!(code),
+                  icon: Icon(
+                    Icons.difference_outlined,
+                    size: 17,
+                    color: V.muted,
+                  ),
+                ),
+              if (widget.diff)
+                IconButton(
+                  tooltip: '查看差异',
+                  onPressed: () => Navigator.push<void>(
+                    context,
+                    MaterialPageRoute(builder: (_) => _DiffView(code)),
+                  ),
+                  icon: Icon(
+                    Icons.difference_outlined,
+                    size: 17,
+                    color: V.muted,
+                  ),
+                ),
+              if (long)
+                IconButton(
+                  tooltip: expanded ? '收起代码' : '展开代码',
+                  onPressed: () => setState(() => expanded = !expanded),
+                  icon: Icon(
+                    expanded ? Icons.unfold_less : Icons.unfold_more,
+                    size: 17,
+                    color: V.muted,
+                  ),
+                ),
             ],
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
             child: SelectableText(
-              code,
+              shown,
               style: TextStyle(
                 color: V.text,
                 fontFamily: V.mono,
@@ -167,6 +341,42 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _DiffView extends StatelessWidget {
+  final String code;
+  const _DiffView(this.code);
+  @override
+  Widget build(BuildContext context) {
+    final lines = code.split('\n');
+    return Scaffold(
+      appBar: AppBar(title: const Text('代码差异')),
+      body: SafeArea(
+        child: ListView.builder(
+          itemCount: lines.length,
+          itemBuilder: (_, index) {
+            final line = lines[index];
+            final color = line.startsWith('+')
+                ? Colors.green
+                : line.startsWith('-')
+                ? V.danger
+                : V.text;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+              child: Text(
+                line,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontFamily: V.mono,
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

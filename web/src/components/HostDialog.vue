@@ -46,6 +46,7 @@ const defaults = (): Host => ({
   terminalType: "xterm-256color",
   // New hosts start as a plain SSH session; tmux persistence is opt-in.
   sessionMode: "normal",
+  defaultShell: "",
   jumpHostID: "",
   rdpMode: "web",
   rdpQuality: "crisp",
@@ -58,6 +59,7 @@ const defaults = (): Host => ({
   desktopSecurity: "any",
   ignoreCertificate: true,
   desktopReadOnly: false,
+  platform: "",
 });
 const form = reactive<Host>(defaults());
 const extraOpen = ref(false);
@@ -174,6 +176,43 @@ const protocolAccent = computed(() => {
   if (form.protocol === "rdp") return "#69aefc";
   return "#6aa8f5";
 });
+
+const isWindowsHost = computed(
+  () => form.protocol === "ssh" && form.platform === "windows",
+);
+
+function selectProtocol(protocol: Host["protocol"]) {
+  form.protocol = protocol;
+  form.platform = "";
+  if (protocol !== "ssh") form.defaultShell = "";
+}
+
+function selectWindowsHost() {
+  form.protocol = "ssh";
+  form.platform = "windows";
+  form.sessionMode = "normal";
+  if (!form.defaultShell) form.defaultShell = "powershell";
+  if (!form.username.trim() || form.username.trim() === "root") {
+    form.username = "Administrator";
+  }
+}
+
+const windowsSetupCommand = [
+  "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0",
+  "Set-Service sshd -StartupType Automatic",
+  "Start-Service sshd",
+  "New-NetFirewallRule -Name sshd -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22",
+  "New-ItemProperty -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -Value 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -PropertyType String -Force",
+].join("\n");
+
+async function copyWindowsSetup() {
+  try {
+    await navigator.clipboard.writeText(windowsSetupCommand);
+    ElMessage.success("启用命令已复制");
+  } catch {
+    ElMessage.info("请手动复制下方命令");
+  }
+}
 
 function clearErrors() {
   errors.address = "";
@@ -479,10 +518,10 @@ async function save(connectAfter = false) {
         <button
           type="button"
           role="radio"
-          :aria-checked="form.protocol === 'ssh'"
+          :aria-checked="form.protocol === 'ssh' && !isWindowsHost"
           class="proto-ssh"
-          :class="{ active: form.protocol === 'ssh' }"
-          @click="form.protocol = 'ssh'"
+          :class="{ active: form.protocol === 'ssh' && !isWindowsHost }"
+          @click="selectProtocol('ssh')"
         >
           <SquareTerminal :size="14" />
           <span>SSH 终端</span>
@@ -490,10 +529,21 @@ async function save(connectAfter = false) {
         <button
           type="button"
           role="radio"
+          :aria-checked="isWindowsHost"
+          class="proto-win"
+          :class="{ active: isWindowsHost }"
+          @click="selectWindowsHost"
+        >
+          <Monitor :size="14" />
+          <span>Windows 终端</span>
+        </button>
+        <button
+          type="button"
+          role="radio"
           :aria-checked="form.protocol === 'vnc'"
           class="proto-vnc"
           :class="{ active: form.protocol === 'vnc' }"
-          @click="form.protocol = 'vnc'"
+          @click="selectProtocol('vnc')"
         >
           <Monitor :size="14" />
           <span>VNC 桌面</span>
@@ -504,7 +554,7 @@ async function save(connectAfter = false) {
           :aria-checked="form.protocol === 'rdp'"
           class="proto-rdp"
           :class="{ active: form.protocol === 'rdp' }"
-          @click="form.protocol = 'rdp'"
+          @click="selectProtocol('rdp')"
         >
           <Monitor :size="14" />
           <span>RDP 桌面</span>
@@ -721,7 +771,7 @@ async function save(connectAfter = false) {
       </button>
 
       <div v-if="extraOpen" class="hd-more-body">
-        <div v-if="form.protocol === 'ssh'" class="hd-inline-row">
+        <div v-if="form.protocol === 'ssh' && !isWindowsHost" class="hd-inline-row">
           <span class="hd-inline-label">终端会话模式</span>
           <div class="hd-inline-tabs" role="radiogroup" aria-label="终端会话模式">
             <button
@@ -802,10 +852,18 @@ async function save(connectAfter = false) {
             <el-input
               v-model="form.initialDirectory"
               class="hd-mono"
-              placeholder="例如 /srv/app"
+              :placeholder="isWindowsHost ? '例如 C:/Users/Administrator' : '例如 /srv/app'"
             />
           </el-form-item>
-          <el-form-item label="终端类型">
+          <el-form-item v-if="isWindowsHost" label="Windows Shell">
+            <el-select v-model="form.defaultShell" class="hd-mono">
+              <el-option label="PowerShell 5" value="powershell" />
+              <el-option label="PowerShell 7" value="pwsh" />
+              <el-option label="命令提示符 cmd" value="cmd" />
+              <el-option label="跟随服务器默认" value="" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-else label="终端类型">
             <el-select v-model="form.terminalType" class="hd-mono">
               <el-option label="xterm-256color" value="xterm-256color" />
               <el-option label="xterm" value="xterm" />
@@ -813,6 +871,10 @@ async function save(connectAfter = false) {
             </el-select>
           </el-form-item>
         </div>
+        <p v-if="isWindowsHost" class="hd-plain-note">
+          Windows 终端通过 OpenSSH Server 连接，管理员 PowerShell 执行启用命令（Win10 1809+ / Server 2019+），再填写 Windows 账户。
+          <button type="button" class="hd-inline-action" @click="copyWindowsSetup">复制启用命令</button>
+        </p>
 
         <div
           class="hd-metrics-grid"

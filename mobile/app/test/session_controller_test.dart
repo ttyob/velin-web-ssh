@@ -42,7 +42,223 @@ Future<void> until(bool Function() ready) async {
   throw StateError('condition timed out');
 }
 
+class FailingRestoreApi extends TestApi {
+  final ApiFailure error;
+  int restores = 0;
+  Completer<void>? gate;
+  FailingRestoreApi(this.error) : super(Uri.parse('ws://127.0.0.1:1/'));
+  @override
+  Future<void> restore(
+    RemoteSession session, {
+    String secret = '',
+    String trust = '',
+    String passphrase = '',
+  }) async {
+    restores++;
+    if (gate != null) await gate!.future;
+    throw error;
+  }
+}
+
 void main() {
+  testWidgets(
+    'network API failures back off, pause, and resume without replaying input',
+    (tester) async {
+      final api = FailingRestoreApi(ApiFailure(0, 'network_error', 'offline'));
+      final controller = SessionController(
+        api,
+        const RemoteSession(id: 'network', hostID: 'h', name: 'test'),
+        'device',
+      );
+      await controller.connect();
+      expect(controller.failure, TerminalFailure.network);
+      expect(controller.retryDelay, const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.restores, 2);
+      expect(controller.retryDelay, const Duration(seconds: 2));
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.restores, 3);
+      expect(controller.retryDelay, const Duration(seconds: 4));
+      controller.pause();
+      await tester.pump(const Duration(minutes: 2));
+      expect(api.restores, 3);
+      expect(controller.retryDelay, isNull);
+      await controller.resume();
+      expect(api.restores, 4);
+      expect(controller.retryDelay, const Duration(seconds: 8));
+      await controller.resume();
+      expect(
+        api.restores,
+        4,
+        reason: 'duplicate resumed events must not reconnect',
+      );
+      expect(api.queries, isEmpty);
+      expect(
+        SessionController.reconnectDelay(100),
+        const Duration(seconds: 30),
+      );
+      controller.dispose();
+      api.close();
+    },
+  );
+
+  testWidgets('late restore failure cannot restart retries after pause', (
+    tester,
+  ) async {
+    final api = FailingRestoreApi(ApiFailure(0, 'network_error', 'offline'))
+      ..gate = Completer<void>();
+    final controller = SessionController(
+      api,
+      const RemoteSession(id: 'late', hostID: 'h', name: 'test'),
+      'device',
+    );
+    final connecting = controller.connect();
+    await tester.pump();
+    controller.pause();
+    api.gate!.complete();
+    await connecting;
+    await tester.pump(const Duration(minutes: 1));
+    expect(api.restores, 1);
+    expect(controller.retryDelay, isNull);
+    expect(controller.connected, false);
+    controller.dispose();
+    api.close();
+  });
+
+  for (final scenario in [
+    (
+      ApiFailure(401, 'unauthorized', 'expired'),
+      TerminalFailure.authentication,
+      false,
+    ),
+    (
+      ApiFailure(403, 'authentication_failed', 'SSH password'),
+      TerminalFailure.credentials,
+      true,
+    ),
+    (
+      ApiFailure(409, 'host_key_changed', 'fingerprint'),
+      TerminalFailure.hostKey,
+      true,
+    ),
+    (
+      ApiFailure(409, 'session_not_restorable', 'SSH ended'),
+      TerminalFailure.ssh,
+      false,
+    ),
+  ]) {
+    testWidgets('${scenario.$2} stops automatic retries including on resume', (
+      tester,
+    ) async {
+      final api = FailingRestoreApi(scenario.$1);
+      final controller = SessionController(
+        api,
+        const RemoteSession(id: 'failure', hostID: 'h', name: 'test'),
+        'device',
+      );
+      var recoveries = 0;
+      controller.onRecovery = (_) async {
+        recoveries++;
+      };
+      await controller.connect();
+      expect(controller.failure, scenario.$2);
+      expect(recoveries, scenario.$3 ? 1 : 0);
+      expect(controller.retryDelay, isNull);
+      controller.pause();
+      await controller.resume();
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.restores, 1);
+      controller.dispose();
+      api.close();
+    });
+  }
+
+  test(
+    'native multiline input is staged as draft even with paste protection',
+    () {
+      final controller = SessionController(
+        null,
+        const RemoteSession(id: 'paste', hostID: 'h', name: 'test'),
+        'device',
+        demo: true,
+      );
+      final drafts = <String>[];
+      controller.onPasteDraft = drafts.add;
+      controller.port.emit({
+        'type': 'input',
+        'data': base64Encode(
+          utf8.encode('\x1b[200~echo one\necho two\x1b[201~'),
+        ),
+      });
+      expect(drafts, ['echo one\necho two']);
+      expect(controller.sending, false);
+      controller.dispose();
+    },
+  );
+
+  test(
+    'disconnect before input acknowledgement never replays input after reconnect',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final peers = <WebSocket>[];
+      final inputs = <Map<String, dynamic>>[];
+      final subscription = server.listen((request) async {
+        final peer = await WebSocketTransformer.upgrade(request);
+        peers.add(peer);
+        peer.listen((raw) {
+          final e = Map<String, dynamic>.from(jsonDecode(raw as String));
+          if (e['type'] == 'input') {
+            inputs.add(e);
+            unawaited(peer.close());
+          }
+        });
+        peer.add(
+          jsonEncode({'type': 'hello', 'status': 'attached', 'offset': 0}),
+        );
+        peer.add(jsonEncode({'type': 'replay_end'}));
+        peer.add(jsonEncode({'type': 'control_granted'}));
+      });
+      final api = TestApi(Uri.parse('ws://127.0.0.1:${server.port}/'));
+      final controller = SessionController(
+        api,
+        const RemoteSession(id: 'uncertain', hostID: 'h', name: 'test'),
+        'device',
+      );
+      controller.port.bind((message) {
+        if (message['type'] == 'write') {
+          scheduleMicrotask(
+            () => controller.port.receive({...message, 'type': 'rendered'}),
+          );
+        }
+      });
+      await controller.connect();
+      await until(() => controller.canInput);
+      expect(await controller.input(utf8.encode('echo once\r')), false);
+      expect(controller.inputUncertain, true);
+      expect(controller.detail, contains('不会自动重发'));
+      expect(controller.retryDelay, const Duration(seconds: 1));
+      await controller.connect();
+      await until(() => controller.canInput);
+      expect(inputs, hasLength(1));
+      expect(controller.inputUncertain, true);
+      expect(controller.detail, contains('不会自动重发'));
+      await peers.last.close();
+      await until(() => !controller.connected);
+      expect(
+        controller.retryDelay,
+        const Duration(seconds: 2),
+        reason: 'short-lived WebSocket connections must not reset backoff',
+      );
+      controller.dispose();
+      api.close();
+      for (final peer in peers) {
+        await peer.close();
+      }
+      await subscription.cancel();
+      await server.close(force: true);
+    },
+  );
+
   test(
     'long-press selection opens native copy controls and clears on exit',
     () {
@@ -263,7 +479,8 @@ void main() {
       );
       await until(() => !controller.connected);
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(controller.status, '需要重连');
+      expect(controller.status, 'SSH 会话离线');
+      expect(controller.failure, TerminalFailure.ssh);
       expect(controller.detail, '远端程序已退出');
       controller.pause();
       expect(controller.controlled, false);

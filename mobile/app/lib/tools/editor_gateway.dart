@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/models.dart';
 import '../core/remote_api.dart';
@@ -24,6 +25,8 @@ class EditorGateway {
   final Set<WebSocket> _sockets = {};
   HttpServer? _server;
   bool _bootstrapped = false;
+  String get _editorStoragePrefix =>
+      'velin.editor.${base64Url.encode(utf8.encode('${api.base}|${api.account}|${host.id}'))}.';
 
   EditorGateway({
     required this.api,
@@ -62,6 +65,7 @@ class EditorGateway {
         value == '/mobile-editor' ||
         value == '/native/context' ||
         value == '/native/editor-context' ||
+        value == '/native/editor-storage' ||
         value == '/favicon.ico' ||
         value.startsWith('/assets/') ||
         value.startsWith('/api/') ||
@@ -102,6 +106,52 @@ class EditorGateway {
       }
       if (!allows(request.uri.path)) {
         response.statusCode = HttpStatus.forbidden;
+        await response.close();
+        return;
+      }
+      if (request.uri.path == '/native/editor-storage') {
+        response.headers.contentType = ContentType.json;
+        response.headers.set('Cache-Control', 'no-store');
+        final preferences = await SharedPreferences.getInstance();
+        if (request.method == 'GET') {
+          response.write(
+            jsonEncode({
+              for (final key in preferences.getKeys())
+                if (key.startsWith(_editorStoragePrefix))
+                  key.substring(_editorStoragePrefix.length): preferences
+                      .getString(key),
+            }),
+          );
+        } else if (request.method == 'PUT') {
+          final bytes = <int>[];
+          await for (final chunk in request) {
+            bytes.addAll(chunk);
+            if (bytes.length > 16 * 1024 * 1024) {
+              response.statusCode = HttpStatus.requestEntityTooLarge;
+              await response.close();
+              return;
+            }
+          }
+          final value = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+          final key = value['key'];
+          if (key is! String ||
+              key.length > 4096 ||
+              value['value'] is! String ||
+              !(key.startsWith('velin-code-workspace:') ||
+                  key.startsWith('drafts:velin-code-workspace:') ||
+                  key == 'velin-editor-preferences:v1')) {
+            response.statusCode = HttpStatus.badRequest;
+          } else if (!await preferences.setString(
+            '$_editorStoragePrefix$key',
+            value['value'] as String,
+          )) {
+            response.statusCode = HttpStatus.insufficientStorage;
+          } else {
+            response.write('{}');
+          }
+        } else {
+          response.statusCode = HttpStatus.methodNotAllowed;
+        }
         await response.close();
         return;
       }
@@ -160,6 +210,8 @@ class EditorGateway {
         'content-length',
         'x-csrf-token',
         'if-none-match',
+        'if-match',
+        'x-velin-allow-empty',
         'if-modified-since',
         'range',
       ]) {

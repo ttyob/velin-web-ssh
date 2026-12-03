@@ -184,6 +184,13 @@ func (a *API) sftpList(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 	dir := cleanRemotePath(r.URL.Query().Get("path"))
+	if dir == "." {
+		// Win32-OpenSSH reports the home directory through realpath only; without
+		// this the tree opens at a literal "." for Windows hosts.
+		if wd, wdErr := client.Getwd(); wdErr == nil && strings.TrimSpace(wd) != "" {
+			dir = wd
+		}
+	}
 	entries, err := client.ReadDir(dir)
 	if err != nil {
 		writeError(w, 502, "sftp_list_failed", err.Error())
@@ -598,6 +605,11 @@ func (a *API) sftpUpload(w http.ResponseWriter, r *http.Request) {
 	flags := os.O_WRONLY | os.O_CREATE
 	if offset == 0 {
 		flags |= os.O_TRUNC
+		// A parallel upload may create the target after Lstat. Keep the
+		// no-overwrite contract atomic at file creation as well.
+		if r.URL.Query().Get("overwrite") != "true" {
+			flags |= os.O_EXCL
+		}
 	}
 	file, err := client.OpenFile(remotePath, flags)
 	if err != nil {

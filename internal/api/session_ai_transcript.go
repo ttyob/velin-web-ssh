@@ -25,17 +25,18 @@ type cachedAITranscript struct {
 	checked  time.Time
 	resolved time.Time
 	messages []aiTranscriptMessage
+	state    aiTurnState
 }
 
 var aiTranscriptCache sync.Map
 
 const (
-	aiTranscriptLimitLines  = 600
-	aiTranscriptLimitBytes  = 2 << 20
-	aiTranscriptCandidates  = 24
-	aiTranscriptTailBytes   = 1 << 20
-	aiTranscriptDeltaBytes  = 256 << 10
-	aiTranscriptStickyAge   = 3 * time.Minute
+	aiTranscriptLimitLines = 600
+	aiTranscriptLimitBytes = 2 << 20
+	aiTranscriptCandidates = 24
+	aiTranscriptTailBytes  = 1 << 20
+	aiTranscriptDeltaBytes = 256 << 10
+	aiTranscriptStickyAge  = 3 * time.Minute
 )
 
 type aiTranscriptMessage struct {
@@ -43,15 +44,40 @@ type aiTranscriptMessage struct {
 	Role      string `json:"role"`
 	Content   string `json:"content"`
 	Timestamp string `json:"timestamp,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Tokens    int    `json:"tokens,omitempty"`
+}
+
+// aiTurnState is the newest turn boundary a transcript record wrote. Codex and
+// Claude append records while a turn is still running, so a brand new message
+// does not mean the agent stopped. The newest boundary is what the phone needs
+// to tell "still executing" from "finished".
+type aiTurnState int
+
+const (
+	aiTurnUnknown aiTurnState = iota
+	aiTurnIdle
+	aiTurnRunning
+)
+
+func (state aiTurnState) String() string {
+	switch state {
+	case aiTurnRunning:
+		return "running"
+	case aiTurnIdle:
+		return "idle"
+	default:
+		return "unknown"
+	}
 }
 
 // readAICLITranscript reads the resume data owned by the CLI. Cursor and
 // Anthropic store display-independent JSONL records under the remote account.
 // Only user/assistant prose is returned; tools, reasoning and system context
 // never enter the mobile transcript.
-func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string) ([]aiTranscriptMessage, string, error) {
+func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string) ([]aiTranscriptMessage, string, aiTurnState, error) {
 	if cli != "codex" && cli != "claude" {
-		return nil, "", errors.New("当前版本仅支持从 Codex 和 Claude Code 的 resume 会话读取消息")
+		return nil, "", aiTurnUnknown, errors.New("当前版本仅支持从 Codex 和 Claude Code 的 resume 会话读取消息")
 	}
 	home, err := client.Getwd()
 	if err != nil || home == "" {
@@ -69,7 +95,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		if cached.path != "" && (sticky || (record == "" && time.Since(cached.resolved) < aiTranscriptStickyAge)) {
 			if refreshed, readErr := refreshAITranscript(ctx, client, cached, cli); readErr == nil {
 				aiTranscriptCache.Store(cacheKey, refreshed)
-				return refreshed.messages, refreshed.path, nil
+				return refreshed.messages, refreshed.path, refreshed.state, nil
 			}
 		}
 	}
@@ -98,7 +124,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		add(path.Join(home, ".claude/projects"), 2, 500)
 	}
 	if len(candidates) == 0 {
-		return nil, "", errors.New("没有找到当前目录对应的 CLI resume 会话记录")
+		return nil, "", aiTurnUnknown, errors.New("没有找到当前目录对应的 CLI resume 会话记录")
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
 	if len(candidates) > aiTranscriptCandidates {
@@ -151,26 +177,26 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		if !matched {
 			continue
 		}
-		messages, consumed, size, modified, readErr := readAITranscriptTail(client, selected.path, cli)
+		tail, readErr := readAITranscriptTail(client, selected.path, cli)
 		if readErr != nil {
 			lastErr = readErr
 			continue
 		}
-		if len(messages) == 0 {
+		if len(tail.messages) == 0 {
 			continue
 		}
 		cached := cachedAITranscript{
-			path: selected.path, size: size, consumed: consumed,
-			modified: modified, checked: time.Now(), resolved: time.Now(),
-			messages: messages,
+			path: selected.path, size: tail.size, consumed: tail.consumed,
+			modified: tail.modified, checked: time.Now(), resolved: time.Now(),
+			messages: tail.messages, state: tail.state,
 		}
 		aiTranscriptCache.Store(cacheKey, cached)
-		return messages, selected.path, nil
+		return tail.messages, selected.path, tail.state, nil
 	}
 	if lastErr != nil {
-		return nil, "", lastErr
+		return nil, "", aiTurnUnknown, lastErr
 	}
-	return nil, "", errors.New("CLI resume 会话中没有可读取的对话消息")
+	return nil, "", aiTurnUnknown, errors.New("CLI resume 会话中没有可读取的对话消息")
 }
 
 // refreshAITranscript re-reads the transcript the client is bound to. An
@@ -190,78 +216,100 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 		return cached, nil
 	}
 	if cached.consumed > 0 && size > cached.consumed && size-cached.size <= aiTranscriptDeltaBytes {
-		delta, consumed, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli)
+		delta, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli)
 		if readErr == nil {
-			merged := make([]aiTranscriptMessage, 0, len(cached.messages)+len(delta))
+			merged := make([]aiTranscriptMessage, 0, len(cached.messages)+len(delta.messages))
 			merged = append(merged, cached.messages...)
-			merged = append(merged, delta...)
+			merged = append(merged, delta.messages...)
 			if len(merged) > aiTranscriptLimitLines {
 				merged = merged[len(merged)-aiTranscriptLimitLines:]
 			}
-			cached.messages, cached.size, cached.consumed = merged, size, consumed
+			cached.messages, cached.size, cached.consumed = merged, size, delta.consumed
+			if delta.state != aiTurnUnknown {
+				cached.state = delta.state
+			}
 			cached.modified, cached.checked = modified, time.Now()
 			return cached, nil
 		}
 	}
-	messages, consumed, parsedSize, parsedModified, readErr := readAITranscriptTail(client, cached.path, cli)
+	tail, readErr := readAITranscriptTail(client, cached.path, cli)
 	if readErr != nil {
 		return cached, readErr
 	}
-	cached.messages, cached.size, cached.consumed = messages, parsedSize, consumed
-	cached.modified, cached.checked = parsedModified, time.Now()
+	cached.messages, cached.size, cached.consumed = tail.messages, tail.size, tail.consumed
+	cached.modified, cached.checked = tail.modified, time.Now()
+	cached.state = tail.state
 	cached.resolved = time.Now()
 	return cached, nil
+}
+
+// aiTranscriptRead is one bounded read of a resume file: the visible messages,
+// the byte offset consumed, and the newest turn boundary seen in the window.
+type aiTranscriptRead struct {
+	messages []aiTranscriptMessage
+	consumed int64
+	size     int64
+	modified int64
+	state    aiTurnState
 }
 
 // readAITranscriptTail reads the newest part of a transcript. Resume files grow
 // to hundreds of megabytes, so the head of a file is the oldest conversation
 // and must never drive the live view.
-func readAITranscriptTail(client *sftp.Client, name, cli string) ([]aiTranscriptMessage, int64, int64, int64, error) {
+func readAITranscriptTail(client *sftp.Client, name, cli string) (aiTranscriptRead, error) {
 	info, err := client.Stat(name)
 	if err != nil {
-		return nil, 0, 0, 0, err
+		return aiTranscriptRead{}, err
 	}
 	size := info.Size()
 	start := size - aiTranscriptTailBytes
 	if start < 0 {
 		start = 0
 	}
-	messages, consumed, readErr := readAITranscriptWindow(client, name, start, size, cli)
+	read, readErr := readAITranscriptWindow(client, name, start, size, cli)
 	if readErr != nil {
-		return nil, 0, size, info.ModTime().UnixNano(), readErr
+		return aiTranscriptRead{size: size, modified: info.ModTime().UnixNano()}, readErr
 	}
-	if len(messages) > aiTranscriptLimitLines {
-		messages = messages[len(messages)-aiTranscriptLimitLines:]
+	if len(read.messages) > aiTranscriptLimitLines {
+		read.messages = read.messages[len(read.messages)-aiTranscriptLimitLines:]
 	}
-	return messages, consumed, size, info.ModTime().UnixNano(), nil
+	read.size, read.modified = size, info.ModTime().UnixNano()
+	return read, nil
 }
 
 // readAITranscriptWindow parses complete JSONL records in [start, end) and
 // returns the offset just past the last complete record, so a later read can
 // resume from an exact line boundary.
-func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, cli string) ([]aiTranscriptMessage, int64, error) {
+func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, cli string) (aiTranscriptRead, error) {
+	read := aiTranscriptRead{consumed: start}
 	file, err := client.Open(name)
 	if err != nil {
-		return nil, start, err
+		return read, err
 	}
 	defer file.Close()
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		return nil, start, err
+		return read, err
 	}
 	reader := bufio.NewReaderSize(io.LimitReader(file, end-start), 64<<10)
-	messages := make([]aiTranscriptMessage, 0, 128)
-	consumed := start
+	read.messages = make([]aiTranscriptMessage, 0, 128)
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
-			consumed += int64(len(line))
-			messages = append(messages, parseAITranscriptLine(line[:len(line)-1], cli)...)
+			read.consumed += int64(len(line))
+			record := line[:len(line)-1]
+			var parsed map[string]any
+			if json.Unmarshal(record, &parsed) == nil {
+				read.messages = append(read.messages, parseAITranscriptRecord(parsed, cli)...)
+				if state := aiTurnStateForRecord(parsed, cli); state != aiTurnUnknown {
+					read.state = state
+				}
+			}
 		}
 		if readErr != nil {
 			break
 		}
 	}
-	return messages, consumed, nil
+	return read, nil
 }
 
 func resumeSessionID(foreground []string) string {
@@ -360,10 +408,25 @@ func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
 	if json.Unmarshal(line, &record) != nil {
 		return nil
 	}
+	return parseAITranscriptRecord(record, cli)
+}
+
+func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMessage {
 	if cli == "codex" {
 		payload, _ := record["payload"].(map[string]any)
 		switch record["type"] {
 		case "event_msg":
+			// Commentary is displayable progress, unlike reasoning/tool data.
+			// Final agent_message events also appear in task_complete, so leave
+			// those to the turn boundary to avoid duplicate final replies.
+			if payload["type"] == "agent_message" && payload["phase"] == "commentary" {
+				text := stringValue(payload["message"])
+				if strings.TrimSpace(text) == "" {
+					return nil
+				}
+				stamp := stringValue(record["timestamp"])
+				return []aiTranscriptMessage{{ID: "codex:progress:" + transcriptRecordID(stamp+"\x00"+text), Role: "assistant", Content: text, Timestamp: stamp}}
+			}
 			if payload["type"] != "task_complete" {
 				return nil
 			}
@@ -408,7 +471,58 @@ func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
 	if !visibleUserText(text) {
 		return nil
 	}
-	return []aiTranscriptMessage{{ID: "claude:" + stringValue(record["uuid"]), Role: role, Content: text, Timestamp: stringValue(record["timestamp"])}}
+	usage, _ := message["usage"].(map[string]any)
+	tokens := 0
+	for _, key := range []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"} {
+		if value, ok := usage[key].(float64); ok {
+			tokens += int(value)
+		}
+	}
+	return []aiTranscriptMessage{{ID: "claude:" + stringValue(record["uuid"]), Role: role, Content: text, Timestamp: stringValue(record["timestamp"]), Model: stringValue(message["model"]), Tokens: tokens}}
+}
+
+// aiTurnStateForRecord reports the newest turn boundary a single resume record
+// wrote. Codex logs explicit task_started/task_complete events; Claude only
+// closes a turn on an assistant message whose stop_reason is end_turn, while
+// tool_use keeps the same turn running.
+func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
+	if cli == "codex" {
+		if stringValue(record["type"]) != "event_msg" {
+			return aiTurnUnknown
+		}
+		payload, _ := record["payload"].(map[string]any)
+		switch stringValue(payload["type"]) {
+		case "task_started", "user_message", "agent_message":
+			return aiTurnRunning
+		case "task_complete", "turn_aborted", "error":
+			return aiTurnIdle
+		}
+		return aiTurnUnknown
+	}
+	if cli != "claude" {
+		return aiTurnUnknown
+	}
+	if flag, _ := record["isSidechain"].(bool); flag {
+		return aiTurnUnknown
+	}
+	if flag, _ := record["isMeta"].(bool); flag {
+		return aiTurnUnknown
+	}
+	switch stringValue(record["type"]) {
+	case "assistant":
+		message, _ := record["message"].(map[string]any)
+		switch stringValue(message["stop_reason"]) {
+		case "end_turn", "stop_sequence", "max_tokens":
+			return aiTurnIdle
+		case "":
+			return aiTurnUnknown
+		default:
+			return aiTurnRunning
+		}
+	case "user":
+		return aiTurnRunning
+	}
+	return aiTurnUnknown
 }
 
 // injectedUserText lists the wrappers Codex and Claude Code write around

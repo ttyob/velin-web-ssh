@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -94,7 +95,7 @@ class GitStatus {
       );
     }
     return GitStatus(
-      branch: branch,
+      branch: branch.startsWith('HEAD (') ? 'HEAD' : branch,
       tracking: tracking,
       ahead: ahead,
       behind: behind,
@@ -120,7 +121,9 @@ class GitBranch {
     name: value['name'] as String? ?? '',
     upstream: value['upstream'] as String? ?? '',
     current: value['current'] == true,
-    remote: value['remote'] == true,
+    remote:
+        value['remote'] == true ||
+        (value['remote'] is String && (value['remote'] as String).isNotEmpty),
     defaultBranch: value['default'] == true,
     ahead: (value['ahead'] as num?)?.toInt() ?? 0,
     behind: (value['behind'] as num?)?.toInt() ?? 0,
@@ -162,7 +165,7 @@ class GitTask {
   }
 }
 
-class GitScreen extends StatefulWidget {
+class GitScreen extends StatelessWidget {
   final RemoteApi api;
   final RemoteHost host;
   final RemoteSession session;
@@ -173,7 +176,28 @@ class GitScreen extends StatefulWidget {
     required this.session,
   });
   @override
-  State<GitScreen> createState() => _GitScreenState();
+  Widget build(BuildContext context) => _GitWorkspace(
+    key: ValueKey(
+      jsonEncode([api.base.toString(), api.account, host.id, session.id]),
+    ),
+    api: api,
+    host: host,
+    session: session,
+  );
+}
+
+class _GitWorkspace extends StatefulWidget {
+  final RemoteApi api;
+  final RemoteHost host;
+  final RemoteSession session;
+  const _GitWorkspace({
+    super.key,
+    required this.api,
+    required this.host,
+    required this.session,
+  });
+  @override
+  State<_GitWorkspace> createState() => _GitScreenState();
 }
 
 class _GitBranchPicker extends StatelessWidget {
@@ -208,7 +232,7 @@ class _GitBranchPicker extends StatelessWidget {
   );
 }
 
-class _GitScreenState extends State<GitScreen> {
+class _GitScreenState extends State<_GitWorkspace> {
   final commit = TextEditingController();
   final branchFilter = TextEditingController();
   GitStatus status = const GitStatus();
@@ -217,29 +241,76 @@ class _GitScreenState extends State<GitScreen> {
   String repository = '', error = '', activeTab = 'changes';
   bool loading = true, acting = false, useStaged = true, showRemote = false;
   GitTask? task;
-  Timer? poll;
+  SharedPreferences? preferences;
+  ScrollController changeScroll = ScrollController();
+  ScrollController branchScroll = ScrollController();
+  String operation = '', actionLabel = '', pendingTask = '';
+  bool restoring = true, tracking = false, ready = false;
+  int refreshVersion = 0;
+  double changesOffset = 0, branchesOffset = 0;
+
+  String get _scopeKey =>
+      'git.page.${jsonEncode([widget.api.base.toString(), widget.api.account, widget.host.id, widget.session.id])}';
+  String get _stateKey => '$_scopeKey.${jsonEncode(repository)}';
+  bool get _blocked => acting || loading || repository.isEmpty;
+  List<GitChange> get _conflicts =>
+      status.changes.where((c) => c.conflict).toList();
+
+  void _save() {
+    if (restoring || repository.isEmpty || preferences == null) return;
+    if (changeScroll.hasClients) changesOffset = changeScroll.offset;
+    if (branchScroll.hasClients) branchesOffset = branchScroll.offset;
+    unawaited(preferences!.setString(_scopeKey, repository));
+    unawaited(
+      preferences!.setString(
+        _stateKey,
+        jsonEncode({
+          'tab': activeTab,
+          'filter': branchFilter.text,
+          'remote': showRemote,
+          'staged': useStaged,
+          'draft': commit.text,
+          'task': pendingTask,
+          'changesOffset': changesOffset,
+          'branchesOffset': branchesOffset,
+        }),
+      ),
+    );
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    setState(() {});
+    _save();
+  }
 
   String get _prefix => '/api/hosts/${widget.host.id}/agent';
-  String get _preferenceKey =>
-      'git.recent.${widget.api.base}|${widget.api.account}|${widget.host.id}';
+  String get _preferenceKey => 'git.recent.$_stateKey';
 
   @override
   void initState() {
     super.initState();
     unawaited(_initialize());
-    branchFilter.addListener(() => setState(() {}));
+    branchFilter.addListener(_changed);
+    commit.addListener(_changed);
+    changeScroll.addListener(_save);
+    branchScroll.addListener(_save);
   }
 
   @override
   void dispose() {
-    poll?.cancel();
+    _save();
+    changeScroll.dispose();
+    branchScroll.dispose();
     commit.dispose();
     branchFilter.dispose();
     super.dispose();
   }
 
-  Future<void> _initialize() async {
+  Future<void> _initialize({String? directory}) async {
     try {
+      preferences = await SharedPreferences.getInstance();
+      if (!mounted) return;
       String root = widget.host.directory.trim();
       try {
         final directory = await widget.api.request(
@@ -249,16 +320,62 @@ class _GitScreenState extends State<GitScreen> {
           root = '${directory['path']}';
         }
       } catch (_) {}
+      if (!mounted) return;
+      root = directory ?? preferences!.getString(_scopeKey) ?? root;
       if (!root.startsWith('/')) root = '/';
       await _ensureAgent();
+      if (!mounted) return;
       final result = await _command(
         'git --no-optional-locks -C ${shellQuote(root)} rev-parse --show-toplevel',
       );
+      if (!mounted) return;
       repository = result.trim();
-      if (repository.isEmpty) throw const FormatException('当前目录不是 Git 仓库');
-      final preferences = await SharedPreferences.getInstance();
-      recent = preferences.getStringList(_preferenceKey) ?? [];
-      await _refresh();
+      if (!repository.startsWith('/') || repository.contains('\n')) {
+        throw const FormatException('当前目录不是有效的 Git 仓库');
+      }
+      recent = preferences!.getStringList(_preferenceKey) ?? [];
+      final raw = preferences!.getString(_stateKey);
+      Map saved = {};
+      try {
+        if (raw != null) saved = jsonDecode(raw) as Map;
+      } catch (_) {}
+      activeTab = const {'branches', 'conflicts'}.contains(saved['tab'])
+          ? saved['tab']
+          : 'changes';
+      branchFilter.text = saved['filter'] is String ? saved['filter'] : '';
+      commit.text = saved['draft'] is String ? saved['draft'] : '';
+      showRemote = saved['remote'] == true;
+      useStaged = saved['staged'] != false;
+      pendingTask = saved['task'] is String ? saved['task'] : '';
+      for (final entry in [
+        (changeScroll, 'changesOffset'),
+        (branchScroll, 'branchesOffset'),
+      ]) {
+        final offset = saved[entry.$2];
+        final controller = ScrollController(
+          initialScrollOffset: offset is num && offset.isFinite && offset >= 0
+              ? offset.toDouble()
+              : 0,
+        );
+        entry.$1.dispose();
+        controller.addListener(_save);
+        if (entry.$2 == 'changesOffset') {
+          changeScroll = controller;
+          changesOffset = controller.initialScrollOffset;
+        } else {
+          branchScroll = controller;
+          branchesOffset = controller.initialScrollOffset;
+        }
+      }
+      restoring = false;
+      acting = pendingTask.isNotEmpty;
+      await _refresh(force: true);
+      if (!mounted) return;
+      if (pendingTask.isNotEmpty) {
+        await _resumeTask();
+      } else if (_conflicts.isNotEmpty) {
+        _showConflicts();
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -271,6 +388,7 @@ class _GitScreenState extends State<GitScreen> {
 
   Future<void> _ensureAgent() async {
     final value = await widget.api.request(_prefix);
+    if (!mounted) return;
     if (value is Map && value['state'] != 'connected') {
       await widget.api.request(
         '$_prefix/connect',
@@ -281,6 +399,7 @@ class _GitScreenState extends State<GitScreen> {
   }
 
   Future<dynamic> _command(String command) async {
+    if (!mounted) throw StateError('Git 页面已关闭');
     final value = await widget.api.request(
       '$_prefix/command',
       method: 'POST',
@@ -293,10 +412,11 @@ class _GitScreenState extends State<GitScreen> {
     return map['output'] ?? '';
   }
 
-  Future<void> _refresh({bool force = false}) async {
-    if (repository.isEmpty || acting && !force) {
-      return;
+  Future<bool> _refresh({bool force = false}) async {
+    if (!mounted || repository.isEmpty || acting && !force) {
+      return false;
     }
+    final version = ++refreshVersion;
     setState(() {
       loading = true;
       error = '';
@@ -309,6 +429,10 @@ class _GitScreenState extends State<GitScreen> {
         ),
         widget.api.request(
           '$_prefix/git-branch-overview',
+          query: {'repository': repository},
+        ),
+        widget.api.request(
+          '$_prefix/git-merge',
           query: {'repository': repository},
         ),
       ]);
@@ -324,8 +448,9 @@ class _GitScreenState extends State<GitScreen> {
           .whereType<Map>()
           .map((item) => GitBranch.fromJson(Map<String, dynamic>.from(item)))
           .toList();
-      if (mounted) {
+      if (mounted && version == refreshVersion) {
         setState(() {
+          operation = '${(values[2] as Map)['operation'] ?? ''}';
           status = GitStatus.parse(raw);
           branches = [...local, ...remote]
               .map(
@@ -341,32 +466,52 @@ class _GitScreenState extends State<GitScreen> {
               )
               .toList();
           loading = false;
+          ready = true;
         });
+        _save();
+        return true;
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == refreshVersion) {
         setState(() {
           error = 'Git 状态读取失败：$e';
           loading = false;
         });
       }
     }
+    return false;
   }
 
   Future<void> _setIndex(GitChange change, bool stage) async {
-    if (acting) return;
-    setState(() => acting = true);
+    if (_blocked) return;
+    if (change.conflict) {
+      await _resolveConflict(change);
+      return;
+    }
+    setState(() {
+      acting = true;
+      actionLabel = stage ? '正在暂存' : '正在取消暂存';
+    });
     try {
+      if (!await _refresh(force: true) || !mounted) return;
+      if (_conflicts.isNotEmpty) {
+        _showConflicts();
+        return;
+      }
       final path = shellQuote(change.path);
+      final paths = [
+        path,
+        if (change.originalPath.isNotEmpty) shellQuote(change.originalPath),
+      ].join(' ');
       if (stage) {
         await _command(
-          'git -C ${shellQuote(repository)} --literal-pathspecs add -- $path',
+          'git -C ${shellQuote(repository)} --literal-pathspecs add -- $paths',
         );
       } else {
         await _command(
           'if git -C ${shellQuote(repository)} --literal-pathspecs rev-parse --verify HEAD >/dev/null 2>&1; then '
-          'git -C ${shellQuote(repository)} --literal-pathspecs restore --staged -- $path; '
-          'else git -C ${shellQuote(repository)} --literal-pathspecs rm -r --cached -- $path; fi',
+          'git -C ${shellQuote(repository)} --literal-pathspecs restore --staged -- $paths; '
+          'else git -C ${shellQuote(repository)} --literal-pathspecs rm -r --cached -- $paths; fi',
         );
       }
     } catch (e) {
@@ -380,9 +525,13 @@ class _GitScreenState extends State<GitScreen> {
   }
 
   Future<void> _openDiff(GitChange change) async {
+    if (change.conflict) {
+      await _resolveConflict(change);
+      return;
+    }
     try {
       final output = await _command(
-        'git -C ${shellQuote(repository)} diff ${change.staged && !change.unstaged ? '--cached' : ''} -- ${shellQuote(change.path)}',
+        'git --no-optional-locks -C ${shellQuote(repository)} --literal-pathspecs diff ${change.staged && !change.unstaged ? '--cached' : ''} -- ${shellQuote(change.path)}',
       );
       if (!mounted) return;
       await showModalBottomSheet<void>(
@@ -423,6 +572,11 @@ class _GitScreenState extends State<GitScreen> {
   }
 
   Future<void> _openFile(GitChange change) async {
+    if (_blocked) return;
+    if (change.conflict) {
+      await _resolveConflict(change);
+      return;
+    }
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -434,6 +588,7 @@ class _GitScreenState extends State<GitScreen> {
         ),
       ),
     );
+    if (mounted) await _refresh();
   }
 
   Future<bool> _runTask(
@@ -441,39 +596,166 @@ class _GitScreenState extends State<GitScreen> {
     Map<String, dynamic> extra,
     String confirmation,
   ) async {
-    if (acting) return false;
-    final allow = await showDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text(confirmation),
-        content: Text(
-          action == 'commit'
-              ? '将提交到当前分支“${status.branch}”。\n本次将包含 ${useStaged ? status.changes.where((item) => item.staged).length : status.changes.length} 个文件。'
-              : action == 'merge'
-              ? '把 ${extra['branch']} 合并到当前分支 ${status.branch}。'
-              : '此操作会改变 Git 仓库状态。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('确认'),
-          ),
-        ],
-      ),
-    );
-    if (allow != true) return false;
-    setState(() => acting = true);
+    if (_blocked) return false;
+    setState(() {
+      acting = true;
+      actionLabel = '正在检查工作区';
+    });
     try {
+      final taskInput = Map<String, dynamic>.from(extra);
+      if (!await _refresh(force: true) || !mounted) return false;
+      if (_conflicts.isNotEmpty && action != 'fetch') {
+        _showConflicts();
+        return false;
+      }
+      if (operation.isNotEmpty &&
+          action != 'fetch' &&
+          !(action == 'commit' && operation == 'merge')) {
+        _notice('当前 $operation 尚未完成，请先完成当前操作。变基、拣选和回退需在终端继续。');
+        return false;
+      }
+      if (const {
+            'switch',
+            'checkout',
+            'create-branch',
+            'merge',
+            'pull',
+          }.contains(action) &&
+          status.changes.isNotEmpty) {
+        setState(() => activeTab = 'changes');
+        _notice('工作区有 ${status.changes.length} 个变更，请先提交或自行暂存工作区后再操作');
+        return false;
+      }
+      if (action == 'commit' &&
+          (commit.text.trim().isEmpty ||
+              !status.changes.any((c) => !useStaged || c.staged))) {
+        _notice('请填写提交说明，并选择需要提交的变更');
+        return false;
+      }
+      if (const {'push', 'pull'}.contains(action) && status.branch == 'HEAD') {
+        _notice('游离 HEAD 状态下请先切换或创建本地分支');
+        return false;
+      }
+      if (action == 'pull' && status.tracking.isEmpty) {
+        _notice('当前分支没有上游，请先通过首次推送设置，或在终端设置跟踪分支');
+        return false;
+      }
+      if (action == 'push' && status.behind > 0) {
+        _notice('当前分支落后上游，请先拉取并处理冲突后再推送');
+        return false;
+      }
+      final snapshot = _workspaceSignature;
+      Map<String, List<String>>? pushRemotes;
+      String pushDestination = '';
+      if (action == 'push' && status.tracking.isEmpty) {
+        pushRemotes = await _readPushRemotes();
+        if (!mounted) return false;
+        if (pushRemotes.isEmpty) {
+          _notice('未找到可推送的远程仓库，请先添加远程仓库后重试');
+          return false;
+        }
+        final localNames = branches
+            .where((b) => !b.remote && _validPushName(b.name))
+            .map((b) => b.name)
+            .toSet()
+            .toList();
+        if (!localNames.contains(status.branch)) {
+          _notice('当前分支尚无提交，或名称不受现有推送 API 支持，请先提交或在终端处理');
+          return false;
+        }
+        setState(() => actionLabel = '等待确认');
+        final target = await _choosePushTarget(pushRemotes, localNames);
+        if (!mounted || target == null) return false;
+        taskInput['remote'] = target.$1;
+        taskInput['branch'] = target.$2;
+        pushDestination =
+            '\n推送本地分支：${target.$2}\n目标：${target.$1}/${target.$2}\n推送地址：${pushRemotes[target.$1]!.join('\n')}\n成功后将为本地分支 ${target.$2} 设置该上游。';
+      }
+      setState(() => actionLabel = '等待确认');
+      final allow = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(confirmation),
+          content: Text(
+            action == 'commit'
+                ? '将提交到当前分支“${status.branch}”。\n本次将包含 ${useStaged ? status.changes.where((item) => item.staged).length : status.changes.length} 个文件。'
+                : action == 'merge'
+                ? '把 ${extra['branch']} 合并到当前分支 ${status.branch}。'
+                : '$repository\n当前分支：${status.branch}\n上游：${status.tracking.isEmpty ? '未设置' : status.tracking}$pushDestination\n工作区：${status.changes.length} 个变更\n${action == 'push'
+                      ? '将向上游推送已提交的代码，不包含未提交文件。'
+                      : action == 'pull'
+                      ? '从上游拉取并合并，冲突将进入处理界面。'
+                      : action == 'fetch'
+                      ? '抓取远程引用，不改动工作区文件。'
+                      : '此操作会改变本地 Git 仓库状态。'}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (allow != true || !mounted) return false;
+      if (!await _refresh(force: true) || !mounted) return false;
+      if (snapshot != _workspaceSignature) {
+        _notice('工作区或分支已变化，请检查后重新确认操作');
+        if (_conflicts.isNotEmpty) _showConflicts();
+        return false;
+      }
+      if (pushRemotes != null) {
+        final currentRemotes = await _readPushRemotes();
+        if (!mounted) return false;
+        final selected = taskInput['remote'] as String;
+        if (jsonEncode(currentRemotes[selected]) !=
+                jsonEncode(pushRemotes[selected]) ||
+            !branches.any((b) => !b.remote && b.name == taskInput['branch'])) {
+          _notice('所选远程地址或本地分支已变化，请重新选择并确认');
+          return false;
+        }
+      }
+      setState(() => actionLabel = '正在执行 $action');
+      // Persist before sending: a lost response must never enable a blind retry.
+      pendingTask = 'unconfirmed';
+      _save();
+      final submittedKey = _stateKey;
+      final submittedPreferences = preferences;
       final value = await widget.api.request(
         '$_prefix/git-task',
         method: 'POST',
-        data: {'repository': repository, 'action': action, ...extra},
+        data: {
+          'repository': repository,
+          'action': action,
+          ...taskInput,
+          if (action == 'commit') 'message': commit.text.trim(),
+          if (action == 'commit') 'stagedOnly': useStaged,
+        },
       );
-      task = GitTask.fromJson(Map<String, dynamic>.from(value as Map));
+      final submitted = GitTask.fromJson(
+        Map<String, dynamic>.from(value as Map),
+      );
+      if (!mounted) {
+        final raw = submittedPreferences?.getString(submittedKey);
+        if (raw != null && submitted.id.isNotEmpty) {
+          final saved = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+          saved['task'] = submitted.id;
+          await submittedPreferences!.setString(
+            submittedKey,
+            jsonEncode(saved),
+          );
+        }
+        return false;
+      }
+      task = submitted;
+      if (task!.id.isEmpty) throw StateError('任务响应缺少标识，请核对任务历史');
+      pendingTask = task!.id;
+      _save();
+      setState(() {});
       await _waitTask();
       if (task?.status == 'succeeded' &&
           const {'switch', 'checkout', 'create-branch'}.contains(action)) {
@@ -484,36 +766,395 @@ class _GitScreenState extends State<GitScreen> {
       _notice('$e');
       return false;
     } finally {
-      if (mounted) setState(() => acting = false);
+      if (mounted) {
+        setState(() {
+          acting = pendingTask.isNotEmpty;
+          actionLabel = '';
+        });
+        _save();
+      }
     }
+  }
+
+  bool _validPushName(String name) =>
+      !name.startsWith('-') &&
+      RegExp(r'^[A-Za-z0-9._/+-]{1,255}$').hasMatch(name);
+
+  Future<Map<String, List<String>>> _readPushRemotes() async {
+    final output =
+        await _command(
+              'git --no-optional-locks -C ${shellQuote(repository)} remote -v',
+            )
+            as String;
+    final remotes = <String, List<String>>{};
+    for (final line in output.split('\n')) {
+      final match = RegExp(
+        r'^(\S+)\s+(.+)\s+\(push\)$',
+      ).firstMatch(line.trim());
+      if (match == null || !_validPushName(match[1]!)) continue;
+      final addresses = remotes.putIfAbsent(match[1]!, () => []);
+      if (!addresses.contains(match[2]!)) addresses.add(match[2]!);
+    }
+    return remotes;
+  }
+
+  Future<(String, String)?> _choosePushTarget(
+    Map<String, List<String>> remotes,
+    List<String> localNames,
+  ) async {
+    // Default only suggests a target. No remote write occurs until confirmation.
+    var remote = remotes.containsKey('origin') ? 'origin' : remotes.keys.first;
+    var branch = status.branch;
+    return showDialog<(String, String)>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('首次推送并设置上游'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('选择本地分支，将推送到远程同名分支；成功后为所选本地分支设置上游，不切换工作区。'),
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(labelText: '远程仓库'),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: remote,
+                      isExpanded: true,
+                      items: [
+                        for (final name in remotes.keys)
+                          DropdownMenuItem(value: name, child: Text(name)),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) update(() => remote = value);
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                InputDecorator(
+                  decoration: const InputDecoration(labelText: '本地分支（远程同名）'),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: branch,
+                      isExpanded: true,
+                      items: [
+                        for (final name in localNames)
+                          DropdownMenuItem(
+                            value: name,
+                            child: Text(name, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) update(() => branch = value);
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text('推送地址：\n${remotes[remote]!.join('\n')}'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, (remote, branch)),
+              child: const Text('下一步'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _rememberBranch(String name) async {
     final value = name.trim();
     if (value.isEmpty) return;
     final preferences = await SharedPreferences.getInstance();
+    if (!mounted) return;
     recent = [value, ...recent.where((item) => item != value)].take(8).toList();
     await preferences.setStringList(_preferenceKey, recent);
     if (mounted) setState(() {});
   }
 
   Future<void> _waitTask() async {
-    while (task != null &&
+    while (mounted &&
+        task != null &&
         {'queued', 'running', 'cancel_requested'}.contains(task!.status)) {
       await Future<void>.delayed(const Duration(milliseconds: 650));
+      if (!mounted) return;
       final value = await widget.api.request('$_prefix/git-task/${task!.id}');
+      if (!mounted) return;
       task = GitTask.fromJson(Map<String, dynamic>.from(value as Map));
       if (mounted) setState(() {});
     }
+    if (!mounted) return;
+    pendingTask =
+        const {
+          'succeeded',
+          'failed',
+          'canceled',
+          'cancelled',
+        }.contains(task?.status)
+        ? ''
+        : 'unconfirmed';
     if (task?.status == 'succeeded') {
       _notice('Git 操作已完成');
-      commit.clear();
-      await _refresh(force: true);
+      if (task?.action == 'commit') commit.clear();
     } else if (task != null && task!.status != 'succeeded') {
       final detail = task!.failureDetail;
       _notice(detail.isNotEmpty ? detail : 'Git 操作未完成');
     }
+    _save();
+    await _refresh(force: true);
+    if (!mounted) return;
+    if (_conflicts.isNotEmpty) {
+      _showConflicts();
+    } else if (task?.status == 'succeeded' && task?.action == 'commit') {
+      _notice('提交完成，可继续点击“推送”同步到上游');
+    }
   }
+
+  String get _workspaceSignature => jsonEncode([
+    status.branch,
+    status.tracking,
+    status.ahead,
+    status.behind,
+    operation,
+    for (final c in status.changes)
+      [c.index, c.worktree, c.path, c.originalPath],
+  ]);
+
+  Future<void> _resumeTask() async {
+    if (!mounted || tracking || pendingTask.isEmpty) return;
+    setState(() {
+      acting = true;
+      tracking = true;
+      actionLabel = '正在恢复任务状态';
+    });
+    try {
+      if (pendingTask == 'unconfirmed') {
+        final history = await widget.api.request(
+          '$_prefix/git-tasks',
+          query: {'repository': repository, 'limit': 20},
+        );
+        if (!mounted) return;
+        final tasks = ((history as Map)['tasks'] as List? ?? [])
+            .whereType<Map>()
+            .toList();
+        setState(() => actionLabel = '等待确认');
+        final selection = await showDialog<String>(
+          context: context,
+          builder: (dialog) => SimpleDialog(
+            title: const Text('核对原任务，避免重复执行'),
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('响应中断或结果未知。请选择原任务继续查询，或核对仓库后解除操作保护。'),
+              ),
+              for (final item in tasks)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, '${item['id']}'),
+                  child: Text(
+                    '${item['action']} · ${item['status']}\n${item['id']}',
+                  ),
+                ),
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialog, 'verify'),
+                child: const Text('核对仓库状态'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || selection == null) return;
+        if (selection == 'verify') {
+          final verified = await widget.api.request(
+            '$_prefix/git-task/verify',
+            query: {'repository': repository},
+          );
+          if (!mounted) return;
+          final release = await showDialog<bool>(
+            context: context,
+            builder: (dialog) => AlertDialog(
+              title: const Text('核对操作结果'),
+              content: SingleChildScrollView(
+                child: SelectableText(
+                  '仓库状态不能证明远端进程已停止。请确认原任务已结束后再解除保护。\n${const JsonEncoder.withIndent('  ').convert(verified)}',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('保留保护'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('已核对，解除保护'),
+                ),
+              ],
+            ),
+          );
+          if (mounted && release == true) {
+            pendingTask = '';
+            _save();
+            await _refresh(force: true);
+          }
+          return;
+        }
+        pendingTask = selection;
+        _save();
+      }
+      final value = await widget.api.request('$_prefix/git-task/$pendingTask');
+      if (!mounted) return;
+      task = GitTask.fromJson(Map<String, dynamic>.from(value as Map));
+      setState(() {});
+      await _waitTask();
+    } catch (e) {
+      _notice('任务状态暂不可用，请查询原任务，避免重复执行：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          acting = pendingTask.isNotEmpty;
+          tracking = false;
+          actionLabel = '';
+        });
+      }
+    }
+  }
+
+  void _showConflicts() {
+    if (!mounted) return;
+    setState(() => activeTab = 'conflicts');
+    _save();
+  }
+
+  Future<void> _resolveConflict(GitChange change) async {
+    if (_blocked) return;
+    setState(() {
+      acting = true;
+      actionLabel = '正在处理冲突';
+    });
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        isDismissible: false,
+        enableDrag: false,
+        builder: (_) => _GitConflictEditor(
+          api: widget.api,
+          prefix: _prefix,
+          repository: repository,
+          path: change.path,
+          isCurrent: () => mounted,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        await _refresh(force: true);
+        if (mounted) {
+          setState(() {
+            acting = false;
+            actionLabel = '';
+          });
+          if (_conflicts.isEmpty) {
+            _notice(
+              operation == 'merge'
+                  ? '冲突已解决，请填写说明并提交合并，再推送'
+                  : '冲突已解决，可继续提交推送；其他进行中的操作需在终端完成',
+            );
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _chooseRepository() async {
+    if (acting || loading) return;
+    final controller = TextEditingController(text: repository);
+    final path = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('打开 Git 目录'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(labelText: '远端绝对路径'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, controller.text.trim()),
+            child: const Text('打开'),
+          ),
+        ],
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    controller.dispose();
+    if (!mounted || path == null) return;
+    if (!path.startsWith('/') || path.contains(RegExp('[\x00\n\r]'))) {
+      _notice('请输入有效的绝对路径');
+      return;
+    }
+    _save();
+    restoring = true;
+    setState(() {
+      loading = true;
+      repository = '';
+      ready = false;
+      status = const GitStatus();
+      branches = [];
+      task = null;
+      pendingTask = '';
+      error = '';
+    });
+    await _initialize(directory: path);
+  }
+
+  Widget _conflictList() => ListView(
+    padding: const EdgeInsets.all(12),
+    children: [
+      ListTile(
+        title: Text('待解决冲突：${_conflicts.length}'),
+        subtitle: Text(
+          _conflicts.isEmpty
+              ? (operation == 'merge' ? '冲突已解决，提交合并后可推送。' : '没有未解决的冲突。')
+              : '点击文件处理冲突，保存后自动暂存。',
+        ),
+      ),
+      for (final change in _conflicts)
+        ListTile(
+          leading: const Icon(Icons.merge_rounded),
+          title: Text(change.path),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _blocked ? null : () => _resolveConflict(change),
+        ),
+      if (_conflicts.isEmpty)
+        FilledButton(
+          onPressed: _blocked
+              ? null
+              : () {
+                  setState(() {
+                    activeTab = 'changes';
+                    useStaged = true;
+                    if (operation == 'merge' && commit.text.trim().isEmpty) {
+                      commit.text = '解决合并冲突';
+                    }
+                  });
+                  _save();
+                },
+          child: const Text('继续提交'),
+        ),
+    ],
+  );
 
   void _notice(String message) {
     if (mounted) {
@@ -524,6 +1165,7 @@ class _GitScreenState extends State<GitScreen> {
   }
 
   Future<void> _newBranch([GitBranch? source]) async {
+    if (_blocked) return;
     final name = TextEditingController();
     final value = await showDialog<String>(
       context: context,
@@ -553,7 +1195,7 @@ class _GitScreenState extends State<GitScreen> {
     );
     await Future<void>.delayed(const Duration(milliseconds: 200));
     name.dispose();
-    if (value == null || value.isEmpty) return;
+    if (!mounted || value == null || value.isEmpty) return;
     await _runTask('create-branch', {
       'branch': value,
       if (source != null && !source.current) 'from': source.name,
@@ -561,93 +1203,99 @@ class _GitScreenState extends State<GitScreen> {
   }
 
   Future<void> _branchAction(GitBranch branch, String action) async {
-    if (action == 'new') {
-      await _newBranch(branch);
-      return;
-    }
-    if (action == 'switch') {
-      await _runTask(branch.remote ? 'checkout' : 'switch', {
-        'branch': branch.name,
-        if (branch.remote) 'track': true,
-      }, '切换到 ${branch.name}？');
-      return;
-    }
-    if (action == 'merge') {
-      final preview = await _mergePreview(branch);
-      final merge = preview['preview'] is Map
-          ? Map<String, dynamic>.from(preview['preview'] as Map)
-          : <String, dynamic>{};
-      final commits = (merge['commits'] as List? ?? const [])
-          .whereType<Map>()
-          .map((item) => '${item['hash'] ?? ''} ${item['subject'] ?? ''}')
-          .take(5)
-          .join('\n');
-      if (!mounted) return;
-      final mode = await showModalBottomSheet<String>(
-        context: context,
-        isScrollControlled: true,
-        builder: (context) => SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ListTile(
-                  title: Text('合并 ${branch.name}'),
-                  subtitle: Text(
-                    '来源领先 ${merge['ahead'] ?? 0} 个提交 · 落后 ${merge['behind'] ?? 0} 个提交\n'
-                    '目标：当前分支 ${merge['target'] ?? status.branch}'
-                    '${commits.isEmpty ? '' : '\n\n$commits'}',
+    if (_blocked) return;
+    try {
+      if (action == 'new') {
+        await _newBranch(branch);
+        return;
+      }
+      if (action == 'switch') {
+        await _runTask(branch.remote ? 'checkout' : 'switch', {
+          'branch': branch.name,
+          if (branch.remote) 'track': true,
+        }, '切换到 ${branch.name}？');
+        return;
+      }
+      if (action == 'merge') {
+        final preview = await _mergePreview(branch);
+        final merge = preview['preview'] is Map
+            ? Map<String, dynamic>.from(preview['preview'] as Map)
+            : <String, dynamic>{};
+        final commits = (merge['commits'] as List? ?? const [])
+            .whereType<Map>()
+            .map((item) => '${item['hash'] ?? ''} ${item['subject'] ?? ''}')
+            .take(5)
+            .join('\n');
+        if (!mounted) return;
+        final mode = await showModalBottomSheet<String>(
+          context: context,
+          isScrollControlled: true,
+          builder: (context) => SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ListTile(
+                    title: Text('合并 ${branch.name}'),
+                    subtitle: Text(
+                      '来源领先 ${merge['ahead'] ?? 0} 个提交 · 落后 ${merge['behind'] ?? 0} 个提交\n'
+                      '目标：当前分支 ${merge['target'] ?? status.branch}'
+                      '${commits.isEmpty ? '' : '\n\n$commits'}',
+                    ),
+                    isThreeLine: true,
                   ),
-                  isThreeLine: true,
-                ),
-                ListTile(
-                  title: const Text('默认策略'),
-                  subtitle: const Text('由 Git 自动选择快进或创建合并提交'),
-                  onTap: () => Navigator.pop(context, 'default'),
-                ),
-                ListTile(
-                  title: const Text('始终创建合并提交 --no-ff'),
-                  onTap: () => Navigator.pop(context, 'no-ff'),
-                ),
-                ListTile(
-                  title: const Text('仅允许快进 --ff-only'),
-                  onTap: () => Navigator.pop(context, 'ff-only'),
-                ),
-              ],
+                  ListTile(
+                    title: const Text('默认策略'),
+                    subtitle: const Text('由 Git 自动选择快进或创建合并提交'),
+                    onTap: () => Navigator.pop(context, 'default'),
+                  ),
+                  ListTile(
+                    title: const Text('始终创建合并提交 --no-ff'),
+                    onTap: () => Navigator.pop(context, 'no-ff'),
+                  ),
+                  ListTile(
+                    title: const Text('仅允许快进 --ff-only'),
+                    onTap: () => Navigator.pop(context, 'ff-only'),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-      );
-      if (mode == null) return;
-      await _runTask('merge', {
-        'branch': branch.name,
-        'mergeMode': mode,
-      }, '确认合并？');
-      return;
-    }
-    if (action == 'delete') {
-      final allow = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text('删除分支 ${branch.name}？'),
-          content: const Text('删除后无法通过当前工作区直接恢复。当前分支不能删除。'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog, false),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('删除'),
-            ),
-          ],
-        ),
-      );
-      if (allow == true) {
-        await _runTask('delete-branch', {'branch': branch.name}, '再次确认删除？');
+        );
+        if (mode == null) return;
+        await _runTask('merge', {
+          'branch': branch.name,
+          'mergeMode': mode,
+        }, '确认合并？');
+        return;
       }
+      if (action == 'delete') {
+        final allow = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text('删除分支 ${branch.name}？'),
+            content: const Text('删除后无法通过当前工作区直接恢复。当前分支不能删除。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialog, true),
+                child: const Text('删除'),
+              ),
+            ],
+          ),
+        );
+        if (allow == true) {
+          if (!mounted) return;
+          await _runTask('delete-branch', {'branch': branch.name}, '再次确认删除？');
+        }
+      }
+    } catch (e) {
+      _notice('$e');
     }
   }
 
@@ -691,7 +1339,7 @@ class _GitScreenState extends State<GitScreen> {
         ),
       ),
     );
-    if (action != null) await _branchAction(branch, action);
+    if (mounted && action != null) await _branchAction(branch, action);
   }
 
   Future<Map<String, dynamic>> _mergePreview(GitBranch branch) async {
@@ -863,6 +1511,7 @@ class _GitScreenState extends State<GitScreen> {
         const SizedBox(height: 9),
         TextField(
           controller: commit,
+          enabled: !acting,
           minLines: 2,
           maxLines: 4,
           style: const TextStyle(fontSize: 14),
@@ -872,7 +1521,9 @@ class _GitScreenState extends State<GitScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
             SegmentedButton<bool>(
               segments: const [
@@ -880,13 +1531,19 @@ class _GitScreenState extends State<GitScreen> {
                 ButtonSegment(value: false, label: Text('全部变更')),
               ],
               selected: {useStaged},
-              onSelectionChanged: (value) =>
-                  setState(() => useStaged = value.first),
+              onSelectionChanged: acting
+                  ? null
+                  : (value) {
+                      setState(() => useStaged = value.first);
+                      _save();
+                    },
             ),
-            const Spacer(),
             FilledButton.icon(
               onPressed:
-                  acting || commit.text.trim().isEmpty || status.changes.isEmpty
+                  _blocked ||
+                      commit.text.trim().isEmpty ||
+                      !status.changes.any((c) => !useStaged || c.staged) ||
+                      _conflicts.isNotEmpty
                   ? null
                   : () => _runTask('commit', {
                       'message': commit.text.trim(),
@@ -913,6 +1570,8 @@ class _GitScreenState extends State<GitScreen> {
       );
     }
     return ListView.builder(
+      key: PageStorageKey('$_stateKey.changes'),
+      controller: changeScroll,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 90),
       itemCount: changes.length,
       itemBuilder: (context, index) {
@@ -936,19 +1595,25 @@ class _GitScreenState extends State<GitScreen> {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (change.staged)
+              if (change.conflict)
+                IconButton(
+                  tooltip: '处理冲突',
+                  onPressed: _blocked ? null : () => _resolveConflict(change),
+                  icon: const Icon(Icons.merge_rounded),
+                ),
+              if (change.staged && !change.conflict)
                 IconButton(
                   tooltip: '取消暂存',
-                  onPressed: acting ? null : () => _setIndex(change, false),
+                  onPressed: _blocked ? null : () => _setIndex(change, false),
                   icon: const Icon(
                     Icons.remove_circle_outline_rounded,
                     size: 19,
                   ),
                 ),
-              if (change.unstaged)
+              if (change.unstaged && !change.conflict)
                 IconButton(
                   tooltip: '暂存',
-                  onPressed: acting ? null : () => _setIndex(change, true),
+                  onPressed: _blocked ? null : () => _setIndex(change, true),
                   icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
                 ),
             ],
@@ -967,11 +1632,13 @@ class _GitScreenState extends State<GitScreen> {
     if (recentBranches.isNotEmpty) {
       groups['最近使用'] = recentBranches;
       for (final group in ['Feature', 'Release', '其他分支']) {
-        groups[group]?.removeWhere(recent.contains);
+        groups[group]?.removeWhere((branch) => recent.contains(branch.name));
         if (groups[group]?.isEmpty ?? false) groups.remove(group);
       }
     }
     return ListView(
+      key: PageStorageKey('$_stateKey.branches'),
+      controller: branchScroll,
       padding: const EdgeInsets.fromLTRB(8, 8, 8, 90),
       children: [
         TextField(
@@ -983,7 +1650,10 @@ class _GitScreenState extends State<GitScreen> {
         ),
         SwitchListTile(
           value: showRemote,
-          onChanged: (value) => setState(() => showRemote = value),
+          onChanged: (value) {
+            setState(() => showRemote = value);
+            _save();
+          },
           title: const Text('显示远程分支'),
           subtitle: const Text('仅用于查看和切换跟踪分支'),
           contentPadding: EdgeInsets.zero,
@@ -1039,24 +1709,37 @@ class _GitScreenState extends State<GitScreen> {
     subtitle: '$repository · ${status.branch}',
     icon: Icons.account_tree_outlined,
     refreshing: loading,
-    onRefresh: _refresh,
+    onRefresh: () async {
+      await _refresh();
+    },
     actions: [
       IconButton(
+        tooltip: '打开 Git 目录',
+        onPressed: acting || loading ? null : _chooseRepository,
+        icon: const Icon(Icons.folder_open_rounded),
+      ),
+      IconButton(
         tooltip: '新建分支',
-        onPressed: repository.isEmpty ? null : () => _newBranch(),
+        onPressed: _blocked ? null : () => _newBranch(),
         icon: const Icon(Icons.add_rounded),
       ),
     ],
-    bottom: Row(
+    bottom: Wrap(
+      spacing: 8,
+      runSpacing: 4,
       children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: repository.isEmpty || acting ? null : () => _newBranch(),
-            icon: const Icon(Icons.call_split_rounded, size: 17),
-            label: const Text('从当前分支新建'),
+        for (final item in [
+          ('fetch', '抓取', Icons.cloud_download_outlined),
+          ('pull', '拉取', Icons.download_rounded),
+          ('push', '推送', Icons.upload_rounded),
+        ])
+          OutlinedButton.icon(
+            onPressed: _blocked
+                ? null
+                : () => _runTask(item.$1, {}, '${item.$2}代码？'),
+            icon: Icon(item.$3, size: 17),
+            label: Text(item.$2),
           ),
-        ),
-        const SizedBox(width: 8),
         Text(
           '${status.changes.length} 个变更',
           style: TextStyle(fontSize: 12, color: V.muted),
@@ -1066,7 +1749,66 @@ class _GitScreenState extends State<GitScreen> {
     child: Column(
       children: [
         _commitCard(),
-        if (error.isNotEmpty) NativeToolError(error, onRetry: _initialize),
+        if (acting)
+          LinearProgressIndicator(
+            minHeight: 2,
+            value:
+                actionLabel.isEmpty ||
+                    actionLabel == '等待确认' ||
+                    actionLabel == '正在处理冲突'
+                ? 1
+                : null,
+          ),
+        if (actionLabel.isNotEmpty)
+          Text(actionLabel, style: const TextStyle(fontSize: 12)),
+        if (pendingTask.isNotEmpty && !tracking && actionLabel.isEmpty)
+          TextButton(onPressed: _resumeTask, child: const Text('查询原任务状态')),
+        if (task != null)
+          ListTile(
+            dense: true,
+            title: Text(
+              '${task!.action} · ${task!.progress.isNotEmpty ? task!.progress : task!.status}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: task!.failureDetail.isEmpty
+                ? null
+                : Text(
+                    task!.failureDetail,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                title: Text('Git ${task!.action} · ${task!.status}'),
+                content: SingleChildScrollView(
+                  child: SelectableText(
+                    task!.failureDetail.isEmpty
+                        ? (task!.output.isEmpty ? task!.progress : task!.output)
+                        : task!.failureDetail,
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialog),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (error.isNotEmpty)
+          NativeToolError(
+            error,
+            onRetry: () async {
+              if (repository.isEmpty) {
+                await _initialize();
+              } else {
+                await _refresh();
+              }
+            },
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
           child: Row(
@@ -1074,31 +1816,294 @@ class _GitScreenState extends State<GitScreen> {
               ChoiceChip(
                 label: const Text('变更'),
                 selected: activeTab == 'changes',
-                onSelected: (_) => setState(() => activeTab = 'changes'),
+                onSelected: (_) {
+                  setState(() => activeTab = 'changes');
+                  _save();
+                },
               ),
               const SizedBox(width: 8),
               ChoiceChip(
                 label: const Text('分支'),
                 selected: activeTab == 'branches',
-                onSelected: (_) => setState(() => activeTab = 'branches'),
+                onSelected: (_) {
+                  setState(() => activeTab = 'branches');
+                  _save();
+                },
               ),
-              const Spacer(),
-              if (task != null)
-                Text(
-                  task!.progress.isNotEmpty ? task!.progress : task!.status,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: task!.status == 'failed' ? V.danger : V.muted,
-                  ),
-                ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                label: Text('冲突 ${_conflicts.length}'),
+                selected: activeTab == 'conflicts',
+                onSelected: (_) => _showConflicts(),
+              ),
             ],
           ),
         ),
         const SizedBox(height: 4),
-        Expanded(child: activeTab == 'changes' ? _changeList() : _branchList()),
+        Expanded(
+          child: !ready
+              ? const SizedBox.shrink()
+              : activeTab == 'conflicts'
+              ? _conflictList()
+              : activeTab == 'changes'
+              ? _changeList()
+              : _branchList(),
+        ),
       ],
+    ),
+  );
+}
+
+class _GitConflictEditor extends StatefulWidget {
+  final RemoteApi api;
+  final String prefix, repository, path;
+  final bool Function() isCurrent;
+  const _GitConflictEditor({
+    required this.api,
+    required this.prefix,
+    required this.repository,
+    required this.path,
+    required this.isCurrent,
+  });
+  @override
+  State<_GitConflictEditor> createState() => _GitConflictEditorState();
+}
+
+class _GitConflictEditorState extends State<_GitConflictEditor> {
+  final content = TextEditingController();
+  Map<String, dynamic>? snapshot;
+  String ours = '', theirs = '', error = '';
+  bool loading = true,
+      saving = false,
+      textAvailable = false,
+      confirming = false;
+  Map get stages => snapshot?['stages'] as Map? ?? {};
+  bool get regular => stages.values.whereType<Map>().every(
+    (s) => const {'100644', '100755'}.contains(s['mode']),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    content.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!widget.isCurrent()) return;
+    setState(() {
+      loading = true;
+      error = '';
+      snapshot = null;
+      textAvailable = false;
+    });
+    try {
+      final value = await widget.api.request(
+        '${widget.prefix}/git-merge/stages',
+        query: {'repository': widget.repository, 'path': widget.path},
+      );
+      if (!mounted || !widget.isCurrent()) return;
+      snapshot = Map<String, dynamic>.from(value as Map);
+      if (!regular) {
+        error = '符号链接和子模块请在终端处理。';
+      } else {
+        try {
+          final values = await Future.wait([
+            for (final revision in ['2', '3'])
+              widget.api.request(
+                '${widget.prefix}/git-text',
+                query: {
+                  'repository': widget.repository,
+                  'path': widget.path,
+                  'revision': revision,
+                },
+              ),
+          ]);
+          if (!mounted || !widget.isCurrent()) return;
+          ours = '${(values[0] as Map)['content'] ?? ''}';
+          theirs = '${(values[1] as Map)['content'] ?? ''}';
+          content.text = ours;
+          textAvailable = true;
+        } catch (e) {
+          error = '文本预览不可用，可选择完整一侧版本：$e';
+        }
+      }
+    } catch (e) {
+      error = '读取冲突失败：$e';
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  Future<void> _saveResolution(String resolution) async {
+    if (!widget.isCurrent() ||
+        saving ||
+        loading ||
+        snapshot == null ||
+        !regular) {
+      return;
+    }
+    if (resolution == 'content' &&
+        RegExp(
+          r'^(<<<<<<< |=======\s*$|>>>>>>> )',
+          multiLine: true,
+        ).hasMatch(content.text)) {
+      setState(() => error = '请清除冲突标记后保存');
+      return;
+    }
+    setState(() {
+      saving = true;
+      confirming = true;
+    });
+    try {
+      final deleting =
+          resolution == 'delete' ||
+          (resolution == 'ours' && stages['ours'] == null) ||
+          (resolution == 'theirs' && stages['theirs'] == null);
+      final allow = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(deleting ? '删除冲突文件？' : '保存冲突解决结果？'),
+          content: Text(
+            '${widget.repository}/${widget.path}\n${deleting ? '将删除该文件并更新索引。' : '将替换工作区文件并暂存。手动结果以当前一侧为初始内容，请确认已保留需要的修改。'}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('确认'),
+            ),
+          ],
+        ),
+      );
+      if (allow != true || !mounted || !widget.isCurrent()) return;
+      setState(() => confirming = false);
+      await widget.api.request(
+        '${widget.prefix}/git-merge/resolve',
+        method: 'POST',
+        data: {
+          'repository': widget.repository,
+          'path': widget.path,
+          'resolution': deleting ? 'delete' : resolution,
+          if (resolution == 'content') 'content': content.text,
+          'expectedStages': stages,
+          'expectedFingerprint': snapshot!['fingerprint'],
+          'expectedVersion': snapshot!['worktreeVersion'],
+        },
+      );
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => error = '保存失败，结果已保留。版本变化时请关闭后重新打开：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          saving = false;
+          confirming = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !saving,
+    child: SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .9,
+        child: Column(
+          children: [
+            ListTile(
+              title: Text(widget.path),
+              subtitle: const Text('解决冲突 · 当前版本 / 传入版本'),
+              trailing: IconButton(
+                tooltip: '关闭',
+                onPressed: saving ? null : () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ),
+            if (loading || saving)
+              LinearProgressIndicator(value: confirming ? 1 : null),
+            if (error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(error, style: TextStyle(color: V.danger)),
+              ),
+            if (!loading && snapshot == null)
+              TextButton(onPressed: _load, child: const Text('重新读取')),
+            Expanded(
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  0,
+                  12,
+                  MediaQuery.viewInsetsOf(context).bottom,
+                ),
+                children: [
+                  if (textAvailable) ...[
+                    ExpansionTile(
+                      title: const Text('当前版本（ours）'),
+                      children: [SelectableText(ours)],
+                    ),
+                    ExpansionTile(
+                      title: const Text('传入版本（theirs）'),
+                      children: [SelectableText(theirs)],
+                    ),
+                    TextField(
+                      controller: content,
+                      enabled: !saving,
+                      minLines: 8,
+                      maxLines: null,
+                      decoration: const InputDecoration(
+                        labelText: '手动合并结果（初始为当前版本）',
+                        alignLabelWithHint: true,
+                      ),
+                      style: const TextStyle(fontFamily: V.mono, fontSize: 13),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final side in [
+                    ('ours', '采用当前版本'),
+                    ('theirs', '采用传入版本'),
+                    ('delete', '删除文件'),
+                  ])
+                    OutlinedButton(
+                      onPressed:
+                          loading || saving || snapshot == null || !regular
+                          ? null
+                          : () => _saveResolution(side.$1),
+                      child: Text(
+                        side.$1 != 'delete' && stages[side.$1] == null
+                            ? '${side.$2}（删除）'
+                            : side.$2,
+                      ),
+                    ),
+                  FilledButton(
+                    onPressed: loading || saving || !textAvailable || !regular
+                        ? null
+                        : () => _saveResolution('content'),
+                    child: const Text('保存并暂存'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     ),
   );
 }

@@ -245,7 +245,7 @@ void main() {
     final listAfter = tester.getSize(
       find.byKey(const ValueKey('ai-message-list')),
     );
-    expect(before - after, closeTo(280, 2));
+    expect(before - after, closeTo(274, 2));
     expect(listAfter.height, closeTo(listBefore.height, 2));
   });
 }

@@ -12,6 +12,8 @@ import 'ui/login_screen.dart';
 import 'ui/theme.dart';
 import 'ui/account_setup_screen.dart';
 import 'ui/session_lock.dart';
+import 'tools/transfer_task_center.dart';
+import 'tools/performance_monitor.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -21,6 +23,7 @@ void main() async {
     preferences.getString('mobile.appBackdrop'),
     file: preferences.getString('mobile.appBackdropFile'),
     dim: preferences.getDouble('mobile.appBackdropDim'),
+    reducedEffects: preferences.getBool('mobile.reduceEffects') ?? false,
   );
   _applySystemBars();
   runApp(VelinApp(preferences: preferences));
@@ -140,6 +143,7 @@ class _VelinAppState extends State<VelinApp> {
     try {
       if (code == 'unauthorized') {
         navigation.currentState?.popUntil((route) => route.isFirst);
+        await _stopTasks(source);
         await source.forgetAuthentication();
         if (mounted && api == source) {
           setState(() {
@@ -167,7 +171,7 @@ class _VelinAppState extends State<VelinApp> {
           workspaceReady = false;
         });
       }
-      source.close();
+      await _closeApi(source);
     } finally {
       _handlingAccess = false;
     }
@@ -175,11 +179,13 @@ class _VelinAppState extends State<VelinApp> {
 
   Future<void> _logout() async {
     navigation.currentState?.popUntil((route) => route.isFirst);
+    final source = api;
+    if (source != null) await _stopTasks(source);
     try {
-      await api?.logout();
+      await source?.logout();
     } catch (_) {}
-    api?.close();
-    if (mounted) {
+    source?.close();
+    if (mounted && api == source) {
       setState(() {
         api = null;
         user = null;
@@ -190,8 +196,9 @@ class _VelinAppState extends State<VelinApp> {
 
   Future<void> _switchService() async {
     navigation.currentState?.popUntil((route) => route.isFirst);
-    api?.close();
-    if (mounted) {
+    final source = api;
+    if (source != null) await _closeApi(source);
+    if (mounted && api == source) {
       setState(() {
         api = null;
         user = null;
@@ -204,8 +211,25 @@ class _VelinAppState extends State<VelinApp> {
   void dispose() {
     V.revision.removeListener(_restyle);
     lockNavigation.dispose();
-    api?.close();
+    PerformanceMonitor.instance.stop();
+    if (api != null) unawaited(_closeApi(api!));
     super.dispose();
+  }
+
+  Future<void> _stopTasks(RemoteApi source) async {
+    PerformanceMonitor.instance.stop();
+    try {
+      await TransferTaskCenter.shutdown(
+        source,
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Closing Dio below aborts unresponsive requests; shutdown owns cleanup.
+    }
+  }
+
+  Future<void> _closeApi(RemoteApi source) async {
+    await _stopTasks(source);
+    source.close();
   }
 
   bool _canOpenWorkspace(Map<String, dynamic>? value) =>

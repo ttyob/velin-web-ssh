@@ -8,7 +8,7 @@ import { detectIndent, type EditorIndent } from "../editorPreferences";
 import { Compartment, EditorState, Prec, StateEffect, Text } from "@codemirror/state";
 import { RangeSet } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, crosshairCursor, drawSelection, dropCursor, gutter, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, highlightWhitespace, keymap, lineNumbers, rectangularSelection, scrollPastEnd, ViewPlugin } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth, selectAll, copyLineDown } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth, selectAll, copyLineDown, indentMore, indentLess, cursorCharLeft, cursorCharRight } from "@codemirror/commands";
 import { bracketMatching, codeFolding, ensureSyntaxTree, foldGutter, foldKeymap, indentOnInput, indentUnit } from "@codemirror/language";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { search as codeSearch, SearchQuery, getSearchQuery, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from "@codemirror/search";
@@ -265,7 +265,19 @@ function restorePosition(line: number, column: number, scroll: number) {
   void nextTick(() => requestAnimationFrame(() => { if (current && current === editor) current.scrollDOM.scrollTop = scroll; }));
 }
 function onScroll() { if (editor) emit("scroll", editor.scrollDOM.scrollTop); }
-defineExpose({ focus, search, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
+function mobileAction(action: string, value = '') {
+  if (!editor || !props.visible) return;
+  if (action === 'left' || action === 'right') (action === 'left' ? cursorCharLeft : cursorCharRight)(editor);
+  else if (!props.readOnly) {
+    if (action === 'insert') replaceSelection(value);
+    else if (action === 'indent') indentMore(editor);
+    else if (action === 'outdent') indentLess(editor);
+    else if (action === 'undo') undo(editor);
+    else if (action === 'redo') redo(editor);
+  }
+  editor.focus();
+}
+defineExpose({ mobileAction, focus, search, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
 onMounted(() => {
   mount.value?.addEventListener('keydown', handleCaptureKey, { capture: true });
   editorSymbols = props.content.length > 512 * 1024 ? [] : extractCodeSymbols(props.content, props.languageID || codeLanguageId(props.path));

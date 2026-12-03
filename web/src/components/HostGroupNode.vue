@@ -127,7 +127,10 @@ function hostInitial(name: string) {
   return Array.from(name.trim())[0]?.toUpperCase() || "?";
 }
 function hostProtocol(host: Host) {
-  return (host.protocol || "ssh").toLowerCase();
+  const protocol = (host.protocol || "ssh").toLowerCase();
+  // Windows hosts run over SSH but read better as their own terminal type.
+  if (protocol === "ssh" && host.platform === "windows") return "win";
+  return protocol;
 }
 function hostDisplayAddress(host: Host) {
   return formatHostEndpoint(host, { masked: props.maskAddresses });

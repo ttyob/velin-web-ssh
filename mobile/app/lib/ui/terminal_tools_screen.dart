@@ -10,6 +10,8 @@ import 'git_screen.dart';
 import 'host_monitor_screen.dart';
 import 'session_share_screen.dart';
 import 'theme.dart';
+import 'task_center_screen.dart';
+import '../tools/transfer_task_center.dart';
 
 class TerminalToolsScreen extends StatelessWidget {
   final RemoteApi api;
@@ -42,6 +44,14 @@ class TerminalToolsScreen extends StatelessWidget {
             Widget Function() page,
           })
         >[
+          (
+            id: 'tasks',
+            title: '任务中心',
+            detail: '上传、下载、压缩与解压进度，可取消及重试',
+            icon: Icons.sync_alt_rounded,
+            color: V.accent,
+            page: () => TaskCenterScreen(center: TransferTaskCenter.of(api)),
+          ),
           (
             id: 'files',
             title: '文件与目录',

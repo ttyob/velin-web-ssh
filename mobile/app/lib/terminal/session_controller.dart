@@ -9,6 +9,15 @@ import 'replay_cache.dart';
 import 'replay_tail.dart';
 import 'terminal_port.dart';
 
+enum TerminalFailure {
+  network,
+  ssh,
+  credentials,
+  hostKey,
+  authentication,
+  protocol,
+}
+
 class SessionController extends ChangeNotifier {
   final RemoteApi? api;
   RemoteSession session;
@@ -18,6 +27,15 @@ class SessionController extends ChangeNotifier {
   WebSocket? _socket;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeat, _retry, _historyRefresh;
+  Timer? _stableConnection;
+  TerminalFailure? failure;
+  Duration? retryDelay;
+  bool get authenticationExpired => failure == TerminalFailure.authentication;
+  int get connectionGeneration => _connection;
+  bool inputUncertain = false;
+  static const uncertainInputNotice = '上次输入结果未确认，请核对远端后再发送；不会自动重发';
+  static Duration reconnectDelay(int attempt) =>
+      Duration(seconds: (1 << (attempt - 1).clamp(0, 5)).clamp(1, 30));
   int historySize = 0, historyPosition = 0, _historySequence = 0;
   bool remoteAlternate = false, localAlternate = false;
   bool get applicationAlternate =>
@@ -44,6 +62,7 @@ class SessionController extends ChangeNotifier {
   Future<void> Function(Map<String, dynamic>)? onRecovery;
   Future<void> Function()? onContextMenu;
   Future<void> Function(double size)? onFontSizeChanged;
+  void Function(String text)? onPasteDraft;
   SessionController(this.api, this.session, this.device, {this.demo = false})
     : port = TerminalPort(session.id) {
     port.onMessage = _bridge;
@@ -51,6 +70,17 @@ class SessionController extends ChangeNotifier {
   bool get canInput =>
       connected && remoteReady && controlled && !replaying && !sending;
   void _notify() {
+    if (!_disposed &&
+        _active &&
+        connected &&
+        remoteReady &&
+        !replaying &&
+        _stableConnection == null) {
+      _stableConnection = Timer(
+        const Duration(seconds: 30),
+        () => _attempts = 0,
+      );
+    }
     if (!_disposed) notifyListeners();
   }
 
@@ -62,6 +92,11 @@ class SessionController extends ChangeNotifier {
     if (_disposed || !_active) return;
     final current = ++_connection;
     _retry?.cancel();
+    retryDelay = null;
+    failure = null;
+    _stableConnection?.cancel();
+    _stableConnection = null;
+    _stopInteractions();
     _heartbeat?.cancel();
     _historyRefresh?.cancel();
     _historyRefresh = null;
@@ -73,6 +108,7 @@ class SessionController extends ChangeNotifier {
     controlled = false;
     replaying = true;
     _queuedBytes = 0;
+    if (_pendingInput != null) inputUncertain = true;
     _pendingInput?.complete(false);
     _pendingInput = null;
     _pendingID = null;
@@ -81,6 +117,7 @@ class SessionController extends ChangeNotifier {
     historyPosition = 0;
     remoteAlternate = false;
     localAlternate = false;
+    bracketed = false;
     following = true;
     selection = false;
     selectionText = '';
@@ -95,7 +132,7 @@ class SessionController extends ChangeNotifier {
       'alternate': false,
     });
     status = demo ? '设计预览' : '正在连接';
-    detail = '';
+    detail = inputUncertain ? uncertainInputNotice : '';
     _notify();
     if (demo) {
       connected = true;
@@ -138,7 +175,6 @@ class SessionController extends ChangeNotifier {
       _socket = socket;
       socket.pingInterval = const Duration(seconds: 15);
       connected = true;
-      _attempts = 0;
       _subscription = socket.listen(
         (raw) {
           if (current != _connection || _disposed) return;
@@ -149,7 +185,19 @@ class SessionController extends ChangeNotifier {
           }
         },
         onDone: () {
-          if (current == _connection && !_disposed) _fail('连接已断开，草稿已保留');
+          if (current == _connection && !_disposed) {
+            final expired =
+                socket.closeCode == 1008 ||
+                socket.closeCode == 4401 ||
+                socket.closeCode == 4403;
+            _fail(
+              expired ? '登录已失效，请返回首页重新登录；草稿已保留' : '网络连接已断开，草稿已保留',
+              retry: !expired,
+              kind: expired
+                  ? TerminalFailure.authentication
+                  : TerminalFailure.network,
+            );
+          }
         },
         onError: (Object error) {
           if (current == _connection && !_disposed) _fail('连接中断：$error');
@@ -162,25 +210,68 @@ class SessionController extends ChangeNotifier {
       _notify();
     } on ApiFailure catch (error) {
       if (current != _connection || _disposed) return;
-      status = '需要处理';
-      detail = error.message;
-      _notify();
-      if ([
+      final code = error.code;
+      final hostKey = [
         'host_key_unknown',
         'unknown_host_key',
         'host_key_changed',
         'host_key_required',
+      ].contains(code);
+      final credentials = [
         'auth_required',
         'authentication_failed',
-      ].contains(error.code)) {
+      ].contains(code);
+      final expired =
+          !credentials &&
+          !hostKey &&
+          (error.status == 401 ||
+              error.status == 403 ||
+              ['unauthorized', 'session_expired'].contains(code));
+      final network =
+          !hostKey &&
+          !credentials &&
+          !expired &&
+          (code == 'network_error' ||
+              [0, 408, 429, 502, 503, 504].contains(error.status));
+      _fail(
+        expired ? '登录已失效，请返回首页重新登录；草稿已保留' : error.message,
+        retry: network,
+        kind: hostKey
+            ? TerminalFailure.hostKey
+            : credentials
+            ? TerminalFailure.credentials
+            : expired
+            ? TerminalFailure.authentication
+            : network
+            ? TerminalFailure.network
+            : TerminalFailure.ssh,
+      );
+      if (hostKey || credentials) {
         await onRecovery?.call({...error.details, 'code': error.code});
       }
     } catch (error) {
-      if (current == _connection && !_disposed) _fail('连接失败：$error');
+      if (current == _connection && !_disposed) {
+        final expired =
+            error is WebSocketException &&
+            RegExp(r'\b(401|403)\b').hasMatch(error.message);
+        _fail(
+          expired ? '登录已失效，请返回首页重新登录；草稿已保留' : '连接失败：$error',
+          retry: !expired && error is! FormatException,
+          kind: expired ? TerminalFailure.authentication : null,
+        );
+      }
     }
   }
 
-  void _fail(String message, {bool retry = true}) {
+  void _stopInteractions() {
+    _controlRetry?.cancel();
+    _controlRetry = null;
+    _appScrollTimer?.cancel();
+    _appScrollTimer = null;
+    _appScrollLines = 0;
+  }
+
+  void _fail(String message, {bool retry = true, TerminalFailure? kind}) {
     // Retire this connection before closing it, so onDone and late render
     // receipts cannot override the failure or schedule another retry.
     _connection++;
@@ -191,9 +282,22 @@ class SessionController extends ChangeNotifier {
     connected = false;
     remoteReady = false;
     controlled = false;
-    status = retry ? '等待重连' : '需要重连';
-    detail = message;
+    failure =
+        kind ?? (retry ? TerminalFailure.network : TerminalFailure.protocol);
+    status = switch (failure) {
+      TerminalFailure.network => '网络中断',
+      TerminalFailure.ssh => 'SSH 会话离线',
+      TerminalFailure.credentials => 'SSH 认证失败',
+      TerminalFailure.hostKey => '需要确认主机指纹',
+      TerminalFailure.authentication => '登录已失效',
+      _ => '需要重连',
+    };
+    if (_pendingInput != null) inputUncertain = true;
+    detail = inputUncertain ? '$message\n$uncertainInputNotice' : message;
     _heartbeat?.cancel();
+    _stableConnection?.cancel();
+    _stableConnection = null;
+    _stopInteractions();
     _historyRefresh?.cancel();
     _historyRefresh = null;
     _pendingInput?.complete(false);
@@ -201,15 +305,15 @@ class SessionController extends ChangeNotifier {
     _pendingID = null;
     sending = false;
     port.push({'type': 'control', 'enabled': false});
-    _notify();
     _retry?.cancel();
+    retryDelay = null;
     if (retry && _active && !_disposed) {
       _attempts++;
-      _retry = Timer(
-        Duration(seconds: (_attempts * 2).clamp(2, 30)),
-        () => connect(),
-      );
+      retryDelay = reconnectDelay(_attempts);
+      status = '网络中断 · ${retryDelay!.inSeconds} 秒后重连';
+      _retry = Timer(retryDelay!, () => connect());
     }
+    _notify();
   }
 
   void _event(Map<String, dynamic> e) {
@@ -245,7 +349,15 @@ class SessionController extends ChangeNotifier {
         if (e['truncated'] == true) detail = '服务端历史已截断，仅恢复当前保留的内容';
         if (e['status'] == 'host_key_required' ||
             e['status'] == 'auth_required') {
+          _fail(
+            'SSH 连接需要确认',
+            retry: false,
+            kind: e['status'] == 'auth_required'
+                ? TerminalFailure.credentials
+                : TerminalFailure.hostKey,
+          );
           unawaited(onRecovery?.call(e));
+          return;
         }
       case 'replay_preview':
       case 'replay_live':
@@ -335,6 +447,7 @@ class SessionController extends ChangeNotifier {
       case 'input_ack':
         if (e['inputID'] == _pendingID) {
           final ok = e['result'] == 'written';
+          inputUncertain = e['result'] == 'uncertain';
           detail = ok
               ? '已写入终端'
               : '输入${e['result'] == 'uncertain' ? '结果未确认' : '未写入'}，草稿已保留';
@@ -354,7 +467,13 @@ class SessionController extends ChangeNotifier {
         }
         if (e['status'] == 'host_key_required' ||
             e['status'] == 'auth_required') {
-          _fail(e['message'] as String? ?? '连接需要确认', retry: false);
+          _fail(
+            e['message'] as String? ?? '连接需要确认',
+            retry: false,
+            kind: e['status'] == 'auth_required'
+                ? TerminalFailure.credentials
+                : TerminalFailure.hostKey,
+          );
           unawaited(onRecovery?.call(e));
           return;
         } else if ([
@@ -363,14 +482,22 @@ class SessionController extends ChangeNotifier {
           'background',
           'error',
         ].contains(e['status'])) {
-          _fail(e['message'] as String? ?? '远端会话已离线', retry: false);
+          _fail(
+            e['message'] as String? ?? '远端会话已离线，草稿已保留',
+            retry: false,
+            kind: TerminalFailure.ssh,
+          );
           return;
         } else if (e['status'] != 'attached') {
           status = '${e['status']}';
           detail = e['message'] as String? ?? '';
         }
       case 'close':
-        _fail(e['message'] as String? ?? '远端会话已离线', retry: false);
+        _fail(
+          e['message'] as String? ?? '远端会话已离线，草稿已保留',
+          retry: false,
+          kind: TerminalFailure.ssh,
+        );
     }
     if (e['type'] == 'hello') _clientID = e['clientID'] as String? ?? '';
     _notify();
@@ -474,7 +601,16 @@ class SessionController extends ChangeNotifier {
         // as the native renderer. Never auto-resend on uncertainty.
         try {
           final bytes = base64Decode(e['data'] as String? ?? '');
-          if (bytes.isNotEmpty) unawaited(input(bytes));
+          final text = utf8.decode(bytes);
+          if (text.length > 1 && (text.contains('\n') || text.contains('\r'))) {
+            final body = text
+                .replaceFirst(RegExp(r'^\x1b\[200~'), '')
+                .replaceFirst(RegExp(r'\x1b\[201~$'), '');
+            onPasteDraft?.call(body);
+            detail = '多行输入已转入草稿，请确认后发送';
+          } else if (bytes.isNotEmpty) {
+            unawaited(_nativeInput(bytes));
+          }
         } catch (error) {
           detail = '输入格式异常：$error';
         }
@@ -560,6 +696,15 @@ class SessionController extends ChangeNotifier {
         _fail('终端页面不可用，请退出后重新打开', retry: false);
     }
     _notify();
+  }
+
+  Future<void> _nativeInput(List<int> bytes) async {
+    try {
+      await input(bytes);
+    } catch (error) {
+      detail = '输入失败：$error';
+      _notify();
+    }
   }
 
   void send(Map<String, dynamic> message) {
@@ -683,6 +828,7 @@ class SessionController extends ChangeNotifier {
       _pendingInput = null;
       _pendingID = null;
       sending = false;
+      inputUncertain = true;
       detail = '输入结果未确认，未自动重发；请检查终端后再操作';
       _notify();
     }
@@ -742,11 +888,16 @@ class SessionController extends ChangeNotifier {
   void toggleFitWidth() => setFitWidth(!fitWidth);
 
   void pause() {
+    if (!_active || _disposed) return;
     saveCache();
     _active = false;
     _connection++;
     _retry?.cancel();
     _heartbeat?.cancel();
+    _stableConnection?.cancel();
+    _stableConnection = null;
+    retryDelay = null;
+    _stopInteractions();
     _historyRefresh?.cancel();
     _historyRefresh = null;
     release();
@@ -754,6 +905,11 @@ class SessionController extends ChangeNotifier {
     _socket?.close();
     connected = false;
     remoteReady = false;
+    status = '已暂停，草稿已保留';
+    if (_pendingInput != null) {
+      inputUncertain = true;
+      detail = uncertainInputNotice;
+    }
     _pendingInput?.complete(false);
     _pendingInput = null;
     _pendingID = null;
@@ -762,7 +918,13 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> resume() async {
+    if (_disposed || _active) return;
     _active = true;
+    if (failure != null && failure != TerminalFailure.network) {
+      status = authenticationExpired ? '登录已失效' : '需要手动恢复连接';
+      _notify();
+      return;
+    }
     await connect();
   }
 
@@ -773,6 +935,7 @@ class SessionController extends ChangeNotifier {
     _connection++;
     _retry?.cancel();
     _heartbeat?.cancel();
+    _stableConnection?.cancel();
     _historyRefresh?.cancel();
     _appScrollTimer?.cancel();
     _controlRetry?.cancel();

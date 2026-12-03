@@ -381,12 +381,14 @@ func TestHostMigrationAndConnectionMetadata(t *testing.T) {
 		t.Fatalf("platform=%q distribution=%q err=%v", host.Platform, host.Distribution, err)
 	}
 	host.SessionMode = "normal"
+	host.Platform = "windows"
+	host.DefaultShell = "powershell"
 	if err = s.SaveHost(host); err != nil {
 		t.Fatal(err)
 	}
 	host, err = s.Host("u1", "h1")
-	if err != nil || host.SessionMode != "normal" {
-		t.Fatalf("session mode=%q err=%v", host.SessionMode, err)
+	if err != nil || host.SessionMode != "normal" || host.Platform != "windows" || host.DefaultShell != "powershell" {
+		t.Fatalf("session mode=%q platform=%q defaultShell=%q err=%v", host.SessionMode, host.Platform, host.DefaultShell, err)
 	}
 	var version int
 	if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 18 {

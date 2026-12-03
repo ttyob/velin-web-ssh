@@ -1,3 +1,4 @@
+import { nativeEditorValue, writeNativeEditorValue } from './nativeEditorStorage';
 export type EditorIndent = 'tab' | '2' | '4' | '8';
 export type EditorColorTheme = 'phpstorm' | 'inherit' | 'midnight' | 'graphite' | 'paper' | 'high-contrast';
 export type EditorKeymap = 'phpstorm' | 'vscode';
@@ -38,7 +39,7 @@ export function withLineEnding(content: string, ending: 'LF' | 'CRLF') { return 
 
 export function loadEditorSettings(): EditorSettings {
   try {
-    const value = JSON.parse(localStorage.getItem(settingsKey) || '{}') as Partial<EditorSettings>;
+    const value = JSON.parse(nativeEditorValue(settingsKey) ?? localStorage.getItem(settingsKey) ?? '{}') as Partial<EditorSettings>;
     return {
       fontSize: typeof value.fontSize === 'number' && value.fontSize >= 10 && value.fontSize <= 24 ? value.fontSize : defaultEditorSettings.fontSize,
       treeFontSize: typeof value.treeFontSize === 'number' && value.treeFontSize >= 10 && value.treeFontSize <= 20 ? value.treeFontSize : defaultEditorSettings.treeFontSize,
@@ -60,4 +61,5 @@ export function loadEditorSettings(): EditorSettings {
 
 export function saveEditorSettings(value: EditorSettings) {
   localStorage.setItem(settingsKey, JSON.stringify(value));
+  void writeNativeEditorValue(settingsKey, JSON.stringify(value)).catch(() => undefined);
 }

@@ -1,4 +1,4 @@
-import type { Tree } from '@lezer/common';
+import type { SyntaxNodeRef, Tree } from '@lezer/common';
 import type { CodeLanguageId } from './codeLanguageDetection';
 
 export interface EditorDiagnostic {
@@ -37,6 +37,20 @@ function errorMessage(language: CodeLanguageId, content: string, from: number, t
   return fragment ? `无法按 ${labels[language] || language} 语法解析“${fragment}”。` : `此处 ${labels[language] || language} 语法不完整。`;
 }
 
+/**
+ * The Lezer PHP grammar used by CodeMirror does not recognize a by-reference
+ * foreach target, so it marks the & in foreach ($list as &$item) as an error.
+ * PHP supports both that form and foreach ($list as $key => &$item).
+ * Remove this workaround once the parser supports by-reference foreach targets.
+ */
+function isPhpForeachReferenceFalsePositive(node: SyntaxNodeRef, content: string) {
+  if (content.slice(node.from, node.to) !== '&') return false;
+  let spec = node.node.parent;
+  while (spec && spec.name !== 'ForSpec') spec = spec.parent;
+  if (!spec || spec.parent?.name !== 'ForeachStatement') return false;
+  return /\bas\s+(?:[\s\S]*?=>\s*)?&/.test(content.slice(spec.from, spec.to));
+}
+
 /** Converts errors from the active language parser into editor diagnostics. */
 export function syntaxTreeDiagnostics(tree: Tree, content: string, language: CodeLanguageId, path: string): EditorDiagnostic[] {
   // Partial trees create temporary errors while a large document is still parsed.
@@ -45,6 +59,7 @@ export function syntaxTreeDiagnostics(tree: Tree, content: string, language: Cod
   tree.iterate({
     enter(node) {
       if (!node.type.isError) return;
+      if (language === 'php' && isPhpForeachReferenceFalsePositive(node, content)) return;
       const from = Math.max(0, Math.min(content.length, node.from));
       const to = Math.max(from, Math.min(content.length, node.to));
       const key = `${from}:${to}`;

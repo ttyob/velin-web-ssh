@@ -9,7 +9,7 @@
 
 **自托管的 SSH 与远程桌面工作区**
 
-主机、终端、文件和内网 Web，一个界面管理。
+主机、终端、文件、代码与内网 Web，一个界面管理。
 
 [![Build](https://github.com/ttyob/velin-web-ssh/actions/workflows/container.yml/badge.svg)](https://github.com/ttyob/velin-web-ssh/actions/workflows/container.yml)
 [![Release](https://img.shields.io/github/v/release/ttyob/velin-web-ssh?display_name=tag&sort=semver)](https://github.com/ttyob/velin-web-ssh/releases/latest)
@@ -19,22 +19,32 @@
 
 </div>
 
-![Jeex Terminal 实际运行界面：主机管理、SSH 分屏终端与项目测试](.github/assets/velin-workspace.png)
+![Jeex Terminal 工作区：主机分组、多标签分屏终端与实时资源监控](.github/assets/velin-workspace.png)
 
-<p align="center"><sub>真实运行截图 · SSH 连接与分屏终端</sub></p>
+<p align="center"><sub>工作区 · 主机分组、多标签分屏 SSH 终端、实时资源监控</sub></p>
+
+![Jeex Terminal SFTP：目录树、拖拽传输、断点续传与压缩解压进度](.github/assets/velin-sftp.png)
+
+<p align="center"><sub>SFTP · 目录树与拖拽传输、隐藏文件、压缩解压进度与取消</sub></p>
+
+![Jeex Terminal 代码编辑器：语法高亮、文件树、Git 追溯与 AI 辅助](.github/assets/velin-editor.png)
+
+<p align="center"><sub>代码编辑器 · 语法高亮、文件树、单行 Git 追溯与 AI 辅助</sub></p>
 
 ## 功能
 
-| 能力 | 支持 |
+| 能力 | 说明 |
 | --- | --- |
-| **终端工作区** | 多标签、分屏、主题、搜索、tmux 与断线恢复 |
-| **主机管理** | 分组、跳板机、OpenSSH 配置导入 |
-| **远程桌面** | 网页 RDP / VNC、Windows 本地 RDP |
-| **文件与内网** | SFTP、在线编辑、Web 代理、端口转发、Tailscale |
-| **会话分享** | 限时链接、密码保护、只读或可操作权限 |
-| **运维扩展** | 资源监控、Docker / Git、可选 AI Agent 与专用代理 |
-| **Telegram** | 会话进度、需求回复、状态通知与项目文件传输，按用户授权 |
-| **安全与备份** | TOTP、PIN 锁屏、主机指纹、加密备份 |
+| **终端工作区** | 多标签、分屏、主题、搜索、命令面板与快速打开，tmux 断线后可恢复现场 |
+| **主机管理** | 分组与标签、跳板机、OpenSSH 配置导入、资源监控、Docker 与容器管理 |
+| **SFTP 文件管理** | 目录树与拖拽移动、右键属性、隐藏文件、分片上传队列（可停止、失败续传重试），tar.gz / tar.bz2 / tar.xz / tar / zip 压缩与解压（带进度、可全部取消），文件分享 |
+| **代码编辑器** | 基于 CodeMirror 6，14 种以上语言高亮；大纲、问题与引用面板；项目级搜索替换、快速打开、格式化差异预览、文件快照历史、单行 Git 追溯、Markdown 双栏预览，以及 AI 代码分析与 AI 生成提交说明 |
+| **Git 管理** | 分支总览、合并预览与冲突解决、把当前分支合并到指定目标分支（可勾选合并后推送）、拉取与推送、可取消的任务队列、提交详情与历史记录 |
+| **远程桌面** | 网页 RDP / VNC，Windows 版可直接拉起本地 RDP |
+| **内网访问** | Web 代理、端口转发、Tailscale 组网 |
+| **会话与分享** | 终端会话与文件均可生成限时链接，支持密码保护与只读权限 |
+| **运维扩展** | Telegram 会话进度、需求回复、状态通知与项目文件传输（按用户授权），可选 AI Agent 与专用代理 |
+| **安全与备份** | TOTP 两步验证、PIN 锁屏、主机指纹校验、加密备份，Docker / Windows / fnOS 支持应用内更新 |
 
 ## 快速安装
 

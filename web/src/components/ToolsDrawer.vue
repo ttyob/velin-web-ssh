@@ -13,6 +13,7 @@ import {
 } from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api, json } from "../api";
+import { hostHasSavedAuth } from "../hostAuth";
 import type {
   Host,
   PortForward,
@@ -191,7 +192,7 @@ async function commitImport() {
 }
 const blankForward = (): PortForward => ({
   id: "",
-  hostID: props.hosts.find((host) => host.credentialID)?.id || "",
+  hostID: props.hosts.find((host) => (host.protocol || "ssh") === "ssh" && hostHasSavedAuth(host))?.id || "",
   name: "",
   kind: "local",
   listenAddress: "127.0.0.1",
@@ -444,7 +445,7 @@ async function deleteForward(value: PortForward) {
           ><el-form-item label="主机"
             ><el-select v-model="editingForward.hostID"
               ><el-option
-                v-for="host in hosts.filter((item) => item.credentialID)"
+                v-for="host in hosts.filter((item) => (item.protocol || 'ssh') === 'ssh' && hostHasSavedAuth(item))"
                 :key="host.id"
                 :label="host.name"
                 :value="host.id" /></el-select></el-form-item

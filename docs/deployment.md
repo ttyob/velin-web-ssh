@@ -139,7 +139,7 @@ sudo -u velin env \
 
 最小化管理窗口后服务继续运行。关闭运行中的服务窗口时，可以选择最小化或停止并退出。开机自启使用当前 Windows 用户的启动项，登录 Windows 后自动进入服务模式并最小化；可在管理窗口关闭，不需要管理员权限。
 
-两种模式共用 EXE 同目录的数据，数据库、主密钥和 `velin-web-ssh.log` 都应在升级时保留。初始凭据也写入 `initial-admin-credentials.txt`，首次登录修改密码后会删除该文件。`VELIN_DATA_DIR` 可指定其他数据目录，`VELIN_WEB_DIST` 可切换为外部网页资源。RDP 网页连接需要配置可访问的 guacd，见 `VELIN_GUACD_ADDR`。
+两种模式共用 EXE 同目录的数据，数据库、主密钥和 `velin-web-ssh.log` 都应在升级时保留。Velin 专用 SSH 私钥保存在 `VELIN_DATA_DIR/ssh/velin_ed25519`，默认位置为 EXE 同目录的 `data/ssh/velin_ed25519`，升级时也要保留。初始凭据写入 `initial-admin-credentials.txt`，首次登录修改密码后会删除该文件。`VELIN_DATA_DIR` 可指定其他数据目录，`VELIN_WEB_DIST` 可切换为外部网页资源。RDP 网页连接需要配置可访问的 guacd，见 `VELIN_GUACD_ADDR`。
 
 可以在 PowerShell 中直接指定模式（文件名替换为下载的版本）：
 

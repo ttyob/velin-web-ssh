@@ -35,6 +35,177 @@ Widget _screen(AiConversationStore store, {RemoteSession session = _session}) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('a record switch reconciles even when message signatures match', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AiConversationStore(
+      await SharedPreferences.getInstance(),
+      'same-signature',
+    );
+    var reads = 0;
+    final api = _ConversationApi((path, query) async {
+      if (path.endsWith('/stream')) {
+        reads++;
+        return {
+          'changed': true,
+          'signature': 'same',
+          'record': reads == 1 ? 'a.jsonl' : 'b.jsonl',
+          'turnState': 'idle',
+          'replace': true,
+          'messages': [
+            {'id': 'answer', 'role': 'assistant', 'content': '相同内容'},
+          ],
+        };
+      }
+      return {'available': true, 'label': 'Codex', 'cli': 'codex'};
+    });
+    await tester.pumpWidget(_liveScreen(store, api, _session));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(store.loadChat('s1')?['transcriptRecord'], 'b.jsonl');
+  });
+
+  testWidgets('a final snapshot removes reclassified intermediate replies', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AiConversationStore(
+      await SharedPreferences.getInstance(),
+      'final-only',
+    );
+    var reads = 0;
+    final api = _ConversationApi((path, query) async {
+      if (path.endsWith('/stream')) {
+        reads++;
+        return {
+          'changed': true,
+          'signature': 'snapshot-$reads',
+          'record': 'session.jsonl',
+          'turnState': 'idle',
+          'replace': true,
+          'messages': [
+            if (reads == 1)
+              {'id': 'interim', 'role': 'assistant', 'content': '将被归入执行过程的中间消息'}
+            else
+              {'id': 'final', 'role': 'assistant', 'content': '最后的回答'},
+          ],
+        };
+      }
+      return {'available': true, 'label': 'Claude', 'cli': 'claude'};
+    });
+    await tester.pumpWidget(_liveScreen(store, api, _session));
+    await tester.pumpAndSettle();
+    expect(find.text('将被归入执行过程的中间消息', findRichText: true), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('将被归入执行过程的中间消息', findRichText: true), findsNothing);
+    expect(find.text('最后的回答', findRichText: true), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'execution activity stays separate and opens from its final reply',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = AiConversationStore(
+        await SharedPreferences.getInstance(),
+        'activity',
+      );
+      final api = _ConversationApi((path, query) async {
+        if (path.endsWith('/stream')) {
+          return {
+            'changed': true,
+            'signature': 'final',
+            'record': 'session.jsonl',
+            'turnState': 'idle',
+            'messages': [
+              {'id': 'final', 'role': 'assistant', 'content': '最终回答'},
+            ],
+            'activity': [
+              {
+                'id': 'a',
+                'turnID': 't',
+                'messageID': 'final',
+                'kind': 'summary',
+                'text': '正在核对代码',
+              },
+            ],
+          };
+        }
+        return {'available': true, 'label': 'Codex', 'cli': 'codex'};
+      });
+      await tester.pumpWidget(_liveScreen(store, api, _session));
+      await tester.pumpAndSettle();
+      expect(find.text('最终回答', findRichText: true), findsOneWidget);
+      expect(find.text('正在核对代码'), findsNothing);
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      expect(store.showExecution, isTrue);
+      expect(find.text('正在核对代码'), findsOneWidget);
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('查看执行过程'));
+      await tester.pumpAndSettle();
+      expect(find.text('正在核对代码'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'reopening resolves the terminal instead of pinning a stale cached record',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = AiConversationStore(
+        await SharedPreferences.getInstance(),
+        'record-isolation',
+      );
+      await store.saveChat('s1', {
+        'draft': '保留当前输入',
+        'transcriptRecord': 'other-session.jsonl',
+        'transcriptSignature': 'stale-signature',
+        'messages': [
+          {'role': 'assistant', 'content': '另一个会话的内容', 'transcriptID': 'wrong'},
+        ],
+      });
+      final response = Completer<dynamic>();
+      Map<String, dynamic>? requestQuery;
+      final api = _ConversationApi((path, query) async {
+        if (path.endsWith('/stream')) {
+          requestQuery = query;
+          return response.future;
+        }
+        return {'available': true, 'label': 'Codex', 'cli': 'codex'};
+      });
+      await tester.pumpWidget(_liveScreen(store, api, _session));
+      await tester.pump();
+      expect(requestQuery, isNot(contains('record')));
+      expect(requestQuery, isNot(contains('since')));
+      expect(requestQuery, isNot(contains('after')));
+      expect(find.text('另一个会话的内容', findRichText: true), findsNothing);
+      response.complete({
+        'changed': true,
+        'turnState': 'idle',
+        'record': 'correct-session.jsonl',
+        'signature': 'correct',
+        'messages': [
+          {'id': 'right', 'role': 'assistant', 'content': '选中会话的正确内容'},
+        ],
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('选中会话的正确内容', findRichText: true), findsOneWidget);
+      expect(find.text('另一个会话的内容', findRichText: true), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '保留当前输入',
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('reported Windows reply expands with all Markdown content', (
     tester,
   ) async {

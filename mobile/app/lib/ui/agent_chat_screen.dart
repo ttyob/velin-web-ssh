@@ -14,6 +14,8 @@ import '../core/remote_api.dart';
 import '../tools/agent_gateway.dart';
 import '../tools/ai_conversation_store.dart';
 import 'ai_chat_composer.dart';
+import 'ai_execution_panel.dart';
+import 'ai_conversation_interaction.dart';
 import 'mobile_markdown.dart';
 import 'theme.dart';
 import 'code_editor_screen.dart';
@@ -208,6 +210,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
   String _transcriptSignature = '';
   int? _transcriptRefreshGeneration, _connectingGeneration;
   String _transcriptRecord = '';
+  bool _transcriptReconciled = false;
   bool busy = false;
   bool _canceling = false;
   bool _invalidReported = false;
@@ -248,6 +251,9 @@ class AgentChatScreenState extends State<AgentChatScreen>
   DateTime? _turnSentAt;
   String _turnState = 'unknown';
   bool _executionStateReady = false;
+  bool _showExecution = false;
+  List<Map<String, dynamic>> _activity = const [];
+  String _activitySignature = '';
   String get _sendBlockedReason => widget.demo || _executionStateReady
       ? ''
       : _loading
@@ -258,9 +264,30 @@ class AgentChatScreenState extends State<AgentChatScreen>
   bool _saving = false;
   bool _saveDirty = false;
 
-  List<_ChatMessage> get _visibleMessages => messages;
+  List<_ChatMessage> get _visibleMessages =>
+      !widget.demo && !_transcriptReconciled ? const [] : messages;
 
   bool get _hasVisibleContent => _visibleMessages.isNotEmpty;
+
+  List<Map<String, dynamic>> get _currentActivity {
+    if (_activity.isEmpty) return const [];
+    final turn = _activity.last['turnID'];
+    return turn == null || turn == ''
+        ? _activity
+        : _activity.where((entry) => entry['turnID'] == turn).toList();
+  }
+
+  List<Map<String, dynamic>> _activityForMessage(_ChatMessage message) =>
+      _activity
+          .where(
+            (entry) =>
+                entry['messageID'] == message.transcriptID ||
+                (entry['messageIDs'] is List &&
+                    (entry['messageIDs'] as List).contains(
+                      message.transcriptID,
+                    )),
+          )
+          .toList();
 
   bool get _shouldFollowOutput =>
       !scroll.hasClients ||
@@ -318,6 +345,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
       _stopCliPolling();
       _transcriptSignature = '';
       _transcriptRecord = '';
+      _transcriptReconciled = false;
       _invalidReported = false;
       busy = false;
       _canceling = false;
@@ -328,6 +356,8 @@ class AgentChatScreenState extends State<AgentChatScreen>
       _executionStartedAt = null;
       _turnState = 'unknown';
       _executionStateReady = false;
+      _activity = const [];
+      _activitySignature = '';
       error = '';
       gateway = widget.demo || widget.api == null
           ? null
@@ -350,6 +380,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
 
   void _restore() {
     _enterSends = widget.store?.enterSends ?? true;
+    _showExecution = widget.store?.showExecution ?? false;
     final saved = widget.store?.loadChat(widget.session.id);
     if (saved == null) return;
     final savedMessages = saved['messages'];
@@ -367,8 +398,12 @@ class AgentChatScreenState extends State<AgentChatScreen>
         savedAttachments.map(_Attachment.fromJson).whereType<_Attachment>(),
       );
     }
-    _transcriptSignature = saved['transcriptSignature'] as String? ?? '';
-    _transcriptRecord = saved['transcriptRecord'] as String? ?? '';
+    // Resolve the current terminal's CLI again on entry. An older client may
+    // have saved a record belonging to another CLI in the same directory.
+    if (widget.demo) {
+      _transcriptSignature = saved['transcriptSignature'] as String? ?? '';
+      _transcriptRecord = saved['transcriptRecord'] as String? ?? '';
+    }
   }
 
   void _attachInitialPaths() {
@@ -550,24 +585,41 @@ class AgentChatScreenState extends State<AgentChatScreen>
       final value = await activeGateway.conversationTranscript(
         since: _transcriptSignature,
         record: _transcriptRecord,
-        after:
-            messages
-                .where((m) => m.transcriptID.isNotEmpty)
-                .lastOrNull
-                ?.transcriptID ??
-            '',
+        activitySince: _activitySignature,
+        after: !_transcriptReconciled
+            ? ''
+            : messages
+                      .where((m) => m.transcriptID.isNotEmpty)
+                      .lastOrNull
+                      ?.transcriptID ??
+                  '',
       );
       if (!mounted || generation != _generation) return;
       _pollFailures = 0;
-      if (_loading || _syncError.isNotEmpty) {
+      final firstRefresh = !_transcriptReconciled;
+      if (_loading || _syncError.isNotEmpty || firstRefresh) {
         setState(() {
           _loading = false;
           _syncError = '';
+          _transcriptReconciled = true;
         });
       }
       // The newest turn boundary is reported even when no message changed, so
       // an aborted or finished turn releases the composer immediately.
       _applyTurnState(value['turnState'] as String? ?? 'unknown');
+      final activity = value['activity'];
+      if (activity is List) {
+        _activitySignature = value['activitySignature'] as String? ?? '';
+        final next = activity
+            .whereType<Map>()
+            .map((item) => Map<String, dynamic>.from(item))
+            .toList();
+        if (jsonEncode(next) != jsonEncode(_activity)) {
+          setState(() {
+            _activity = next;
+          });
+        }
+      }
       if (value['changed'] != true) return;
       final messagesRaw = value['messages'];
       if (messagesRaw is! List) return;
@@ -577,18 +629,42 @@ class AgentChatScreenState extends State<AgentChatScreen>
           .whereType<_ChatMessage>()
           .toList();
       final signature = value['signature'] as String? ?? '';
-      if (signature.isEmpty || signature == _transcriptSignature) return;
       final record = value['record'] as String? ?? '';
       final recordChanged =
           record.isNotEmpty &&
-          _transcriptRecord.isNotEmpty &&
-          record != _transcriptRecord;
+          (firstRefresh ||
+              _transcriptRecord.isNotEmpty && record != _transcriptRecord);
+      if (signature.isEmpty ||
+          (signature == _transcriptSignature && !recordChanged)) {
+        return;
+      }
       if (recordChanged) {
         // Another CLI session now owns this directory. The cached bubbles
         // describe a conversation the terminal is no longer showing.
-        messages.clear();
+        messages.removeWhere(
+          (message) =>
+              message.role != _ChatRole.user ||
+              message.transcriptID.isNotEmpty ||
+              message.sendError.isEmpty,
+        );
         _bubbleCache.clear();
+        _expandedMessages.clear();
+        _restoredOffset = null;
         _hasNewReply.value = false;
+      }
+      var replaced = false;
+      if (value['replace'] == true && !recordChanged) {
+        // A completed turn can reclassify streamed commentary. A full remote
+        // snapshot removes those rows instead of leaving duplicate history.
+        final ids = transcript.map((message) => message.transcriptID).toSet();
+        final previousCount = messages.length;
+        messages.removeWhere(
+          (message) =>
+              message.transcriptID.isNotEmpty &&
+              !ids.contains(message.transcriptID),
+        );
+        replaced = messages.length != previousCount;
+        if (replaced) _bubbleCache.clear();
       }
       final follow = _shouldFollowOutput;
       final hadHistory = !recordChanged && _transcriptSignature.isNotEmpty;
@@ -601,7 +677,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
             m.role == _ChatRole.assistant &&
             oldReplies[m.transcriptID] != m.content,
       );
-      final changed = _mergeTranscript(transcript);
+      final changed = _mergeTranscript(transcript) || replaced;
       if (changed && hadHistory && !follow && newReply) {
         _hasNewReply.value = true;
         _showJumpToBottom.value = true;
@@ -1444,7 +1520,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
     // Reusing the exact widget instance lets Flutter skip rebuilding this
     // message entirely, which matters because every bubble parses Markdown.
     final key =
-        '${message.localID}:${message.content.hashCode}:${message.timestamp}:${message.model}:${message.tokens}:${message.sendError}:$busy:${_expandedMessages.contains(message.localID)}';
+        '${message.localID}:${message.content.hashCode}:${message.timestamp}:${message.model}:${message.tokens}:${message.sendError}:$busy:${_expandedMessages.contains(message.localID)}:${_activityForMessage(message).isNotEmpty}';
     final cached = _bubbleCache.remove(key);
     final bubble = cached ?? RepaintBoundary(child: _bubble(message));
     _bubbleCache[key] = bubble;
@@ -1718,6 +1794,16 @@ class AgentChatScreenState extends State<AgentChatScreen>
                     icon: Icon(Icons.copy_outlined, size: 14, color: V.muted),
                     onPressed: () => _messageAction('copy', message),
                   ),
+                  if (!user && _activityForMessage(message).isNotEmpty)
+                    IconButton(
+                      tooltip: '查看执行过程',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(Icons.manage_search, size: 17, color: V.muted),
+                      onPressed: () => AiExecutionDetails.show(
+                        context,
+                        _activityForMessage(message),
+                      ),
+                    ),
                   PopupMenuButton<String>(
                     tooltip: '消息操作',
                     iconSize: 17,
@@ -2012,6 +2098,36 @@ class AgentChatScreenState extends State<AgentChatScreen>
     final hasContent = _hasVisibleContent || busy;
     return Column(
       children: [
+        if (interactive)
+          SizedBox(
+            height: 38,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                Icon(Icons.subject, size: 17, color: V.muted),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text('显示执行过程', style: TextStyle(fontSize: 12)),
+                ),
+                Switch(
+                  value: _showExecution,
+                  onChanged: (value) {
+                    setState(() => _showExecution = value);
+                    unawaited(widget.store?.setShowExecution(value));
+                  },
+                ),
+                if (gateway != null)
+                  AiConversationInteraction(
+                    key: ValueKey(
+                      'interaction:${widget.host.id}:${widget.session.id}:$_generation',
+                    ),
+                    gateway: gateway!,
+                  ),
+              ],
+            ),
+          ),
+        if (interactive && _showExecution)
+          AiExecutionPanel(entries: _currentActivity),
         if (error.isNotEmpty || _syncError.isNotEmpty)
           Container(
             width: double.infinity,

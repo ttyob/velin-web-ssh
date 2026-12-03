@@ -391,7 +391,7 @@ func TestHostMigrationAndConnectionMetadata(t *testing.T) {
 		t.Fatalf("session mode=%q platform=%q defaultShell=%q err=%v", host.SessionMode, host.Platform, host.DefaultShell, err)
 	}
 	var version int
-	if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 18 {
+	if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 19 {
 		t.Fatalf("user_version=%d err=%v", version, err)
 	}
 }

@@ -278,24 +278,66 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer sftpClient.Close()
-	scope := client.User() + "@" + client.RemoteAddr().String()
+	meta := live.Meta()
+	scope := strings.Join([]string{currentUser(r).ID, meta.HostID, meta.ID, client.User(), client.RemoteAddr().String()}, "\x00")
 	record := strings.TrimSpace(r.URL.Query().Get("record"))
-	messages, transcriptPath, turnState, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines)
+	processRecord := ""
+	if resumeSessionID(lines, cli) == "" {
+		panePID := ""
+		if meta.SessionMode != "normal" {
+			panePID, err = runRemoteCommand(ctx, client, "tmux -L "+shellQuote(meta.TmuxSocket)+" display-message -p -t "+shellQuote(meta.TmuxName)+" '#{pane_pid}'", nil)
+			if err != nil {
+				writeError(w, http.StatusNotFound, "transcript_not_found", "无法定位当前 tmux 前台进程，不会读取其他会话")
+				return
+			}
+			panePID = strings.TrimSpace(panePID)
+			if panePID == "" {
+				writeError(w, http.StatusNotFound, "transcript_not_found", "当前 tmux pane 未提供进程身份")
+				return
+			}
+		}
+		home, homeErr := sftpClient.Getwd()
+		if homeErr != nil {
+			writeError(w, http.StatusNotFound, "transcript_not_found", "无法定位 CLI 会话目录")
+			return
+		}
+		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
+			return
+		}
+	}
+	messages, transcriptPath, turnState, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines, processRecord)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 		return
 	}
+	activity, activityErr := readAITranscriptActivity(sftpClient, transcriptPath, cli, scope)
+	if activityErr != nil {
+		activity = aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
+	}
+	messages = filterFinalAITranscriptMessages(messages, activity)
+	activityVersion := activitySignature(activity)
 	since := strings.TrimSpace(r.URL.Query().Get("since"))
 	signature := transcriptSignature(messages)
+	sameRecord := record == filepath.Base(transcriptPath)
+	changed := signature != since || !sameRecord
 	response := map[string]any{
-		"changed": signature != since, "signature": signature, "cli": cli,
-		"label": label, "directory": directory, "count": len(messages),
+		"changed": changed, "signature": signature, "cli": cli,
+		"replace": false,
+		"label":   label, "directory": directory, "count": len(messages),
 		"record": filepath.Base(transcriptPath), "turnState": turnState.String(),
+		"activitySignature": activityVersion,
+	}
+	if activityVersion != strings.TrimSpace(r.URL.Query().Get("activitySince")) {
+		response["activity"] = activity.Activities
 	}
 	// The client keeps its own history, so an unchanged transcript is
 	// acknowledged without resending it on every poll.
-	if signature != since {
-		response["messages"] = aiTranscriptDelta(messages, strings.TrimSpace(r.URL.Query().Get("after")), since, record == filepath.Base(transcriptPath))
+	if changed {
+		after := strings.TrimSpace(r.URL.Query().Get("after"))
+		response["replace"] = !aiTranscriptCanAppend(messages, after, since, sameRecord)
+		response["messages"] = aiTranscriptDelta(messages, after, since, sameRecord)
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -303,18 +345,29 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 // Include the cursor record itself: some CLIs append updates for the same
 // message ID. A missing/expired cursor or changed file falls back to history.
 func aiTranscriptDelta(messages []aiTranscriptMessage, after, since string, sameRecord bool) []aiTranscriptMessage {
-	if sameRecord && after != "" {
+	if aiTranscriptCanAppend(messages, after, since, sameRecord) {
 		for index := len(messages) - 1; index >= 0; index-- {
 			if messages[index].ID == after {
-				// Rewrites/compaction require a full refresh, not an append.
-				if transcriptSignature(messages[:index+1]) == since {
-					return messages[index:]
-				}
-				return messages
+				return messages[index:]
 			}
 		}
 	}
 	return messages
+}
+
+// Appending is safe only when the client's entire acknowledged prefix still
+// exists unchanged in the same record. Filtering commentary, truncation and
+// rewrites must replace the client's transcript, including removed messages.
+func aiTranscriptCanAppend(messages []aiTranscriptMessage, after, since string, sameRecord bool) bool {
+	if !sameRecord || after == "" || since == "" {
+		return false
+	}
+	for index := len(messages) - 1; index >= 0; index-- {
+		if messages[index].ID == after {
+			return transcriptSignature(messages[:index+1]) == since
+		}
+	}
+	return false
 }
 
 func transcriptSignature(messages []aiTranscriptMessage) string {

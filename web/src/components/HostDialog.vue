@@ -3,6 +3,7 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import {
   ChevronRight,
+  Copy,
   FlaskConical,
   KeyRound,
   Monitor,
@@ -11,6 +12,8 @@ import {
   SquareTerminal,
 } from "@lucide/vue";
 import { api, json } from "../api";
+import { linuxAuthorizedKeysCommand, windowsAuthorizedKeysCommand, type SSHKeyInfo } from "../sshKeyCommands";
+import { hostHasSavedAuth } from "../hostAuth";
 import type { Credential, Host } from "../types";
 import CredentialDialog from "./CredentialDialog.vue";
 
@@ -36,6 +39,7 @@ const defaults = (): Host => ({
   port: 22,
   username: "root",
   credentialID: "",
+  authMode: "password",
   groupName: "",
   tags: "",
   notes: "",
@@ -63,8 +67,12 @@ const defaults = (): Host => ({
 });
 const form = reactive<Host>(defaults());
 const extraOpen = ref(false);
-const authMode = ref<"password" | "credential" | "prompt">("password");
+const authMode = ref<Host["authMode"]>("password");
 const password = ref("");
+const sshKeyInfo = ref<SSHKeyInfo>({ available: false, publicKey: "", location: "" });
+const sshKeyLoading = ref(false);
+const sshKeyGenerating = ref(false);
+const sshKeyError = ref("");
 const saving = ref(false);
 const credentialDialogOpen = ref(false);
 const localCredentials = ref<Credential[]>([]);
@@ -176,6 +184,12 @@ const protocolAccent = computed(() => {
   if (form.protocol === "rdp") return "#69aefc";
   return "#6aa8f5";
 });
+const managedWindowsCommand = computed(() =>
+  windowsAuthorizedKeysCommand(sshKeyInfo.value.publicKey),
+);
+const managedLinuxCommand = computed(() =>
+  linuxAuthorizedKeysCommand(sshKeyInfo.value.publicKey),
+);
 
 const isWindowsHost = computed(
   () => form.protocol === "ssh" && form.platform === "windows",
@@ -185,6 +199,7 @@ function selectProtocol(protocol: Host["protocol"]) {
   form.protocol = protocol;
   form.platform = "";
   if (protocol !== "ssh") form.defaultShell = "";
+  else void loadSSHKey();
 }
 
 function selectWindowsHost() {
@@ -194,6 +209,45 @@ function selectWindowsHost() {
   if (!form.defaultShell) form.defaultShell = "powershell";
   if (!form.username.trim() || form.username.trim() === "root") {
     form.username = "Administrator";
+  }
+  void loadSSHKey();
+}
+
+async function loadSSHKey() {
+  sshKeyLoading.value = true;
+  sshKeyError.value = "";
+  try {
+    sshKeyInfo.value = await api<SSHKeyInfo>("/api/ssh-key");
+  } catch (error) {
+    sshKeyError.value = error instanceof Error ? error.message : "读取专用 SSH 密钥状态失败";
+  } finally {
+    sshKeyLoading.value = false;
+  }
+}
+
+async function generateSSHKey() {
+  sshKeyGenerating.value = true;
+  sshKeyError.value = "";
+  try {
+    sshKeyInfo.value = await api<SSHKeyInfo>("/api/ssh-key/generate", {
+      method: "POST",
+      body: json({}),
+    });
+    ElMessage.success("Velin 专用 SSH 密钥已生成");
+  } catch (error) {
+    sshKeyError.value = error instanceof Error ? error.message : "生成专用 SSH 密钥失败";
+    ElMessage.error(sshKeyError.value);
+  } finally {
+    sshKeyGenerating.value = false;
+  }
+}
+
+async function copySSHCommand(command: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(command);
+    ElMessage.success(`${label}已复制`);
+  } catch {
+    ElMessage.error("复制失败，请手动选择并复制");
   }
 }
 
@@ -227,16 +281,18 @@ watch(
     if (open) {
       Object.assign(form, defaults(), props.host || {});
       extraOpen.value = false;
-      authMode.value = props.host
+      authMode.value = props.host?.authMode || (props.host
         ? props.host.credentialID
           ? "credential"
           : props.host.hasPassword
             ? "password"
             : "prompt"
-        : "password";
+        : "password");
       password.value = "";
       localCredentials.value = [];
       clearErrors();
+      sshKeyError.value = "";
+      if (!props.host || props.host.protocol === "ssh") void loadSSHKey();
       if (!props.host) {
         void nextTick(() => addressInput.value?.focus?.());
       }
@@ -250,6 +306,13 @@ watch(
     if (!form.port || form.port === ports[previous || "ssh"])
       form.port = ports[protocol];
     if (protocol !== "ssh") {
+      if (authMode.value === "managed_key") {
+        authMode.value = form.hasPassword
+          ? "password"
+          : form.credentialID
+            ? "credential"
+            : "prompt";
+      }
       form.sessionMode = "normal";
       form.terminalType = "xterm-256color";
       if (
@@ -436,6 +499,10 @@ function validateForm(): boolean {
   }
   if (authMode.value === "credential" && !form.credentialID) {
     errors.auth = "请选择已存凭据，或点击右侧新建";
+    return false;
+  }
+  if (authMode.value === "managed_key" && !sshKeyInfo.value.available) {
+    errors.auth = "请先生成 Velin 专用 SSH 密钥";
     return false;
   }
   return true;
@@ -674,6 +741,16 @@ async function save(connectAfter = false) {
               已存凭据
             </button>
             <button
+              v-if="form.protocol === 'ssh'"
+              type="button"
+              role="radio"
+              :aria-checked="authMode === 'managed_key'"
+              :class="{ active: authMode === 'managed_key' }"
+              @click="authMode = 'managed_key'"
+            >
+              Velin 免密
+            </button>
+            <button
               type="button"
               role="radio"
               :aria-checked="authMode === 'prompt'"
@@ -729,7 +806,54 @@ async function save(connectAfter = false) {
             <span>新建凭据</span>
           </el-button>
         </div>
-        <p v-else class="hd-plain-note">每次连接时弹出临时认证框，不保存密码。</p>
+        <p v-else-if="authMode === 'prompt'" class="hd-plain-note">每次连接时弹出临时认证框，不保存密码。</p>
+        <div v-if="authMode === 'managed_key'" class="hd-managed-key">
+          <p v-if="sshKeyInfo.available" class="hd-managed-key-note">
+            私钥保存在 Velin 项目数据目录：<code>{{ sshKeyInfo.location }}</code>。将对应命令复制到目标主机执行后即可免密连接。
+          </p>
+          <template v-if="sshKeyInfo.available">
+            <section class="hd-key-command">
+              <header>
+                <strong>Windows OpenSSH</strong>
+                <el-button
+                  :icon="Copy"
+                  size="small"
+                  @click="copySSHCommand(managedWindowsCommand, 'Windows 命令')"
+                >复制命令</el-button>
+              </header>
+              <small>适用于管理员组账户；请在目标 Windows 主机的管理员 PowerShell 中执行。</small>
+              <pre>{{ managedWindowsCommand }}</pre>
+            </section>
+            <section class="hd-key-command">
+              <header>
+                <strong>Linux OpenSSH</strong>
+                <el-button
+                  :icon="Copy"
+                  size="small"
+                  @click="copySSHCommand(managedLinuxCommand, 'Linux 命令')"
+                >复制命令</el-button>
+              </header>
+              <small>请在目标 Linux 主机上以要登录的用户执行。</small>
+              <pre>{{ managedLinuxCommand }}</pre>
+            </section>
+          </template>
+          <div v-else class="hd-managed-key-empty">
+            <span v-if="sshKeyError">{{ sshKeyError }}</span>
+            <span v-else>尚未生成 Velin 专用密钥。生成后这里会显示 Windows 和 Linux 的公钥安装命令。</span>
+            <el-button
+              v-if="sshKeyError"
+              size="small"
+              @click="loadSSHKey"
+            >重试</el-button>
+            <el-button
+              v-else
+              type="primary"
+              size="small"
+              :loading="sshKeyLoading || sshKeyGenerating"
+              @click="generateSSHKey"
+            >生成专用密钥</el-button>
+          </div>
+        </div>
         <span v-if="errors.auth" class="hd-field-error">{{ errors.auth }}</span>
       </div>
 
@@ -838,8 +962,8 @@ async function save(connectAfter = false) {
               v-for="jumpHost in availableJumpHosts"
               :key="jumpHost.id"
               :value="jumpHost.id"
-              :disabled="!jumpHost.credentialID && !jumpHost.hasPassword"
-              :label="`${jumpHost.name} · ${jumpHost.username}@${jumpHost.address}:${jumpHost.port}${jumpHost.credentialID || jumpHost.hasPassword ? '' : '（需先保存密码或凭据）'}`"
+              :disabled="!hostHasSavedAuth(jumpHost)"
+              :label="`${jumpHost.name} · ${jumpHost.username}@${jumpHost.address}:${jumpHost.port}${hostHasSavedAuth(jumpHost) ? '' : '（需先配置免交互认证）'}`"
             />
           </el-select>
         </el-form-item>

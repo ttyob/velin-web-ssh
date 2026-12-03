@@ -14,6 +14,7 @@ import {
 import { useRoute, useRouter } from "vue-router";
 import { contextMenuPosition, contextMenuKey } from "../contextMenu";
 import { sessionLinkQuery } from "../sessionLink";
+import { hostHasSavedAuth } from "../hostAuth";
 import { ElMessage, ElMessageBox } from "element-plus";
 import {
   Activity,
@@ -1696,8 +1697,8 @@ async function openPaneFiles() {
 async function openHostFiles(host: Host) {
   if ((host.protocol || "ssh") !== "ssh")
     return ElMessage.warning("SFTP 仅支持 SSH 主机");
-  if (!host.credentialID && !host.hasPassword)
-    return ElMessage.warning("请先为这台主机保存 SSH 密码或密钥");
+  if (!hostHasSavedAuth(host))
+    return ElMessage.warning("请先为这台主机保存密码、凭据或选择 Velin 免密认证");
 
   const session = sessions.value.find(
     (item) => item.hostID === host.id && item.status !== "ended",
@@ -1800,8 +1801,8 @@ function openPaneAgent() {
   contextMenu.open = false;
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
-  if (!host.credentialID && !host.hasPassword)
-    return ElMessage.warning("请先为当前主机保存 SSH 密码或配置 SSH 凭据");
+  if (!hostHasSavedAuth(host))
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
   agentHost.value = host;
   agentTabID.value = layout.active;
   agentOpen.value = true;
@@ -1827,8 +1828,8 @@ function openPaneMonitor() {
   contextMenu.open = false;
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
-  if (!host.credentialID && !host.hasPassword)
-    return ElMessage.warning("请先为当前主机保存 SSH 密码或配置 SSH 凭据");
+  if (!hostHasSavedAuth(host))
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
   hostMonitorHost.value = host;
   hostMonitorOpen.value = true;
 }
@@ -1843,8 +1844,8 @@ function openPaneDocker() {
     return ElMessage.warning("当前终端没有可用的主机信息");
   if (dockerContext.installed === false)
     return ElMessage.warning("当前主机未安装 Docker");
-  if (!host.credentialID && !host.hasPassword)
-    return ElMessage.warning("请先为当前主机保存 SSH 密码或配置 SSH 凭据");
+  if (!hostHasSavedAuth(host))
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
   dockerHost.value = host;
   dockerSessionID.value = session.id;
   dockerOpen.value = true;
@@ -1858,8 +1859,8 @@ async function openPaneGit() {
   contextMenu.open = false;
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
-  if (!host.credentialID && !host.hasPassword)
-    return ElMessage.warning("请先为当前主机保存 SSH 密码或配置 SSH 凭据");
+  if (!hostHasSavedAuth(host))
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
   let current = sessionDirectories[session.id];
   if (!current) {
     try {

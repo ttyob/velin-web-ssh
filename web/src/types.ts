@@ -122,6 +122,7 @@ export interface Host {
   tags: string;
   notes: string;
   initialDirectory: string;
+  authMode: "password" | "credential" | "prompt" | "managed_key";
   connectTimeout: number;
   keepaliveInterval: number;
   maxRetries: number;

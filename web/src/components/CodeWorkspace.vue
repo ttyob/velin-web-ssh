@@ -54,6 +54,7 @@ import MarkdownPreview from "./MarkdownPreview.vue";
 import { problemFromOffset, sortProblems, type CodeProblem, type ProblemSeverity, type ProblemSource } from "../codeProblems";
 import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWord } from "../codeNavigation";
 import { flushNativeEditorStorage } from '../nativeEditorStorage';
+import { hostHasSavedAuth } from "../hostAuth";
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
@@ -2110,7 +2111,7 @@ onMounted(() => {
   workspaceObserver = new ResizeObserver(() => { if (window.innerWidth > 640) resizePanel(panelWidth.value, false); });
   if (workspaceElement.value) workspaceObserver.observe(workspaceElement.value);
   if (props.visible) nextTick(focus);
-  if (props.host.credentialID || props.host.hasPassword) void refreshGit(true, false, true);
+  if (hostHasSavedAuth(props.host)) void refreshGit(true, false, true);
 });
 watch([documents, activeID, panel, panelOpen, panelWidth, gitChangeView, expandedPaths, terminalOpen, terminalBounds, commitMessage], schedulePersist, { deep: true });
 watch(() => props.visible, visible => { if (visible) void autoRefresh(); });

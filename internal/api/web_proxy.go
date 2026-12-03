@@ -1549,8 +1549,8 @@ func (a *API) saveWebService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host, err := a.store.Host(user.ID, value.HostID)
-	if err != nil || (host.Protocol != "" && host.Protocol != "ssh") || (host.CredentialID == "" && !host.HasPassword) {
-		writeError(w, http.StatusBadRequest, "invalid_web_service_host", "请选择已保存密码或凭据的 SSH 主机")
+	if err != nil || (host.Protocol != "" && host.Protocol != "ssh") || (host.AuthMode != "managed_key" && host.CredentialID == "" && !host.HasPassword) {
+		writeError(w, http.StatusBadRequest, "invalid_web_service_host", "请选择已配置免交互认证的 SSH 主机")
 		return
 	}
 	value.TargetURL = target.String()

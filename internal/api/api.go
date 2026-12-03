@@ -40,6 +40,7 @@ import (
 	"github.com/ttyob/velin-web-ssh/internal/remotedesktop"
 	"github.com/ttyob/velin-web-ssh/internal/security"
 	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/velin-web-ssh/internal/sshkey"
 	"github.com/ttyob/velin-web-ssh/internal/store"
 	"github.com/ttyob/velin-web-ssh/internal/tailnet"
 	"github.com/ttyob/velin-web-ssh/internal/telegram"
@@ -53,6 +54,7 @@ type API struct {
 	cfg               config.Config
 	store             *store.Store
 	vault             *security.Vault
+	sshKeys           *sshkey.Manager
 	terminals         *terminal.Manager
 	sessionBridge     *sessionbridge.Module
 	telegram          *telegram.Module
@@ -124,10 +126,14 @@ func NewWithTailnet(cfg config.Config, s *store.Store, v *security.Vault, t *ter
 }
 
 func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Manager, forwards *forward.Manager, agents *agent.Manager, dialer netdial.Dialer, tailscale *tailnet.Manager) *API {
+	sshKeys := sshkey.New(cfg.DataDir)
+	if t != nil {
+		t.SetSSHKeyManager(sshKeys)
+	}
 	desktops := remotedesktop.NewManager(s, v, t, cfg.GuacdAddr, cfg.DesktopProxyAddr, cfg.RDPDriveDir, cfg.RDPResizeMethod, cfg.RDPDisableGFX)
 	desktops.SetDialer(dialer)
 	forwards.SetDialer(dialer)
-	a := &API{cfg: cfg, store: s, vault: v, terminals: t, forwards: forwards, agents: agents, tailscale: tailscale, webProxies: newWebProxyManager(t, cfg.HostPortAddr), desktops: desktops, started: time.Now(), taskQueue: make(chan commandTaskRequest, 100), captchas: make(map[string]loginCaptcha), updateClient: &http.Client{Timeout: 10 * time.Second}, updateURL: defaultReleaseURL, shareViewers: make(map[string]map[string]*shareViewerConnection), shareFailures: make(map[string]shareFailure)}
+	a := &API{cfg: cfg, store: s, vault: v, sshKeys: sshKeys, terminals: t, forwards: forwards, agents: agents, tailscale: tailscale, webProxies: newWebProxyManager(t, cfg.HostPortAddr), desktops: desktops, started: time.Now(), taskQueue: make(chan commandTaskRequest, 100), captchas: make(map[string]loginCaptcha), updateClient: &http.Client{Timeout: 10 * time.Second}, updateURL: defaultReleaseURL, shareViewers: make(map[string]map[string]*shareViewerConnection), shareFailures: make(map[string]shareFailure)}
 	a.restoreAIModelConfig()
 	a.initSessionBridge()
 	a.initTelegram()
@@ -162,6 +168,7 @@ func (a *API) Router() http.Handler {
 		r.Use(a.requirePasswordChange)
 		r.Use(a.requireUnlocked)
 		a.registerMobileRoutes(r)
+		a.registerAIInteractionRoutes(r)
 		a.registerSessionBridgeRoutes(r)
 		a.registerTelegramRoutes(r)
 		r.Get("/api/auth/me", a.me)
@@ -226,6 +233,8 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/credentials", a.credentials)
 		r.Post("/api/credentials", a.saveCredential)
 		r.Delete("/api/credentials/{id}", a.deleteCredential)
+		r.Get("/api/ssh-key", a.sshKeyStatus)
+		r.Post("/api/ssh-key/generate", a.generateSSHKey)
 		r.Get("/api/sessions", a.sessions)
 		r.Post("/api/sessions", a.createSession)
 		r.Post("/api/sessions/cleanup", a.cleanupSessions)
@@ -1035,7 +1044,7 @@ func (a *API) validateJumpHost(userID, targetID, jumpHostID string) error {
 		if jumpHost.Protocol != "" && jumpHost.Protocol != "ssh" {
 			return fmt.Errorf("主机“%s”不是 SSH 主机，不能作为跳板机", jumpHost.Name)
 		}
-		if jumpHost.CredentialID == "" && !jumpHost.HasPassword {
+		if jumpHost.AuthMode != "managed_key" && jumpHost.CredentialID == "" && !jumpHost.HasPassword {
 			return fmt.Errorf("跳板机“%s”需要保存主机密码或绑定已保存的凭据", jumpHost.Name)
 		}
 		jumpHostID = jumpHost.JumpHostID
@@ -1100,7 +1109,6 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		store.Host
 		Password string `json:"password"`
-		AuthMode string `json:"authMode"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -1225,7 +1233,7 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 			existingPassword = existing.PasswordEnc
 		}
 	}
-	authMode := strings.TrimSpace(in.AuthMode)
+	authMode := strings.TrimSpace(h.AuthMode)
 	if authMode == "" {
 		switch {
 		case in.Password != "":
@@ -1252,6 +1260,7 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.CredentialID = ""
+		h.AuthMode = "password"
 	case "credential":
 		h.PasswordEnc = ""
 		if h.CredentialID == "" {
@@ -1267,9 +1276,30 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, "invalid_credential", "VNC/RDP 只能使用密码凭据")
 			return
 		}
+		h.AuthMode = "credential"
+	case "managed_key":
+		if h.Protocol != "ssh" {
+			writeError(w, 400, "invalid_auth_mode", "Velin 专用密钥仅支持 SSH 主机")
+			return
+		}
+		if a.sshKeys == nil {
+			writeError(w, 500, "ssh_key_unavailable", "Velin 专用 SSH 密钥管理未初始化")
+			return
+		}
+		if _, available, err := a.sshKeys.Status(); err != nil {
+			writeError(w, 500, "ssh_key_unavailable", err.Error())
+			return
+		} else if !available {
+			writeError(w, 400, "ssh_key_missing", "请先在设置中生成 Velin 专用 SSH 密钥")
+			return
+		}
+		h.CredentialID = ""
+		h.PasswordEnc = ""
+		h.AuthMode = "managed_key"
 	case "prompt":
 		h.CredentialID = ""
 		h.PasswordEnc = ""
+		h.AuthMode = "prompt"
 	default:
 		writeError(w, 400, "invalid_auth_mode", "不支持的认证方式")
 		return

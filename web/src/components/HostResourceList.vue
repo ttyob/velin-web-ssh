@@ -21,6 +21,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { api, json } from "../api";
 import { contextMenuPosition, contextMenuKey } from "../contextMenu";
 import { maskHostAddress } from "../hostAddress";
+import { hostHasSavedAuth } from "../hostAuth";
 import type { Host } from "../types";
 import HostGroupNode, {
   type HostDropTarget,
@@ -118,7 +119,7 @@ function runHostMenu(action: (host: Host) => void) {
 function canOpenHostFiles(host: Host) {
   return (
     (host.protocol || "ssh") === "ssh" &&
-    (Boolean(host.credentialID) || Boolean(host.hasPassword))
+    hostHasSavedAuth(host)
   );
 }
 watch(

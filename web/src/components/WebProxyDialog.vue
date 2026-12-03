@@ -10,6 +10,7 @@ import {
 } from "@lucide/vue";
 import { ElMessage } from "element-plus";
 import { api, json } from "../api";
+import { hostHasSavedAuth } from "../hostAuth";
 import type { Host, WebService } from "../types";
 
 const props = defineProps<{
@@ -46,7 +47,7 @@ const availableHosts = computed(() =>
   props.hosts.filter(
     (item) =>
       (!item.protocol || item.protocol === "ssh") &&
-      (item.credentialID || item.hasPassword),
+      hostHasSavedAuth(item),
   ),
 );
 const isHTTPS = computed(() => /^https:\/\//i.test(form.targetURL.trim()));

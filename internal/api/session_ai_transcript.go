@@ -10,6 +10,7 @@ import (
 	"io"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,10 +34,8 @@ var aiTranscriptCache sync.Map
 const (
 	aiTranscriptLimitLines = 600
 	aiTranscriptLimitBytes = 2 << 20
-	aiTranscriptCandidates = 24
 	aiTranscriptTailBytes  = 1 << 20
 	aiTranscriptDeltaBytes = 256 << 10
-	aiTranscriptStickyAge  = 3 * time.Minute
 )
 
 type aiTranscriptMessage struct {
@@ -75,7 +74,7 @@ func (state aiTurnState) String() string {
 // Anthropic store display-independent JSONL records under the remote account.
 // Only user/assistant prose is returned; tools, reasoning and system context
 // never enter the mobile transcript.
-func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string) ([]aiTranscriptMessage, string, aiTurnState, error) {
+func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string, liveRecord ...string) ([]aiTranscriptMessage, string, aiTurnState, error) {
 	if cli != "codex" && cli != "claude" {
 		return nil, "", aiTurnUnknown, errors.New("当前版本仅支持从 Codex 和 Claude Code 的 resume 会话读取消息")
 	}
@@ -83,19 +82,40 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 	if err != nil || home == "" {
 		home = "/root"
 	}
-	resumeID := resumeSessionID(foreground)
-	record = strings.TrimSpace(path.Base(record))
+	resumeID := resumeSessionID(foreground, cli)
+	record = strings.TrimSpace(record)
+	if record != "" {
+		record = path.Base(record)
+	}
 	if record != "" && !strings.HasSuffix(record, ".jsonl") {
 		record += ".jsonl"
 	}
-	cacheKey := scope + "\x00" + cli + "\x00" + directory
+	processRecord := ""
+	if len(liveRecord) > 0 {
+		processRecord = liveRecord[0]
+	}
+	// The client record is a cursor hint, never proof of foreground ownership.
+	identity := ""
+	if processRecord != "" {
+		identity = processRecord
+	}
+	if resumeID != "" {
+		identity = resumeID
+	}
+	if identity == "" {
+		return nil, "", aiTurnUnknown, errors.New("无法确认当前终端的 CLI 记录身份，不会自动读取同目录其他会话；Codex 可用 codex resume <具体会话ID> 后重试")
+	}
+	cacheKey := scope + "\x00" + cli + "\x00" + directory + "\x00" + identity
 	if cachedValue, ok := aiTranscriptCache.Load(cacheKey); ok {
 		cached := cachedValue.(cachedAITranscript)
-		sticky := record != "" && path.Base(cached.path) == record
-		if cached.path != "" && (sticky || (record == "" && time.Since(cached.resolved) < aiTranscriptStickyAge)) {
-			if refreshed, readErr := refreshAITranscript(ctx, client, cached, cli); readErr == nil {
-				aiTranscriptCache.Store(cacheKey, refreshed)
-				return refreshed.messages, refreshed.path, refreshed.state, nil
+		sticky := resumeID != "" || (processRecord != "" && cached.path == processRecord) || (processRecord == "" && record != "" && path.Base(cached.path) == record)
+		if cached.path != "" && sticky {
+			matches, matchErr := aiTranscriptFileMatches(client, cached.path, cli, directory, resumeID)
+			if matches && matchErr == nil {
+				if refreshed, readErr := refreshAITranscript(ctx, client, cached, cli); readErr == nil {
+					aiTranscriptCache.Store(cacheKey, refreshed)
+					return refreshed.messages, refreshed.path, refreshed.state, nil
+				}
 			}
 		}
 	}
@@ -104,76 +124,47 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		modified int64
 	}
 	candidates := []candidate{}
-	add := func(root string, depth, maxFiles int) {
-		count := 0
+	if resumeID == "" && processRecord != "" {
+		candidates = append(candidates, candidate{path: processRecord})
+	}
+	add := func(root string, depth int) {
 		_ = walkRemoteFiles(ctx, client, root, depth, func(name string, size, modified int64) bool {
-			if count >= maxFiles || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return false
 			}
 			if size <= 0 || size > 512<<20 || !strings.HasSuffix(name, ".jsonl") {
 				return true
 			}
-			count++
+			if resumeID != "" && !transcriptFilenameMatchesID(name, resumeID) {
+				return true
+			}
+			if resumeID == "" && record != "" && path.Base(name) != record {
+				return true
+			}
 			candidates = append(candidates, candidate{name, modified})
 			return true
 		})
 	}
-	if cli == "codex" {
-		add(path.Join(home, ".codex/sessions"), 3, 500)
-	} else {
-		add(path.Join(home, ".claude/projects"), 2, 500)
+	// An open descriptor supplies an exact path. Otherwise search for the
+	// explicit identity before applying any recency ordering; never truncate it.
+	if len(candidates) == 0 {
+		if cli == "codex" {
+			add(path.Join(home, ".codex/sessions"), 3)
+		} else {
+			add(path.Join(home, ".claude/projects"), 2)
+		}
 	}
 	if len(candidates) == 0 {
 		return nil, "", aiTurnUnknown, errors.New("没有找到当前目录对应的 CLI resume 会话记录")
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
-	if len(candidates) > aiTranscriptCandidates {
-		candidates = candidates[:aiTranscriptCandidates]
-	}
-	// Prefer the session the CLI was resumed with, then the transcript the
-	// client already displays, then the most recently written file. Without
-	// this a second CLI started in the same directory replaces the view.
-	order := make([]int, 0, len(candidates))
-	queued := make([]bool, len(candidates))
-	queue := func(index int) {
-		if index < 0 || index >= len(candidates) || queued[index] {
-			return
-		}
-		queued[index] = true
-		order = append(order, index)
-	}
-	if resumeID != "" {
-		for index := range candidates {
-			if strings.TrimSuffix(path.Base(candidates[index].path), ".jsonl") == resumeID {
-				queue(index)
-			}
-		}
-	}
-	if record != "" {
-		for index := range candidates {
-			if path.Base(candidates[index].path) == record {
-				queue(index)
-			}
-		}
-	}
-	for index := range candidates {
-		queue(index)
-	}
 	var lastErr error
-	for _, index := range order {
-		selected := candidates[index]
-		file, openErr := client.Open(selected.path)
-		if openErr != nil {
-			lastErr = openErr
+	for _, selected := range candidates {
+		matched, matchErr := aiTranscriptFileMatches(client, selected.path, cli, directory, resumeID)
+		if matchErr != nil {
+			lastErr = matchErr
 			continue
 		}
-		matched := false
-		if cli == "codex" {
-			matched = codexTranscriptMatches(file, directory)
-		} else {
-			matched = claudeTranscriptMatches(file, directory)
-		}
-		_ = file.Close()
 		if !matched {
 			continue
 		}
@@ -197,6 +188,179 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		return nil, "", aiTurnUnknown, lastErr
 	}
 	return nil, "", aiTurnUnknown, errors.New("CLI resume 会话中没有可读取的对话消息")
+}
+
+func aiTranscriptFileMatches(client *sftp.Client, name, cli, directory, resumeID string) (bool, error) {
+	file, err := client.Open(name)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	matched := false
+	if cli == "codex" {
+		matched = codexTranscriptMatches(file, directory)
+	} else {
+		matched = claudeTranscriptMatches(file, directory)
+	}
+	if !matched || resumeID == "" {
+		return matched, nil
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	return transcriptMetadataMatchesID(file, cli, resumeID), nil
+}
+
+func transcriptFilenameMatchesID(name, id string) bool {
+	stem := strings.TrimSuffix(path.Base(name), ".jsonl")
+	return stem == id || strings.HasSuffix(stem, "-"+id)
+}
+
+func transcriptMetadataMatchesID(file io.Reader, cli, id string) bool {
+	scanner := bufio.NewScanner(io.LimitReader(file, 512<<10))
+	scanner.Buffer(make([]byte, 4096), 512<<10)
+	for scanner.Scan() {
+		var record map[string]any
+		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+			continue
+		}
+		if cli == "codex" && record["type"] == "session_meta" {
+			payload, _ := record["payload"].(map[string]any)
+			return stringValue(payload["id"]) == id
+		}
+		if cli == "claude" && stringValue(record["sessionId"]) != "" {
+			return stringValue(record["sessionId"]) == id
+		}
+	}
+	return false
+}
+
+// resolveAIProcessTranscript binds a record to a foreground CLI, never to cwd
+// alone. Normal shells carry an exact session marker; tmux supplies pane_pid.
+// cwd is only a consistency check. If the CLI closes its JSONL fd between
+// writes, or several records are open, callers must report unknown identity.
+func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string) (string, error) {
+	read := func(name string, limit int64) (string, error) {
+		file, err := client.Open(name)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if int64(len(data)) > limit {
+			return "", errors.New("process data exceeds limit")
+		}
+		return string(data), err
+	}
+	statFields := func(raw string) []string {
+		index := strings.LastIndex(raw, ") ")
+		if index < 0 {
+			return nil
+		}
+		return strings.Fields(raw[index+2:])
+	}
+	var pane []string
+	if panePID != "" {
+		if _, err := strconv.ParseUint(panePID, 10, 32); err != nil {
+			return "", errors.New("invalid pane process")
+		}
+		raw, err := read(path.Join(procRoot, panePID, "stat"), 4096)
+		if err != nil {
+			return "", err
+		}
+		pane = statFields(raw)
+		if len(pane) < 20 {
+			return "", errors.New("invalid pane process state")
+		}
+	}
+	entries, err := client.ReadDir(procRoot)
+	if err != nil {
+		return "", err
+	}
+	records := map[string]bool{}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := strconv.ParseUint(entry.Name(), 10, 32); err != nil {
+			continue
+		}
+		root := path.Join(procRoot, entry.Name())
+		raw, err := read(path.Join(root, "stat"), 4096)
+		fields := statFields(raw)
+		if err != nil || len(fields) < 20 || fields[4] == "0" || fields[5] == "-1" || fields[2] != fields[5] {
+			continue
+		}
+		if pane != nil && (fields[4] != pane[4] || fields[2] != pane[5]) {
+			continue
+		}
+		command, err := read(path.Join(root, "cmdline"), 64<<10)
+		processCLI, _ := transcriptCLIArgs(command)
+		if err != nil || processCLI != cli {
+			continue
+		}
+		if pane == nil {
+			environment, err := read(path.Join(root, "environ"), 128<<10)
+			if err != nil {
+				continue
+			}
+			marked := false
+			for _, value := range strings.Split(environment, "\x00") {
+				if value == "VELIN_SESSION_ID="+sessionID {
+					marked = true
+				}
+			}
+			if !marked {
+				continue
+			}
+		}
+		cwd, err := client.ReadLink(path.Join(root, "cwd"))
+		if err != nil || path.Clean(cwd) != path.Clean(directory) {
+			continue
+		}
+		fds, err := client.ReadDir(path.Join(root, "fd"))
+		if err != nil {
+			continue
+		}
+		found := []string{}
+		storage := path.Join(home, ".codex/sessions")
+		if cli == "claude" {
+			storage = path.Join(home, ".claude/projects")
+		}
+		for _, fd := range fds {
+			target, err := client.ReadLink(path.Join(root, "fd", fd.Name()))
+			if err == nil && strings.HasPrefix(target, storage+"/") && strings.HasSuffix(target, ".jsonl") && path.Clean(target) == target {
+				info, infoErr := read(path.Join(root, "fdinfo", fd.Name()), 4096)
+				if infoErr != nil || !transcriptFDWritable(info) {
+					continue
+				}
+				// Check the descriptor still names the inspected file after fdinfo.
+				if current, linkErr := client.ReadLink(path.Join(root, "fd", fd.Name())); linkErr == nil && current == target {
+					found = append(found, target)
+				}
+			}
+		}
+		// A PID may have exited or exec'd while its descriptors were inspected.
+		after, err := read(path.Join(root, "stat"), 4096)
+		afterFields := statFields(after)
+		if err != nil || len(afterFields) < 20 || afterFields[19] != fields[19] || afterFields[2] != fields[2] || afterFields[4] != fields[4] || afterFields[5] != fields[5] {
+			continue
+		}
+		for _, name := range found {
+			records[name] = true
+		}
+	}
+	if len(records) != 1 {
+		message := "无法唯一定位当前终端前台 CLI 打开的可写会话记录，不会读取其他会话"
+		if cli == "codex" {
+			message += "；可使用 codex resume <具体会话ID> 后重试"
+		}
+		return "", errors.New(message)
+	}
+	for name := range records {
+		return name, nil
+	}
+	return "", errors.New("CLI record identity unavailable")
 }
 
 // refreshAITranscript re-reads the transcript the client is bound to. An
@@ -312,24 +476,131 @@ func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, 
 	return read, nil
 }
 
-func resumeSessionID(foreground []string) string {
-	for _, line := range foreground {
-		tokens := strings.Fields(line)
-		for index, token := range tokens {
-			value := strings.Trim(token, `"'`)
-			if value == "--resume" || value == "-r" || value == "--session-id" {
-				if index+1 < len(tokens) {
-					return strings.Trim(tokens[index+1], `"'`)
-				}
-			}
-			for _, prefix := range []string{"--resume=", "--session-id="} {
-				if strings.HasPrefix(value, prefix) {
-					return strings.TrimPrefix(value, prefix)
-				}
+// transcriptCLIArgs only trusts argv[0], or the immediate script of a known
+// node launcher. Never discover a CLI inside shell commands or prompt text.
+// /proc preserves argv boundaries; the bridge's flattened lines do not, so
+// identity parsing below stops at the first prompt and rejects unknown options.
+func transcriptCLIArgs(command string) (string, []string) {
+	var tokens []string
+	if strings.ContainsRune(command, '\x00') {
+		tokens = strings.Split(strings.TrimSuffix(command, "\x00"), "\x00")
+	} else {
+		tokens = strings.Fields(command)
+	}
+	if len(tokens) == 0 {
+		return "", nil
+	}
+	for i := range tokens {
+		tokens[i] = strings.Trim(tokens[i], `"'`)
+	}
+	base := strings.TrimSuffix(path.Base(tokens[0]), ".exe")
+	if base == "codex" || base == "claude" {
+		return base, tokens[1:]
+	}
+	if (base == "node" || base == "nodejs") && len(tokens) >= 2 && !strings.HasPrefix(tokens[1], "-") {
+		for _, cli := range []string{"codex", "claude"} {
+			if hasCLIPackagePath(tokens[:2], cli, cli) {
+				return cli, tokens[2:]
 			}
 		}
 	}
-	return ""
+	return "", nil
+}
+
+func resumeSessionID(foreground []string, expectedCLI ...string) string {
+	identity, selectedCLI := "", ""
+	for _, line := range foreground {
+		cli, args := transcriptCLIArgs(line)
+		if cli == "" {
+			continue
+		}
+		if len(expectedCLI) > 0 && cli != expectedCLI[0] {
+			return ""
+		}
+		id := explicitTranscriptResumeID(cli, args)
+		// A dynamic selector/fork or conflicting CLI is not evidence that a
+		// different process's explicit parent ID owns this foreground group.
+		if id == "" || (selectedCLI != "" && (cli != selectedCLI || id != identity)) {
+			return ""
+		}
+		identity, selectedCLI = id, cli
+	}
+	return identity
+}
+
+func explicitTranscriptResumeID(cli string, args []string) string {
+	identity := ""
+	resume := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			if cli == "codex" && !resume && identity == "" {
+				if arg != "resume" { // Includes fork: its positional ID is a parent.
+					return ""
+				}
+				resume = true
+				continue
+			}
+			if cli == "codex" && resume && identity == "" {
+				identity = arg
+				continue
+			}
+			// The bridge flattened argv: do not infer options after a prompt,
+			// including a possible fork selector. Require runtime ownership.
+			return ""
+		}
+		option, value, assigned := strings.Cut(arg, "=")
+		switch option {
+		case "--last", "--continue", "--fork", "--fork-session", "--resume-session-at", "--fork-session-at", "--":
+			return ""
+		case "-c":
+			if cli != "codex" { // Claude -c continues a dynamically selected session.
+				return ""
+			}
+		}
+		explicit := option == "--resume" || (cli == "claude" && (option == "-r" || option == "--session-id"))
+		if explicit {
+			if !assigned {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return ""
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" || strings.HasPrefix(value, "-") || (identity != "" && identity != value) {
+				return ""
+			}
+			identity = value
+			continue
+		}
+		switch option {
+		case "--model", "-m", "--config", "-c", "--profile", "-p", "--cd", "-C", "--sandbox", "-s", "--ask-for-approval", "-a", "--add-dir", "--image", "-i", "--permission-mode", "--settings", "--effort":
+			if !assigned {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return ""
+				}
+				i++
+			}
+		case "--full-auto", "--no-alt-screen", "--search", "--all", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--verbose":
+			if assigned {
+				return ""
+			}
+		default:
+			return "" // Unknown option grammar requires a live writable FD.
+		}
+	}
+	return identity
+}
+
+func transcriptFDWritable(info string) bool {
+	for _, line := range strings.Split(info, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "flags:" {
+			flags, err := strconv.ParseUint(fields[1], 8, 64)
+			return err == nil && (flags&3 == 1 || flags&3 == 2)
+		}
+	}
+	return false
 }
 
 func codexTranscriptMatches(file io.ReadSeeker, directory string) bool {

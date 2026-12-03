@@ -357,6 +357,31 @@ class AgentGateway {
     return value is Map ? Map<String, dynamic>.from(value) : const {};
   }
 
+  Future<Map<String, dynamic>> conversationInteraction() async {
+    final value = await api.request(
+      '/api/sessions/$sessionID/ai-conversation/interaction',
+    );
+    return value is Map ? Map<String, dynamic>.from(value) : const {};
+  }
+
+  Future<void> respondToConversationInteraction({
+    required String requestID,
+    required String fingerprint,
+    required String action,
+    String text = '',
+  }) async {
+    await api.request(
+      '/api/sessions/$sessionID/ai-conversation/interaction',
+      method: 'POST',
+      data: {
+        'requestID': requestID,
+        'fingerprint': fingerprint,
+        'action': action,
+        if (text.isNotEmpty) 'text': text,
+      },
+    );
+  }
+
   Future<void> interruptConversation() async {
     await api.request(
       '/api/sessions/$sessionID/ai-conversation/interrupt',
@@ -372,6 +397,7 @@ class AgentGateway {
     String since = '',
     String record = '',
     String after = '',
+    String activitySince = '',
   }) async {
     final value = await api.request(
       '/api/sessions/$sessionID/ai-conversation/stream',
@@ -379,6 +405,7 @@ class AgentGateway {
         if (since.isNotEmpty) 'since': since,
         if (record.isNotEmpty) 'record': record,
         if (after.isNotEmpty) 'after': after,
+        if (activitySince.isNotEmpty) 'activitySince': activitySince,
       },
     );
     return value is Map ? Map<String, dynamic>.from(value) : const {};

@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/ttyob/velin-web-ssh/internal/netdial"
 	"github.com/ttyob/velin-web-ssh/internal/security"
+	"github.com/ttyob/velin-web-ssh/internal/sshkey"
 	"github.com/ttyob/velin-web-ssh/internal/store"
 	"golang.org/x/crypto/ssh"
 )
@@ -57,6 +58,7 @@ type TestResult struct {
 type Manager struct {
 	store        *store.Store
 	vault        *security.Vault
+	sshKeys      *sshkey.Manager
 	deploymentID string
 	dialer       netdial.Dialer
 	mu           sync.RWMutex
@@ -243,6 +245,10 @@ func NewManager(s *store.Store, vault *security.Vault, deploymentID string, dial
 		manager.dialer = dialers[0]
 	}
 	return manager
+}
+
+func (m *Manager) SetSSHKeyManager(keys *sshkey.Manager) {
+	m.sshKeys = keys
 }
 
 func (m *Manager) tmuxLock(meta store.TerminalSession) *sync.Mutex {
@@ -439,6 +445,8 @@ func (m *Manager) Get(userID, id string) (*Session, error) {
 }
 
 func (s *Session) WriteTask(data []byte) error {
+	s.inputMu.Lock()
+	defer s.inputMu.Unlock()
 	s.mu.RLock()
 	w, closed := s.stdin, s.closed
 	s.mu.RUnlock()
@@ -920,37 +928,48 @@ func (m *Manager) dialHost(ctx context.Context, userID string, host store.Host, 
 	visited[hostKey] = true
 	defer delete(visited, hostKey)
 
-	if cred.ID != "" {
-		var err error
-		secret, err = m.vault.Decrypt(cred.Secret)
-		if err != nil {
-			return nil, err
-		}
-		if cred.Passphrase != "" {
-			passphrase, err = m.vault.Decrypt(cred.Passphrase)
-			if err != nil {
-				return nil, err
-			}
-		}
-	} else if secret == "" && host.PasswordEnc != "" {
-		var err error
-		secret, err = m.vault.Decrypt(host.PasswordEnc)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if secret == "" {
-		return nil, errors.New("SSH credential required")
-	}
 	var auth ssh.AuthMethod
-	if cred.Kind == "key" || strings.Contains(secret, "PRIVATE KEY") {
-		signer, err := parseKey([]byte(secret), []byte(passphrase))
+	if host.AuthMode == "managed_key" {
+		if m.sshKeys == nil {
+			return nil, errors.New("Velin 专用 SSH 密钥管理未初始化")
+		}
+		signer, err := m.sshKeys.Signer()
 		if err != nil {
 			return nil, fmt.Errorf("invalid private key: %w", err)
 		}
 		auth = ssh.PublicKeys(signer)
 	} else {
-		auth = ssh.Password(secret)
+		if cred.ID != "" {
+			var err error
+			secret, err = m.vault.Decrypt(cred.Secret)
+			if err != nil {
+				return nil, err
+			}
+			if cred.Passphrase != "" {
+				passphrase, err = m.vault.Decrypt(cred.Passphrase)
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else if secret == "" && host.PasswordEnc != "" {
+			var err error
+			secret, err = m.vault.Decrypt(host.PasswordEnc)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if secret == "" {
+			return nil, errors.New("SSH credential required")
+		}
+		if cred.Kind == "key" || strings.Contains(secret, "PRIVATE KEY") {
+			signer, err := parseKey([]byte(secret), []byte(passphrase))
+			if err != nil {
+				return nil, fmt.Errorf("invalid private key: %w", err)
+			}
+			auth = ssh.PublicKeys(signer)
+		} else {
+			auth = ssh.Password(secret)
+		}
 	}
 	callback := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		fp := ssh.FingerprintSHA256(key)
@@ -996,7 +1015,7 @@ func (m *Manager) dialHost(ctx context.Context, userID string, host store.Host, 
 			if loadErr != nil {
 				return nil, fmt.Errorf("读取跳板机“%s”的凭据失败: %w", jumpHost.Name, loadErr)
 			}
-		} else if jumpHost.PasswordEnc == "" {
+		} else if jumpHost.AuthMode != "managed_key" && jumpHost.PasswordEnc == "" {
 			return nil, fmt.Errorf("跳板机“%s”需要绑定已保存的凭据或主机密码", jumpHost.Name)
 		}
 		jumpClient, err = m.dialHost(dialCtx, userID, jumpHost, jumpCredential, "", "", trust, visited, depth+1)

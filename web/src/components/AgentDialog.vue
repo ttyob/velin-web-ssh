@@ -20,6 +20,7 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { api } from "../api";
+import { hostHasSavedAuth } from "../hostAuth";
 import type { TerminalAttentionEvent } from "../terminalAttention";
 import type {
   AgentModel,
@@ -198,7 +199,7 @@ watch(
     const loadedStatus = status.value as AgentStatus | undefined;
     if (!selectedModel.value) selectedModel.value = loadedStatus?.model || "";
     void loadAgentModels();
-    if (!connected.value && (props.host.credentialID || props.host.hasPassword)) {
+    if (!connected.value && hostHasSavedAuth(props.host)) {
       await connect();
     } else if (connected.value) {
       maintainAgentSocket();
@@ -212,7 +213,7 @@ watch(
     if (suspended || previous === undefined || !props.modelValue) return;
     const wasConnected =
       status.value?.state === "connected" || status.value?.state === "connecting";
-    if (!wasConnected || (!props.host?.credentialID && !props.host?.hasPassword)) return;
+    if (!wasConnected || !hostHasSavedAuth(props.host)) return;
     await loadStatus();
     if (status.value?.state !== "connected") await connect();
   },
@@ -1088,7 +1089,7 @@ function resultCommand(content: string) {
               text
               :icon="PlugZap"
               :loading="busy === 'connect'"
-              :disabled="Boolean(busy) || (!host?.credentialID && !host?.hasPassword)"
+              :disabled="Boolean(busy) || !hostHasSavedAuth(host)"
               title="连接 Agent"
               aria-label="连接 Agent"
               @pointerdown.stop

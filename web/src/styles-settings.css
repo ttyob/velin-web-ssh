@@ -634,6 +634,8 @@
 }
 .sp .tool-heading strong { display: block; color: var(--text); font-size: 13px; font-weight: 600; letter-spacing: 0; }
 .sp .tool-heading small { display: block; margin-top: 2px; color: var(--muted); font-size: 11.5px; font-weight: 400; letter-spacing: 0; }
+.sp .credential-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.sp .credential-actions .el-button + .el-button { margin-left: 0; }
 .sp .list-stack,
 .sp .task-list { border-top: 1px solid var(--line); margin-bottom: 16px; }
 .sp .data-row,
@@ -711,6 +713,56 @@
   color: var(--muted);
   font-size: 12.5px;
 }
+.sp .ssh-key-settings {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+.sp .ssh-key-settings-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sp .ssh-key-settings-heading > div:first-child { min-width: 0; }
+.sp .ssh-key-settings-heading strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sp .ssh-key-settings-heading strong svg { flex: 0 0 auto; color: var(--accent); }
+.sp .ssh-key-settings-heading small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.sp .ssh-key-settings-status,
+.sp .ssh-key-settings-error { margin: 0; font-size: 11.5px; line-height: 1.45; }
+.sp .ssh-key-settings-status { color: var(--muted); }
+.sp .ssh-key-settings-error { color: var(--danger); }
+.sp .ssh-key-settings-error .el-button { vertical-align: baseline; }
+.el-dialog.ssh-key-result-dialog > .el-dialog__body { max-height: min(72vh, 720px); overflow: auto; }
+.ssh-key-result { display: grid; gap: 14px; color: var(--text-soft); font-size: 12.5px; line-height: 1.55; }
+.ssh-key-result > p { margin: 0; }
+.ssh-key-result > p strong { color: var(--text); }
+.ssh-key-block { display: grid; min-width: 0; gap: 7px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); }
+.ssh-key-block > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ssh-key-block > header > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.ssh-key-block > header .el-button + .el-button { margin-left: 0; }
+.ssh-key-block > header strong { color: var(--text); font-size: 12.5px; }
+.ssh-key-block small { color: var(--muted); }
+.ssh-key-block code,
+.ssh-key-block pre { display: block; overflow: auto; max-height: 170px; margin: 0; padding: 9px 10px; border-radius: 6px; background: var(--surface); color: var(--text); font: 11.5px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ssh-key-note { color: var(--muted); }
 .sp .embedded-tool-tabs > .el-tabs__header { display: none; }
 .sp .settings-tools-panel .el-tabs__content { overflow: visible; }
 .sp .settings-tools-panel .data-tool:first-child { border-top: 1px solid var(--line); }
@@ -751,6 +803,8 @@
 
 /* ---- Mobile: full-screen sheet, nav becomes a top strip ---- */
 @media (max-width: 760px) {
+  .sp .ssh-key-settings-heading { flex-direction: column; }
+  .sp .ssh-key-settings-heading .credential-actions { justify-content: flex-start; }
   .el-overlay-dialog:has(> .el-dialog.sp) { padding: 0 !important; }
   .el-dialog.sp {
     width: 100vw !important;

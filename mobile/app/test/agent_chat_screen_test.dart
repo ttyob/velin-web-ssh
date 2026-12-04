@@ -108,54 +108,6 @@ void main() {
   });
 
   testWidgets(
-    'execution activity stays separate and opens from its final reply',
-    (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      final store = AiConversationStore(
-        await SharedPreferences.getInstance(),
-        'activity',
-      );
-      final api = _ConversationApi((path, query) async {
-        if (path.endsWith('/stream')) {
-          return {
-            'changed': true,
-            'signature': 'final',
-            'record': 'session.jsonl',
-            'turnState': 'idle',
-            'messages': [
-              {'id': 'final', 'role': 'assistant', 'content': '最终回答'},
-            ],
-            'activity': [
-              {
-                'id': 'a',
-                'turnID': 't',
-                'messageID': 'final',
-                'kind': 'summary',
-                'text': '正在核对代码',
-              },
-            ],
-          };
-        }
-        return {'available': true, 'label': 'Codex', 'cli': 'codex'};
-      });
-      await tester.pumpWidget(_liveScreen(store, api, _session));
-      await tester.pumpAndSettle();
-      expect(find.text('最终回答', findRichText: true), findsOneWidget);
-      expect(find.text('正在核对代码'), findsNothing);
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      expect(store.showExecution, isTrue);
-      expect(find.text('正在核对代码'), findsOneWidget);
-      await tester.tap(find.byType(Switch));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('查看执行过程'));
-      await tester.pumpAndSettle();
-      expect(find.text('正在核对代码'), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
-
-  testWidgets(
     'reopening resolves the terminal instead of pinning a stale cached record',
     (tester) async {
       SharedPreferences.setMockInitialValues({});

@@ -14,7 +14,6 @@ import '../core/remote_api.dart';
 import '../tools/agent_gateway.dart';
 import '../tools/ai_conversation_store.dart';
 import 'ai_chat_composer.dart';
-import 'ai_execution_panel.dart';
 import 'ai_conversation_interaction.dart';
 import 'mobile_markdown.dart';
 import 'theme.dart';
@@ -307,8 +306,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
   DateTime? _turnSentAt;
   String _turnState = 'unknown';
   bool _executionStateReady = false;
-  bool _showExecution = false;
-  List<Map<String, dynamic>> _activity = const [];
   String _activitySignature = '';
   String get _sendBlockedReason => widget.demo || _executionStateReady
       ? ''
@@ -324,26 +321,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
       !widget.demo && !_transcriptReconciled ? const [] : messages;
 
   bool get _hasVisibleContent => _visibleMessages.isNotEmpty;
-
-  List<Map<String, dynamic>> get _currentActivity {
-    if (_activity.isEmpty) return const [];
-    final turn = _activity.last['turnID'];
-    return turn == null || turn == ''
-        ? _activity
-        : _activity.where((entry) => entry['turnID'] == turn).toList();
-  }
-
-  List<Map<String, dynamic>> _activityForMessage(_ChatMessage message) =>
-      _activity
-          .where(
-            (entry) =>
-                entry['messageID'] == message.transcriptID ||
-                (entry['messageIDs'] is List &&
-                    (entry['messageIDs'] as List).contains(
-                      message.transcriptID,
-                    )),
-          )
-          .toList();
 
   bool get _shouldFollowOutput =>
       !scroll.hasClients ||
@@ -413,7 +390,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
       _executionStartedAt = null;
       _turnState = 'unknown';
       _executionStateReady = false;
-      _activity = const [];
       _activitySignature = '';
       error = '';
       gateway = widget.demo || widget.api == null
@@ -437,7 +413,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
 
   void _restore() {
     _enterSends = widget.store?.enterSends ?? true;
-    _showExecution = widget.store?.showExecution ?? false;
     final saved = widget.store?.loadChat(widget.session.id);
     if (saved == null) return;
     final savedMessages = saved['messages'];
@@ -669,18 +644,9 @@ class AgentChatScreenState extends State<AgentChatScreen>
       // The newest turn boundary is reported even when no message changed, so
       // an aborted or finished turn releases the composer immediately.
       _applyTurnState(value['turnState'] as String? ?? 'unknown');
-      final activity = value['activity'];
-      if (activity is List) {
-        _activitySignature = value['activitySignature'] as String? ?? '';
-        final next = activity
-            .whereType<Map>()
-            .map((item) => Map<String, dynamic>.from(item))
-            .toList();
-        if (jsonEncode(next) != jsonEncode(_activity)) {
-          setState(() {
-            _activity = next;
-          });
-        }
+      final activitySignature = value['activitySignature'];
+      if (activitySignature is String && activitySignature.isNotEmpty) {
+        _activitySignature = activitySignature;
       }
       if (value['changed'] != true) return;
       final messagesRaw = value['messages'];
@@ -1584,7 +1550,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
     // Reusing the exact widget instance lets Flutter skip rebuilding this
     // message entirely, which matters because every bubble parses Markdown.
     final key =
-        '${message.localID}:${message.content.hashCode}:${message.timestamp}:${message.model}:${message.tokens}:${message.sendError}:$busy:${_expandedMessages.contains(message.localID)}:${_activityForMessage(message).isNotEmpty}';
+        '${message.localID}:${message.content.hashCode}:${message.timestamp}:${message.model}:${message.tokens}:${message.sendError}:$busy:${_expandedMessages.contains(message.localID)}';
     final cached = _bubbleCache.remove(key);
     final bubble = cached ?? RepaintBoundary(child: _bubble(message));
     _bubbleCache[key] = bubble;
@@ -1925,16 +1891,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
                     icon: Icon(Icons.copy_outlined, size: 14, color: V.muted),
                     onPressed: () => _messageAction('copy', message),
                   ),
-                  if (!user && _activityForMessage(message).isNotEmpty)
-                    IconButton(
-                      tooltip: '查看执行过程',
-                      visualDensity: VisualDensity.compact,
-                      icon: Icon(Icons.manage_search, size: 17, color: V.muted),
-                      onPressed: () => AiExecutionDetails.show(
-                        context,
-                        _activityForMessage(message),
-                      ),
-                    ),
                   PopupMenuButton<String>(
                     tooltip: '消息操作',
                     iconSize: 17,
@@ -2187,13 +2143,17 @@ class AgentChatScreenState extends State<AgentChatScreen>
                   if (callback == null) return;
                   _scrollTravel += event.delta.dy;
                   if (_scrollTravel > 26) {
+                    // Finger moved down: the list walks back towards older
+                    // messages, so bring the navigation bar back.
+                    _scrollTravel = 0;
+                    callback(true);
+                  } else if (_scrollTravel < -26) {
+                    // Finger moved up: the list reads forward. Only hide
+                    // once there is real content under the bar.
                     _scrollTravel = 0;
                     if (scroll.hasClients && scroll.position.pixels > 48) {
                       callback(false);
                     }
-                  } else if (_scrollTravel < -26) {
-                    _scrollTravel = 0;
-                    callback(true);
                   }
                 },
                 child: SelectionArea(
@@ -2229,36 +2189,19 @@ class AgentChatScreenState extends State<AgentChatScreen>
     final hasContent = _hasVisibleContent || busy;
     return Column(
       children: [
-        if (interactive)
-          SizedBox(
-            height: 38,
-            child: Row(
-              children: [
-                const SizedBox(width: 12),
-                Icon(Icons.subject, size: 17, color: V.muted),
-                const SizedBox(width: 6),
-                const Expanded(
-                  child: Text('显示执行过程', style: TextStyle(fontSize: 12)),
+        if (interactive && gateway != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: AiConversationInteraction(
+                key: ValueKey(
+                  'interaction:${widget.host.id}:${widget.session.id}:$_generation',
                 ),
-                Switch(
-                  value: _showExecution,
-                  onChanged: (value) {
-                    setState(() => _showExecution = value);
-                    unawaited(widget.store?.setShowExecution(value));
-                  },
-                ),
-                if (gateway != null)
-                  AiConversationInteraction(
-                    key: ValueKey(
-                      'interaction:${widget.host.id}:${widget.session.id}:$_generation',
-                    ),
-                    gateway: gateway!,
-                  ),
-              ],
+                gateway: gateway!,
+              ),
             ),
           ),
-        if (interactive && _showExecution)
-          AiExecutionPanel(entries: _currentActivity),
         if (error.isNotEmpty || _syncError.isNotEmpty)
           Container(
             width: double.infinity,

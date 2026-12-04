@@ -20,11 +20,6 @@ class AiConversationStore {
   bool get enterSends => preferences.getBool(inputKey) ?? true;
   Future<void> setEnterSends(bool value) =>
       preferences.setBool(inputKey, value);
-  String get executionKey => '${keyPrefix}show-execution.$scope';
-  bool get showExecution => preferences.getBool(executionKey) ?? false;
-  Future<void> setShowExecution(bool value) =>
-      preferences.setBool(executionKey, value);
-
   String? get recentSessionID {
     final raw = preferences.getString(recentKey);
     if (raw == null) return null;
@@ -83,7 +78,6 @@ class AiConversationStore {
           key == bindingKey ||
           key.startsWith(prefix) ||
           key == recentKey ||
-          key == executionKey ||
           key == inputKey,
     )) {
       await preferences.remove(key);

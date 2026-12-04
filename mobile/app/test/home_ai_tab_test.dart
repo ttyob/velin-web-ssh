@@ -189,6 +189,10 @@ void main() {
 
       expect(find.byKey(const ValueKey('main-navigation')), findsNothing);
       expect(find.byKey(const ValueKey('ai-back')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('ai-chrome-slide-visible')),
+        findsOneWidget,
+      );
 
       await tester.drag(
         find.byKey(const ValueKey('ai-message-list')),
@@ -196,6 +200,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('main-navigation')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('ai-chrome-slide-hidden')),
+        findsOneWidget,
+      );
+
+      await tester.drag(
+        find.byKey(const ValueKey('ai-message-list')),
+        const Offset(0, 300),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('ai-chrome-slide-visible')),
+        findsOneWidget,
+      );
 
       await tester.tap(find.byKey(const ValueKey('ai-back')));
       await tester.pumpAndSettle();

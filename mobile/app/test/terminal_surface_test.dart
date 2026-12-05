@@ -96,4 +96,25 @@ void main() {
     await second.up();
     await tester.pump();
   });
+
+  testWidgets('terminal keeps CJK IME composition enabled', (tester) async {
+    final port = TerminalPort('s1');
+    port.onMessage = (_) {};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: TerminalSurface(port: port)),
+      ),
+    );
+    port.push({'type': 'control', 'enabled': true});
+    await tester.pump();
+
+    await tester.tap(find.byType(TerminalSurface));
+    await tester.pump();
+
+    expect(
+      tester.testTextInput.setClientArgs?['enableIMEPersonalizedLearning'],
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+  });
 }

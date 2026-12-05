@@ -715,6 +715,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       if (tab != 1) _previousTab = tab;
       tab = 1;
+      _aiChromeVisible = true;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -1167,7 +1168,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onRefresh: _load,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(20, 56, 20, 24),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
           children: [
             Center(child: SoftBadge(Icons.smart_toy_outlined, size: 64)),
             const SizedBox(height: 20),
@@ -1193,80 +1194,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       );
     }
-    final stateColor = session.status == 'attached' ? V.accent : V.yellow;
-    final compact = _aiHasContent;
-    return Column(
-      children: [
-        if (!compact)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: SoftPanel(
-              color: stateColor,
-              padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
-              child: Row(
-                children: [
-                  SoftBadge(
-                    Icons.smart_toy_outlined,
-                    color: stateColor,
-                    size: 38,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _sessionTitle(session),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          '${_aiCapability?.label ?? 'AI CLI'} · ${host.name} · ${host.username}@${host.address}:${host.port}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: V.muted,
-                            fontSize: 10,
-                            fontFamily: V.mono,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  TextButton(
-                    key: const ValueKey('ai-change-session'),
-                    onPressed: _chooseAiSession,
-                    child: const Text('更换'),
-                  ),
-                  _aiSessionMenuButton(session, host, stateColor),
-                ],
-              ),
-            ),
-          ),
-        Expanded(
-          child: AgentChatScreen(
-            key: _aiChatKey,
-            api: widget.api,
-            host: host,
-            session: session,
-            demo: widget.demo,
-            embedded: true,
-            store: _aiStore,
-            initiallyValidated: _aiValidated,
-            initialCapability: _aiCapability,
-            onContentStateChanged: _setAiContent,
-            onChromeVisibilityChanged: _setAiChromeVisible,
-            onSessionInvalid: (reason) async {
-              await _invalidateAiBinding(reason, showNotice: true);
-            },
-          ),
-        ),
-      ],
+    return AgentChatScreen(
+      key: _aiChatKey,
+      api: widget.api,
+      host: host,
+      session: session,
+      demo: widget.demo,
+      embedded: true,
+      store: _aiStore,
+      initiallyValidated: _aiValidated,
+      initialCapability: _aiCapability,
+      onContentStateChanged: _setAiContent,
+      onChromeVisibilityChanged: _setAiChromeVisible,
+      onSessionInvalid: (reason) async {
+        await _invalidateAiBinding(reason, showNotice: true);
+      },
     );
   }
 
@@ -1308,16 +1250,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     const PopupMenuItem(value: 'clear', child: Text('清空本机对话')),
     const PopupMenuItem(value: 'unbind', child: Text('解除绑定')),
   ];
-
-  Widget _aiSessionMenuButton(
-    RemoteSession session,
-    RemoteHost host,
-    Color color,
-  ) => PopupMenuButton<String>(
-    tooltip: '会话详情与操作',
-    onSelected: (value) => _handleAiSessionAction(value, session),
-    itemBuilder: (_) => _aiSessionMenuItems(session, host, color),
-  );
 
   Future<void> _showAiSessionMenu(
     RemoteSession session,
@@ -1993,16 +1925,68 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ),
   );
 
+  Widget _aiAppBarTitle() {
+    final session = _aiSession;
+    final host = session == null ? null : _host(session.hostID);
+    final stateColor = session?.status == 'attached' ? V.accent : V.yellow;
+    final detail = session == null || host == null
+        ? '选择 Codex / Claude 会话'
+        : '${_aiCapability?.label ?? 'AI CLI'} · ${host.name}';
+    return Row(
+      key: const ValueKey('compact-ai-title'),
+      children: [
+        Icon(
+          Icons.smart_toy_outlined,
+          size: 18,
+          color: session == null ? V.accent : stateColor,
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                session == null ? 'AI 对话' : _sessionTitle(session),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  height: 1.1,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: V.muted,
+                  fontSize: 10,
+                  height: 1.1,
+                  fontFamily: V.mono,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final compactAi = tab == 1 && _aiHasContent;
-    final hideAiChrome = compactAi && !_aiChromeVisible;
+    final aiTab = tab == 1;
+    final compactAi = aiTab && _aiHasContent;
+    final hideAiChrome = aiTab && !_aiChromeVisible;
+    final aiTopInset = aiTab && _aiChromeVisible ? 52.0 : 0.0;
     return Scaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
-      resizeToAvoidBottomInset: !compactAi,
+      resizeToAvoidBottomInset: !(aiTab && _aiSession != null),
       appBar: PreferredSize(
-        preferredSize: Size.fromHeight(compactAi && !_aiChromeVisible ? 0 : 52),
+        preferredSize: const Size.fromHeight(52),
         child: ClipRect(
           child: AnimatedSlide(
             key: ValueKey(
@@ -2017,7 +2001,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               backgroundColor: Colors.transparent,
               scrolledUnderElevation: 0,
               shape: const Border(),
-              leading: compactAi
+              leading: aiTab
                   ? IconButton(
                       key: const ValueKey('ai-back'),
                       tooltip: '返回',
@@ -2028,57 +2012,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       icon: const Icon(Icons.arrow_back_rounded, size: 22),
                     )
                   : null,
-              leadingWidth: compactAi ? 48 : null,
-              title: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: compactAi
-                    ? Row(
-                        key: const ValueKey('compact-ai-title'),
-                        children: [
-                          Icon(
-                            Icons.smart_toy_outlined,
-                            size: 16,
-                            color: V.accent,
-                          ),
-                          const SizedBox(width: 7),
-                          Flexible(
-                            child: Text(
-                              _aiSession == null
-                                  ? 'AI 对话'
-                                  : _sessionTitle(_aiSession!),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
+              leadingWidth: aiTab ? 48 : null,
+              title: aiTab
+                  ? _aiAppBarTitle()
+                  : Row(
+                      key: const ValueKey('regular-title'),
+                      children: [
+                        Icon(Icons.auto_awesome, size: 16, color: V.accent),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            tab == 0 && widget.demo ? '会话 · 示例' : _titles[tab],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.5,
                             ),
                           ),
-                        ],
-                      )
-                    : Row(
-                        key: const ValueKey('regular-title'),
-                        children: [
-                          Icon(Icons.auto_awesome, size: 16, color: V.accent),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              tab == 0 && widget.demo
-                                  ? '会话 · 示例'
-                                  : _titles[tab],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
-              actions: compactAi && _aiSession != null
+                        ),
+                      ],
+                    ),
+              actions: aiTab && _aiSession != null
                   ? [
                       IconButton(
                         key: const ValueKey('ai-session-menu'),
@@ -2097,7 +2053,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ),
                     ]
-                  : tab > 2 || tab == 1 && _aiSession != null
+                  : aiTab || tab > 2
                   ? null
                   : [
                       if (tab == 0) Center(child: _filterPill()),
@@ -2188,21 +2144,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               Expanded(
-                child: PageStorage(
-                  bucket: _workspaceBucket,
-                  child: KeyedSubtree(
-                    key: PageStorageKey('home:$scope:$tab'),
-                    child: tab < 3 && busy && sessions.isEmpty && error.isEmpty
-                        ? const Center(
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : [
-                            _sessionList,
-                            _aiConversation,
-                            _hostList,
-                            _proxy,
-                            _settings,
-                          ][tab](),
+                child: AnimatedPadding(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  padding: EdgeInsets.only(top: aiTopInset),
+                  child: PageStorage(
+                    bucket: _workspaceBucket,
+                    child: KeyedSubtree(
+                      key: PageStorageKey('home:$scope:$tab'),
+                      child:
+                          tab < 3 && busy && sessions.isEmpty && error.isEmpty
+                          ? const Center(
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : [
+                              _sessionList,
+                              _aiConversation,
+                              _hostList,
+                              _proxy,
+                              _settings,
+                            ][tab](),
+                    ),
                   ),
                 ),
               ),

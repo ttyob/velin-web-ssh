@@ -193,6 +193,7 @@ void main() {
         find.byKey(const ValueKey('ai-chrome-slide-visible')),
         findsOneWidget,
       );
+      final appBarHeight = tester.getSize(find.byType(AppBar)).height;
 
       await tester.drag(
         find.byKey(const ValueKey('ai-message-list')),
@@ -204,6 +205,7 @@ void main() {
         find.byKey(const ValueKey('ai-chrome-slide-hidden')),
         findsOneWidget,
       );
+      expect(tester.getSize(find.byType(AppBar)).height, appBarHeight);
 
       await tester.drag(
         find.byKey(const ValueKey('ai-message-list')),

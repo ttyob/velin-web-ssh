@@ -1957,7 +1957,9 @@ class AgentChatScreenState extends State<AgentChatScreen>
     _uploadCancel?.cancel('页面已关闭');
     _saveTimer?.cancel();
     _stopCliPolling();
-    unawaited(_save());
+    // Persist synchronously-captured state on the way out: the debounced loop
+    // may already be writing and would abandon its next pass after disposal.
+    _persistSnapshot(widget.session.id);
     unawaited(gateway?.close() ?? Future<void>.value());
     input.dispose();
     _inputFocus.dispose();

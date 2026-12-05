@@ -360,6 +360,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
       _closePreview();
       _uploadCancel?.cancel('会话已切换');
       _saveTimer?.cancel();
+      _saveDirty = false;
       _persistSnapshot(oldWidget.session.id);
       unawaited(gateway?.close());
       _bubbleCache.clear();
@@ -680,6 +681,21 @@ class AgentChatScreenState extends State<AgentChatScreen>
         _expandedMessages.clear();
         _restoredOffset = null;
         _hasNewReply.value = false;
+      } else if (firstRefresh && transcript.isNotEmpty) {
+        // A full snapshot from the running CLI is authoritative for replies.
+        // Cached replies it does not contain belong to another conversation.
+        final ids = transcript.map((message) => message.transcriptID).toSet();
+        final previousCount = messages.length;
+        messages.removeWhere(
+          (message) =>
+              message.role == _ChatRole.assistant &&
+              (message.transcriptID.isEmpty ||
+                  !ids.contains(message.transcriptID)),
+        );
+        if (messages.length != previousCount) {
+          _bubbleCache.clear();
+          _expandedMessages.clear();
+        }
       }
       var replaced = false;
       if (value['replace'] == true && !recordChanged) {
@@ -1277,10 +1293,17 @@ class AgentChatScreenState extends State<AgentChatScreen>
       return;
     }
     _saving = true;
+    final sessionID = widget.session.id;
+    final generation = _generation;
     try {
       do {
         _saveDirty = false;
-        await store.saveChat(widget.session.id, _snapshot());
+        // Rebinding while this write is in flight must not let a stale
+        // snapshot land under the newly bound session key.
+        if (sessionID != widget.session.id || generation != _generation) {
+          return;
+        }
+        await store.saveChat(sessionID, _snapshot());
       } while (_saveDirty);
     } finally {
       _saving = false;
@@ -2193,7 +2216,7 @@ class AgentChatScreenState extends State<AgentChatScreen>
           Align(
             alignment: Alignment.centerRight,
             child: Padding(
-              padding: const EdgeInsets.only(right: 4),
+              padding: const EdgeInsets.only(right: 6, top: 2),
               child: AiConversationInteraction(
                 key: ValueKey(
                   'interaction:${widget.host.id}:${widget.session.id}:$_generation',

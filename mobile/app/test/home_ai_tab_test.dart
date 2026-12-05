@@ -103,6 +103,48 @@ void main() {
     expect(find.text('收藏'), findsNothing);
   });
 
+  testWidgets('AI header keeps title, back and menu on one row', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'mobile.ai.binding.null|demo': 'demo-api',
+    });
+    final preferences = await SharedPreferences.getInstance();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: V.theme(),
+        home: HomeScreen(
+          api: null,
+          user: const {'username': 'tester'},
+          device: 'pixel',
+          demo: true,
+          preferences: preferences,
+          onLogout: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AI 对话'));
+    await tester.pumpAndSettle();
+
+    final bar = tester.getRect(find.byType(AppBar));
+    final back = tester.getRect(find.byKey(const ValueKey('ai-back')));
+    final title = tester.getRect(
+      find.byKey(const ValueKey('compact-ai-title')),
+    );
+    final menu = tester.getRect(find.byKey(const ValueKey('ai-session-menu')));
+    expect(bar.height, moreOrLessEquals(52));
+    expect(title.left, greaterThanOrEqualTo(back.right));
+    expect(title.right, lessThanOrEqualTo(menu.left));
+    expect(title.center.dy, moreOrLessEquals(bar.center.dy, epsilon: 1));
+    expect(menu.center.dy, moreOrLessEquals(bar.center.dy, epsilon: 1));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'inactive bound session is unbound with a rebind prompt and transcript',
     (tester) async {

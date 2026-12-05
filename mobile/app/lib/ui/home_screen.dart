@@ -494,6 +494,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _aiSessionID = null;
       _aiValidated = false;
       _aiCapability = null;
+      _aiHasContent = false;
+      _aiChromeVisible = true;
     });
     if (!showNotice || _aiInvalidNoticeShown) return;
     _aiInvalidNoticeShown = true;
@@ -698,6 +700,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _aiValidated = true;
         _aiCapability = selected.capability;
         _aiInvalidNoticeShown = false;
+        _aiHasContent = false;
+        _aiChromeVisible = true;
       });
     } finally {
       _aiSelecting = false;
@@ -1267,7 +1271,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       position: RelativeRect.fromLTRB(
         math.max(8, overlay.size.width - 292),
-        56,
+        MediaQuery.paddingOf(context).top + _aiBarHeight + 4,
         8,
         8,
       ),
@@ -1925,35 +1929,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ),
   );
 
+  static const _aiBarHeight = 52.0;
+
   Widget _aiAppBarTitle() {
     final session = _aiSession;
     final host = session == null ? null : _host(session.hostID);
     final stateColor = session?.status == 'attached' ? V.accent : V.yellow;
-    final detail = session == null || host == null
+    final title = session == null ? 'AI 对话' : _sessionTitle(session);
+    final detail = session == null
         ? '选择 Codex / Claude 会话'
-        : '${_aiCapability?.label ?? 'AI CLI'} · ${host.name}';
+        : '${_aiCapability?.label ?? 'AI CLI'} · ${host?.name ?? session.hostID}';
     return Row(
       key: const ValueKey('compact-ai-title'),
       children: [
-        Icon(
-          Icons.smart_toy_outlined,
-          size: 18,
-          color: session == null ? V.accent : stateColor,
+        Container(
+          key: const ValueKey('ai-status-dot'),
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(shape: BoxShape.circle, color: stateColor),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 10),
         Expanded(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                session == null ? 'AI 对话' : _sessionTitle(session),
+                title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 15,
-                  height: 1.1,
+                  fontSize: 14.5,
+                  height: 1.15,
                   fontWeight: FontWeight.w600,
+                  letterSpacing: 0.1,
                 ),
               ),
               const SizedBox(height: 2),
@@ -1963,8 +1972,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: V.muted,
-                  fontSize: 10,
-                  height: 1.1,
+                  fontSize: 10.5,
+                  height: 1.15,
                   fontFamily: V.mono,
                 ),
               ),
@@ -1980,13 +1989,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final aiTab = tab == 1;
     final compactAi = aiTab && _aiHasContent;
     final hideAiChrome = aiTab && !_aiChromeVisible;
-    final aiTopInset = aiTab && _aiChromeVisible ? 52.0 : 0.0;
+    final aiTopInset = aiTab && _aiChromeVisible ? _aiBarHeight : 0.0;
     return Scaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
       resizeToAvoidBottomInset: !(aiTab && _aiSession != null),
       appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(52),
+        preferredSize: const Size.fromHeight(_aiBarHeight),
         child: ClipRect(
           child: AnimatedSlide(
             key: ValueKey(
@@ -1997,7 +2006,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             offset: hideAiChrome ? const Offset(0, -1) : Offset.zero,
             duration: const Duration(milliseconds: 180),
             child: AppBar(
-              toolbarHeight: 52,
+              toolbarHeight: _aiBarHeight,
               backgroundColor: Colors.transparent,
               scrolledUnderElevation: 0,
               shape: const Border(),
@@ -2044,12 +2053,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           if (host == null) return;
                           _showAiSessionMenu(_aiSession!, host);
                         },
-                        icon: SoftBadge(
+                        iconSize: 20,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 40,
+                          height: 40,
+                        ),
+                        icon: Icon(
                           Icons.smart_toy_outlined,
+                          size: 20,
                           color: _aiSession!.status == 'attached'
                               ? V.accent
                               : V.yellow,
-                          size: 34,
                         ),
                       ),
                     ]

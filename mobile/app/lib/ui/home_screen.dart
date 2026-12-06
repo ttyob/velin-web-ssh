@@ -1154,6 +1154,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// Leaves the AI tab for the header button and the system back gesture, so
+  /// Android never closes the app while the conversation is on screen.
+  void _leaveAiTab() {
+    if (tab != 1) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      tab = _previousTab;
+      _aiChromeVisible = true;
+    });
+  }
+
   void _selectTab(int value) {
     if (value == 1) {
       _openAiTab();
@@ -1996,7 +2007,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final aiTopInset = aiTab
         ? statusTop + (hideAiChrome ? 0.0 : _aiBarHeight)
         : 0.0;
-    return Scaffold(
+    final scaffold = Scaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
       resizeToAvoidBottomInset: !(aiTab && _aiSession != null),
@@ -2042,10 +2053,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ? IconButton(
                       key: const ValueKey('ai-back'),
                       tooltip: '返回',
-                      onPressed: () => setState(() {
-                        tab = _previousTab;
-                        _aiChromeVisible = true;
-                      }),
+                      onPressed: _leaveAiTab,
                       icon: const Icon(Icons.arrow_back_rounded, size: 22),
                     )
                   : null,
@@ -2215,6 +2223,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
+    );
+    return PopScope<void>(
+      canPop: !aiTab,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _leaveAiTab();
+      },
+      child: scaffold,
     );
   }
 }

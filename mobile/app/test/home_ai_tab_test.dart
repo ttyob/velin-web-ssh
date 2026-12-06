@@ -366,4 +366,44 @@ void main() {
     expect(before - after, closeTo(274, 2));
     expect(listAfter.height, closeTo(listBefore.height, 2));
   });
+
+  testWidgets('system back leaves the AI tab instead of exiting the app', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'mobile.ai.binding.null|demo': 'demo-api',
+      'mobile.ai.chat.null|demo.demo-api':
+          '{"messages":[{"role":"assistant","content":"返回测试","success":null}],"history":[],"proposals":[]}',
+    });
+    final preferences = await SharedPreferences.getInstance();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: V.theme(),
+        home: HomeScreen(
+          api: null,
+          user: const {'username': 'tester'},
+          device: 'pixel',
+          demo: true,
+          preferences: preferences,
+          onLogout: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AI 对话'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ai-back')), findsOneWidget);
+
+    final handled = await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(handled, isTrue);
+    expect(find.byKey(const ValueKey('ai-back')), findsNothing);
+    expect(find.byKey(const ValueKey('main-navigation')), findsOneWidget);
+    expect(find.text('会话 · 示例'), findsOneWidget);
+  });
 }

@@ -2016,6 +2016,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               backgroundColor: Colors.transparent,
               scrolledUnderElevation: 0,
               shape: const Border(),
+              // A translucent bar keeps the session title legible over the
+              // artwork; without it the 52 px band reads as empty space.
+              foregroundColor: aiTab ? V.text : null,
+              flexibleSpace: aiTab
+                  ? ClipRect(
+                      child: BackdropFilter(
+                        enabled: !V.reduceEffects,
+                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        child: DecoratedBox(
+                          key: const ValueKey('ai-header-surface'),
+                          decoration: BoxDecoration(
+                            color: V.surface.withValues(alpha: .86),
+                            border: Border(
+                              bottom: BorderSide(
+                                color: V.line.withValues(alpha: .45),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
               leading: aiTab
                   ? IconButton(
                       key: const ValueKey('ai-back'),

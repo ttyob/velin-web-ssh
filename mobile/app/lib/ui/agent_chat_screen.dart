@@ -1672,39 +1672,47 @@ class AgentChatScreenState extends State<AgentChatScreen>
   Widget _pendingBubble() => RepaintBoundary(
     child: Align(
       alignment: Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-        decoration: BoxDecoration(
-          color: V.surface.withValues(alpha: .62),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: V.line.withValues(alpha: .65)),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * .88,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.smart_toy_outlined, size: 16, color: V.accent),
-            const SizedBox(width: 9),
-            SizedBox(
-              width: 13,
-              height: 13,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.7,
-                color: V.accent,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(12, 11, 14, 11),
+          decoration: BoxDecoration(
+            color: V.surface.withValues(alpha: .96),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: V.line.withValues(alpha: .6)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: SizedBox(
+                  width: 15,
+                  height: 15,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: V.accent,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 9),
-            Flexible(
-              child: _DeliveryStatus(
-                startedAt: _turnSentAt,
-                running: _remoteTurn,
-                acknowledged: _deliveryAcknowledged,
-                onCheck: _retrySync,
+              const SizedBox(width: 10),
+              Flexible(
+                child: _DeliveryStatus(
+                  startedAt: _turnSentAt,
+                  running: _remoteTurn,
+                  acknowledged: _deliveryAcknowledged,
+                  onCheck: _retrySync,
+                  suffix: _executionStartedAt == null
+                      ? null
+                      : _ExecutionClock(start: _executionStartedAt!),
+                ),
               ),
-            ),
-            if (_executionStartedAt != null)
-              _ExecutionClock(start: _executionStartedAt!),
-          ],
+            ],
+          ),
         ),
       ),
     ),
@@ -1728,13 +1736,25 @@ class AgentChatScreenState extends State<AgentChatScreen>
         break;
       }
     }
+    // Keep the footer on one line: a wrapped "· 响应 213 秒" tail looked like
+    // a stray second row under the timestamp.
+    final sentAt = DateTime.tryParse(message.timestamp)?.toLocal();
+    final now = DateTime.now();
+    final today =
+        sentAt != null &&
+        sentAt.year == now.year &&
+        sentAt.month == now.month &&
+        sentAt.day == now.day;
+    final clock = sentAt == null
+        ? ''
+        : '${sentAt.hour.toString().padLeft(2, '0')}:${sentAt.minute.toString().padLeft(2, '0')}';
     final metadata = [
-      if (DateTime.tryParse(message.timestamp)?.toLocal()
-          case final DateTime date)
-        '${date.month}/${date.day} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}',
+      if (sentAt != null)
+        today ? clock : '${sentAt.month}/${sentAt.day} $clock',
       if (message.model.isNotEmpty) message.model,
-      if (message.tokens != null) '${message.tokens} tokens',
-      if (responseTime != null) '响应 ${responseTime.inSeconds} 秒',
+      if (message.tokens != null && message.tokens! > 0)
+        '${_compactTokens(message.tokens!)} tokens',
+      if (responseTime != null) '${responseTime.inSeconds}s',
     ].join(' · ');
     final markdown = content.isEmpty
         ? null
@@ -1746,17 +1766,27 @@ class AgentChatScreenState extends State<AgentChatScreen>
       child: Align(
         alignment: user ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
+          key: ValueKey('ai-bubble-${message.localID}'),
           constraints: BoxConstraints(
             maxWidth: MediaQuery.sizeOf(context).width * (user ? .86 : 1),
           ),
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
+            // Blend the tint into an opaque base: a translucent bubble let
+            // the backdrop artwork run through the text.
             color: user
-                ? V.accent.withValues(alpha: .16)
-                : V.surface.withValues(alpha: .62),
+                ? Color.alphaBlend(
+                    V.accent.withValues(alpha: .17),
+                    V.surface.withValues(alpha: .96),
+                  )
+                : V.surface.withValues(alpha: .96),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: V.line.withValues(alpha: .65)),
+            border: Border.all(
+              color: user
+                  ? V.accent.withValues(alpha: .32)
+                  : V.line.withValues(alpha: .6),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1789,15 +1819,17 @@ class AgentChatScreenState extends State<AgentChatScreen>
                 children: [
                   if (!user) ...[
                     Padding(
-                      padding: const EdgeInsets.only(top: 2, right: 8),
+                      padding: const EdgeInsets.only(top: 2, right: 7),
                       child: Icon(
                         Icons.smart_toy_outlined,
-                        size: 16,
+                        size: 15,
                         color: V.accent,
                       ),
                     ),
                   ],
-                  Expanded(
+                  // Flexible, not Expanded: a one-line reply should stay a
+                  // compact card instead of stretching to the full width.
+                  Flexible(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
@@ -1901,22 +1933,34 @@ class AgentChatScreenState extends State<AgentChatScreen>
                   child: Text(expanded ? '收起全文' : '展开全文'),
                 ),
               Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Expanded(
+                  Flexible(
                     child: Text(
                       metadata,
-                      style: TextStyle(color: V.muted, fontSize: 10),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: V.muted,
+                        fontSize: 10.5,
+                        height: 1.35,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 4),
                   IconButton(
                     tooltip: '复制消息',
                     visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.copy_outlined, size: 14, color: V.muted),
+                    padding: EdgeInsets.zero,
+                    constraints: BoxConstraints.tightFor(width: 30, height: 28),
+                    icon: Icon(Icons.copy_outlined, size: 15, color: V.muted),
                     onPressed: () => _messageAction('copy', message),
                   ),
                   PopupMenuButton<String>(
                     tooltip: '消息操作',
-                    iconSize: 17,
+                    iconSize: 16,
+                    padding: EdgeInsets.zero,
                     onSelected: (action) => _messageAction(action, message),
                     itemBuilder: (_) => [
                       const PopupMenuItem(value: 'plain', child: Text('纯文本阅读')),
@@ -2193,7 +2237,11 @@ class AgentChatScreenState extends State<AgentChatScreen>
                       12,
                       12,
                       interactive
-                          ? composerHeight + 24 + keyboard + safeBottom
+                          ? composerHeight +
+                                (keyboard > 0 ? 4 : 10) +
+                                16 +
+                                keyboard +
+                                safeBottom
                           : 20 + safeBottom,
                     ),
                     itemBuilder: (context, index) => _bubbleAt(index),
@@ -2214,19 +2262,6 @@ class AgentChatScreenState extends State<AgentChatScreen>
     final hasContent = _hasVisibleContent || busy;
     return Column(
       children: [
-        if (interactive && gateway != null)
-          Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.only(right: 6, top: 2),
-              child: AiConversationInteraction(
-                key: ValueKey(
-                  'interaction:${widget.host.id}:${widget.session.id}:$_generation',
-                ),
-                gateway: gateway!,
-              ),
-            ),
-          ),
         if (error.isNotEmpty || _syncError.isNotEmpty)
           Container(
             width: double.infinity,
@@ -2264,37 +2299,19 @@ class AgentChatScreenState extends State<AgentChatScreen>
                     ? _messageList(keyboard, safeBottom)
                     : _loading
                     ? _loadingSkeleton()
-                    : Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.smart_toy_outlined,
-                                size: 42,
-                                color: V.accent,
-                              ),
-                              const SizedBox(height: 14),
-                              Text(
-                                interactive
-                                    ? '直接和 ${widget.session.name} 的 Agent 对话'
-                                    : '正在检查会话状态',
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                interactive
-                                    ? '直接读取 Codex / Claude 的 Resume 会话，工具输出和 TUI 方框不会进入消息。'
-                                    : '请等待会话校验完成，或点“更换”选择其他会话。',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: V.muted, fontSize: 12),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    : _emptyState(interactive),
               ),
+              if (interactive && gateway != null)
+                Positioned(
+                  top: 4,
+                  right: 8,
+                  child: AiConversationInteraction(
+                    key: ValueKey(
+                      'interaction:${widget.host.id}:${widget.session.id}:$_generation',
+                    ),
+                    gateway: gateway!,
+                  ),
+                ),
               if (interactive)
                 Positioned(
                   key: const ValueKey('ai-floating-composer'),
@@ -2404,6 +2421,39 @@ class AgentChatScreenState extends State<AgentChatScreen>
     );
   }
 
+  /// Centred empty state, lifted above the floating composer so the first
+  /// suggestion or hint never hides behind the input card.
+  Widget _emptyState(bool interactive) => ValueListenableBuilder<double>(
+    valueListenable: _composerHeight,
+    builder: (context, composerHeight, _) => Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(28, 24, 28, composerHeight + 56),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.smart_toy_outlined, size: 42, color: V.accent),
+            const SizedBox(height: 14),
+            Text(
+              interactive
+                  ? '直接和 ${widget.session.name} 的 Agent 对话'
+                  : '正在检查会话状态',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              interactive
+                  ? '直接读取 Codex / Claude 的 Resume 会话，工具输出和 TUI 方框不会进入消息。'
+                  : '请等待会话校验完成，或点“更换”选择其他会话。',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: V.muted, fontSize: 12, height: 1.5),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
   Widget _loadingSkeleton() => Padding(
     padding: const EdgeInsets.all(18),
     child: Column(
@@ -2451,11 +2501,13 @@ class _DeliveryStatus extends StatefulWidget {
   final DateTime? startedAt;
   final bool running, acknowledged;
   final Future<void> Function() onCheck;
+  final Widget? suffix;
   const _DeliveryStatus({
     required this.startedAt,
     required this.running,
     required this.acknowledged,
     required this.onCheck,
+    this.suffix,
   });
   @override
   State<_DeliveryStatus> createState() => _DeliveryStatusState();
@@ -2506,17 +2558,30 @@ class _DeliveryStatusState extends State<_DeliveryStatus> {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(
-        widget.running
-            ? 'Agent 正在执行…'
-            : widget.acknowledged
-            ? delayed
-                  ? '已送达，但尚未检测到执行'
-                  : '已送达，等待 Agent 开始…'
-            : delayed
-            ? '送达尚未确认，请检查会话'
-            : '正在发送消息…',
-        style: TextStyle(fontSize: 13, color: V.muted),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              widget.running
+                  ? 'Agent 正在执行…'
+                  : widget.acknowledged
+                  ? delayed
+                        ? '已送达，但尚未检测到执行'
+                        : '已送达，等待 Agent 开始…'
+                  : delayed
+                  ? '送达尚未确认，请检查会话'
+                  : '正在发送消息…',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, color: V.muted),
+            ),
+          ),
+          if (widget.suffix != null) ...[
+            Text(' · ', style: TextStyle(fontSize: 12, color: V.muted)),
+            widget.suffix!,
+          ],
+        ],
       ),
       if (delayed)
         TextButton(onPressed: widget.onCheck, child: const Text('检查会话状态')),
@@ -2551,9 +2616,13 @@ class _ExecutionClockState extends State<_ExecutionClock> {
   @override
   Widget build(BuildContext context) {
     final seconds = DateTime.now().difference(widget.start).inSeconds;
-    return Text(
-      ' · ${seconds}s',
-      style: TextStyle(fontSize: 11, color: V.muted),
-    );
+    return Text('${seconds}s', style: TextStyle(fontSize: 11, color: V.muted));
   }
 }
+
+/// 378409 → 378k so the footer stays on a single line on phones.
+String _compactTokens(int tokens) => tokens >= 1000000
+    ? '${(tokens / 1000000).toStringAsFixed(1)}M'
+    : tokens >= 1000
+    ? '${(tokens / 1000).toStringAsFixed(tokens >= 10000 ? 0 : 1)}k'
+    : '$tokens';

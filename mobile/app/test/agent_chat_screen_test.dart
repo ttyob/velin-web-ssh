@@ -221,12 +221,8 @@ void main() {
       initial.complete({'turnState': 'running', 'changed': false});
       await tester.pump();
       expect(find.text('Agent 正在执行…'), findsOneWidget);
-      expect(
-        tester
-            .widget<IconButton>(find.byKey(const ValueKey('ai-send')))
-            .onPressed,
-        isNull,
-      );
+      expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+      expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pump();
       expect(sends, 0);
@@ -310,12 +306,8 @@ void main() {
     expect(find.text('已送达，但尚未检测到执行'), findsOneWidget);
     expect(find.text('检查会话状态'), findsOneWidget);
     expect(sends, 1);
-    expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('ai-send')))
-          .onPressed,
-      isNull,
-    );
+    expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+    expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -430,12 +422,8 @@ void main() {
     await tester.pump();
     expect(find.text('重试此消息（保留附件）'), findsNothing);
     expect(find.text('Agent 正在执行…'), findsOneWidget);
-    expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('ai-send')))
-          .onPressed,
-      isNull,
-    );
+    expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+    expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -676,6 +664,40 @@ void main() {
     await tester.enterText(find.byType(TextField), '简短草稿');
     await tester.pumpAndSettle();
     expect(identical(before, tester.widget<ListView>(list)), isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('short replies stay compact instead of filling the row', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AiConversationStore(
+      await SharedPreferences.getInstance(),
+      'compact',
+    );
+    await store.saveChat('s1', {
+      'messages': [
+        {'role': 'assistant', 'content': '好的'},
+        {'role': 'user', 'content': '继续'},
+      ],
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_screen(store));
+    await tester.pumpAndSettle();
+    final listWidth = tester
+        .getSize(find.byKey(const ValueKey('ai-message-list')))
+        .width;
+    // A one-line message used to stretch its card to the full column.
+    final bubbles = find.byWidgetPredicate((widget) {
+      final key = widget.key;
+      return key is ValueKey<String> && key.value.startsWith('ai-bubble-');
+    });
+    expect(bubbles, findsNWidgets(2));
+    for (var index = 0; index < 2; index++) {
+      expect(tester.getSize(bubbles.at(index)).width, lessThan(listWidth * .6));
+    }
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -1043,12 +1065,8 @@ ${List.filled(30, '正文内容，包含 `inline` 和 **强调**。').join('\n\n
 
     expect(find.text('正在发送消息…'), findsOneWidget);
     expect(find.byIcon(Icons.stop), findsOneWidget);
-    expect(
-      tester
-          .widget<IconButton>(find.byKey(const ValueKey('ai-send')))
-          .onPressed,
-      isNull,
-    );
+    expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+    expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
 
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 40));
@@ -1155,6 +1173,64 @@ ${List.filled(30, '正文内容，包含 `inline` 和 **强调**。').join('\n\n
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('an empty transcript keeps its hint clear of the composer', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AiConversationStore(
+      await SharedPreferences.getInstance(),
+      'empty-clearance',
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_screen(store));
+    await tester.pumpAndSettle();
+
+    final hint = find.text(
+      '直接读取 Codex / Claude 的 Resume 会话，工具输出和 TUI 方框不会进入消息。',
+    );
+    final composer = find.byKey(const ValueKey('ai-floating-composer'));
+    expect(hint, findsOneWidget);
+    expect(composer, findsOneWidget);
+    expect(
+      tester.getBottomLeft(hint).dy,
+      lessThan(tester.getTopLeft(composer).dy),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a running turn fits a narrow large-text phone', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = AiConversationStore(
+      await SharedPreferences.getInstance(),
+      'narrow-busy',
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    await tester.pumpWidget(_screen(store));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '检查登录');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('ai-send')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+
+    expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+    expect(tester.takeException(), isNull);
+    // Let the demo turn finish so its pending timers are cancelled.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
 }
 
 Widget _liveScreen(

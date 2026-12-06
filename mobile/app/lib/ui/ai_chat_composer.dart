@@ -318,16 +318,10 @@ class _AiChatComposerState extends State<AiChatComposer> {
       key: const ValueKey('ai-send'),
       tooltip: widget.sendBlockedReason.isNotEmpty
           ? widget.sendBlockedReason
-          : widget.busy
-          ? '当前任务完成后可发送'
           : widget.uploading
           ? '等待附件上传完成'
           : '发送',
-      onPressed:
-          ready &&
-              !widget.busy &&
-              !widget.uploading &&
-              widget.sendBlockedReason.isEmpty
+      onPressed: ready && !widget.uploading && widget.sendBlockedReason.isEmpty
           ? () async {
               // Keep the keyboard open across sends; stopping never steals focus.
               widget.focusNode.requestFocus();
@@ -342,43 +336,25 @@ class _AiChatComposerState extends State<AiChatComposer> {
     );
   }
 
-  Widget _busyStatus() => Padding(
-    padding: const EdgeInsets.only(left: 12, right: 4, top: 2),
-    child: Row(
-      children: [
-        Icon(Icons.circle, size: 6, color: V.accent),
-        const SizedBox(width: 7),
-        Expanded(
-          child: Semantics(
-            liveRegion: true,
-            child: Text(
-              _notice.isNotEmpty ? _notice : 'Agent 执行中，可先编辑下一条',
-              style: TextStyle(fontSize: 11, color: V.muted),
-            ),
-          ),
-        ),
-        TextButton.icon(
-          key: const ValueKey('ai-stop'),
-          onPressed: widget.canceling ? null : widget.onStop,
-          style: TextButton.styleFrom(
-            foregroundColor: V.danger,
-            minimumSize: const Size(44, 40),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-          ),
-          icon: widget.canceling
-              ? const SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 1.5),
-                )
-              : const Icon(Icons.stop, size: 15),
-          label: Text(
-            widget.canceling ? '停止中' : '停止',
-            style: const TextStyle(fontSize: 11),
-          ),
-        ),
-      ],
+  Widget _stop() => IconButton.filled(
+    key: const ValueKey('ai-stop'),
+    tooltip: widget.canceling ? '正在请求停止' : '停止当前任务',
+    onPressed: widget.canceling ? null : () => unawaited(widget.onStop()),
+    style: IconButton.styleFrom(
+      minimumSize: const Size(44, 44),
+      padding: EdgeInsets.zero,
+      backgroundColor: V.danger.withValues(alpha: .18),
+      foregroundColor: V.danger,
+      disabledBackgroundColor: V.danger.withValues(alpha: .10),
+      disabledForegroundColor: V.danger.withValues(alpha: .55),
     ),
+    icon: widget.canceling
+        ? const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 1.7),
+          )
+        : const Icon(Icons.stop, size: 19),
   );
 
   Widget _uploadStatus() => ValueListenableBuilder<double?>(
@@ -500,33 +476,47 @@ class _AiChatComposerState extends State<AiChatComposer> {
     );
   }
 
-  Widget _toolbar(bool showExpand, bool compactStatus) => Row(
+  Widget _noticeRow() {
+    final text = _notice.isNotEmpty ? _notice : widget.sendBlockedReason;
+    if (text.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 4, 4, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: V.muted),
+              ),
+            ),
+          ),
+          if (text == widget.sendBlockedReason && widget.onCheckStatus != null)
+            IconButton(
+              tooltip: '重新确认任务状态',
+              onPressed: widget.onCheckStatus,
+              icon: const Icon(Icons.refresh, size: 16),
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              padding: EdgeInsets.zero,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _inputRow(TextStyle style, bool showExpand) => Row(
+    crossAxisAlignment: CrossAxisAlignment.center,
     children: [
       _attach(),
-      Expanded(
-        child: Semantics(
-          liveRegion: true,
-          child: Text(
-            _notice.isNotEmpty && (!widget.busy || compactStatus)
-                ? _notice
-                : compactStatus
-                ? '执行中，可编辑草稿'
-                : '',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11, color: V.muted),
-          ),
-        ),
-      ),
-      if (compactStatus)
-        IconButton(
-          key: const ValueKey('ai-stop'),
-          tooltip: widget.canceling ? '正在请求停止' : '停止当前任务',
-          onPressed: widget.canceling ? null : widget.onStop,
-          icon: Icon(Icons.stop, size: 18, color: V.danger),
-        ),
+      Expanded(child: _field(style)),
       if (showExpand) _expand(),
-      _send(),
+      // One slot swaps compose for interrupt so the row keeps its width and
+      // the input never jumps when a turn starts or finishes.
+      if (widget.busy) _stop() else _send(),
     ],
   );
 
@@ -551,15 +541,14 @@ class _AiChatComposerState extends State<AiChatComposer> {
           );
       final multiline = painter.didExceedMaxLines;
       painter.dispose();
-      final card =
-          multiline ||
+      final hasDetails =
           widget.quote != null ||
-          widget.sendBlockedReason.isNotEmpty ||
-          widget.busy ||
           widget.uploading ||
-          widget.attachments.isNotEmpty;
+          widget.attachments.isNotEmpty ||
+          widget.sendBlockedReason.isNotEmpty ||
+          _notice.isNotEmpty;
+      final card = multiline || hasDetails;
       final showExpand = multiline || expandableText;
-      final compactStatus = widget.busy && widget.maxHeight < 170;
       return _ComposerSizeObserver(
         onHeightChanged: widget.onHeightChanged,
         child: ConstrainedBox(
@@ -577,7 +566,7 @@ class _AiChatComposerState extends State<AiChatComposer> {
             ),
             child: Material(
               key: ValueKey(card ? 'ai-composer-card' : 'ai-composer-capsule'),
-              color: V.surface.withValues(alpha: .97),
+              color: V.surface.withValues(alpha: .98),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(card ? 20 : 28),
                 side: BorderSide(
@@ -591,89 +580,47 @@ class _AiChatComposerState extends State<AiChatComposer> {
                 padding: const EdgeInsets.all(5),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: card
-                      ? [
-                          if (widget.busy && !compactStatus) _busyStatus(),
-                          if (!widget.busy &&
-                              widget.sendBlockedReason.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 2),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      widget.sendBlockedReason,
-                                      style: TextStyle(
-                                        color: V.muted,
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ),
-                                  if (widget.onCheckStatus != null)
-                                    IconButton(
-                                      tooltip: '重新确认任务状态',
-                                      onPressed: widget.onCheckStatus,
-                                      icon: const Icon(Icons.refresh, size: 18),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          Flexible(
-                            fit: FlexFit.loose,
-                            child: SingleChildScrollView(
-                              key: const ValueKey('ai-composer-details'),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (widget.quote != null)
-                                    ListTile(
-                                      key: const ValueKey('ai-quote-card'),
-                                      dense: true,
-                                      leading: const Icon(
-                                        Icons.format_quote,
-                                        size: 18,
-                                      ),
-                                      title: const Text(
-                                        '引用消息',
-                                        style: TextStyle(fontSize: 11),
-                                      ),
-                                      subtitle: Text(
-                                        widget.quote!,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                      trailing: IconButton(
-                                        tooltip: '取消引用',
-                                        onPressed: widget.onRemoveQuote,
-                                        icon: const Icon(Icons.close, size: 18),
-                                      ),
-                                    ),
-                                  if (widget.uploading) _uploadStatus(),
-                                  if (widget.attachments.isNotEmpty)
-                                    _attachments(),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5,
-                                    ),
-                                    child: _field(style),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          _toolbar(showExpand, compactStatus),
-                        ]
-                      : [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (hasDetails)
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: SingleChildScrollView(
+                          key: const ValueKey('ai-composer-details'),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              _attach(),
-                              Expanded(child: _field(style)),
-                              if (showExpand) _expand(),
-                              _send(),
+                              if (widget.quote != null)
+                                ListTile(
+                                  key: const ValueKey('ai-quote-card'),
+                                  dense: true,
+                                  leading: const Icon(
+                                    Icons.format_quote,
+                                    size: 18,
+                                  ),
+                                  title: const Text(
+                                    '引用消息',
+                                    style: TextStyle(fontSize: 11),
+                                  ),
+                                  subtitle: Text(
+                                    widget.quote!,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  trailing: IconButton(
+                                    tooltip: '取消引用',
+                                    onPressed: widget.onRemoveQuote,
+                                    icon: const Icon(Icons.close, size: 18),
+                                  ),
+                                ),
+                              if (widget.uploading) _uploadStatus(),
+                              if (widget.attachments.isNotEmpty) _attachments(),
+                              _noticeRow(),
                             ],
                           ),
-                        ],
+                        ),
+                      ),
+                    _inputRow(style, showExpand),
+                  ],
                 ),
               ),
             ),

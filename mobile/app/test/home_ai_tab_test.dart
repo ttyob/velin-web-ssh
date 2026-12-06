@@ -309,6 +309,9 @@ void main() {
     final header = tester.getRect(find.byType(AppBar));
     expect(header.bottom, 96);
     expect(tester.getRect(list).top, header.bottom);
+    // The bar needs its own surface, otherwise the session title floats over
+    // the artwork and the 52 px band reads as blank space.
+    expect(find.byKey(const ValueKey('ai-header-surface')), findsOneWidget);
 
     await tester.drag(list, const Offset(0, -300));
     await tester.pumpAndSettle();

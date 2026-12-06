@@ -1,7 +1,7 @@
 name: velin_mobile
 description: "Jeex Terminal 手机 SSH 与 AI CLI 开发客户端"
 publish_to: 'none'
-version: 0.1.24+25
+version: 0.1.25+26
 
 environment:
   sdk: ^3.9.2

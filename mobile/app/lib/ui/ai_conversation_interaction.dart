@@ -100,29 +100,32 @@ class _InteractionState extends State<AiConversationInteraction>
 
   @override
   Widget build(BuildContext context) {
-    final accent = _pending ? V.yellow : V.muted;
-    if (!_pending) {
-      // A permanent labelled button put a second header row above the
-      // transcript; keep the entry point as a quiet icon instead.
-      return IconButton(
+    // Reserve no space and draw nothing until the CLI screen really asks for
+    // a choice; the chip then floats over the transcript instead of pushing
+    // it down by a permanent header row.
+    if (!_pending) return const SizedBox.shrink();
+    final accent = V.yellow;
+    return Material(
+      color: V.surface,
+      elevation: 4,
+      shadowColor: Colors.black54,
+      borderRadius: BorderRadius.circular(16),
+      child: TextButton.icon(
+        key: const ValueKey('ai-interaction-chip'),
         onPressed: _show,
-        tooltip: '处理选项 / 权限',
-        visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints.tightFor(width: 30, height: 26),
-        icon: Icon(Icons.touch_app_outlined, size: 16, color: accent),
-      );
-    }
-    return TextButton.icon(
-      onPressed: _show,
-      style: TextButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: const Size(0, 28),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          minimumSize: const Size(0, 30),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: accent.withValues(alpha: .45)),
+          ),
+        ),
+        icon: Icon(Icons.pending_actions, size: 15, color: accent),
+        label: Text('等待确认', style: TextStyle(fontSize: 11, color: accent)),
       ),
-      icon: Icon(Icons.pending_actions, size: 16, color: accent),
-      label: Text('可能有待确认操作', style: TextStyle(fontSize: 11, color: accent)),
     );
   }
 }

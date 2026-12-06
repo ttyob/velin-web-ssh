@@ -245,11 +245,13 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(find.text('当前任务仍在执行，草稿已保留'), findsOneWidget);
+      // A busy turn swaps the send slot for stop instead of stacking a second
+      // status row above the input.
+      expect(find.byKey(const ValueKey('ai-send')), findsNothing);
+      expect(find.byKey(const ValueKey('ai-stop')), findsOneWidget);
       expect(
-        tester
-            .widget<IconButton>(find.byKey(const ValueKey('ai-send')))
-            .onPressed,
-        isNull,
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '下一条需求',
       );
       await tester.tap(find.byKey(const ValueKey('ai-stop')));
       await tester.pump();

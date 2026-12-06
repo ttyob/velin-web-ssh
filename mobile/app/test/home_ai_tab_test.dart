@@ -266,6 +266,59 @@ void main() {
     },
   );
 
+  testWidgets('AI conversation starts right below the header', (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'mobile.ai.binding.null|demo': 'demo-api',
+      'mobile.ai.chat.null|demo.demo-api': jsonEncode({
+        'messages': [
+          {
+            'role': 'assistant',
+            'content': '顶部间距检查\n${'测试滚动内容 ' * 120}',
+            'success': null,
+          },
+        ],
+        'history': <Object>[],
+        'proposals': <Object>[],
+      }),
+    });
+    final preferences = await SharedPreferences.getInstance();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.padding = const FakeViewPadding(top: 44, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 24);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: V.theme(),
+        home: HomeScreen(
+          api: null,
+          user: const {'username': 'tester'},
+          device: 'pixel',
+          demo: true,
+          preferences: preferences,
+          onLogout: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('AI 对话'));
+    await tester.pumpAndSettle();
+
+    final list = find.byKey(const ValueKey('ai-message-list'));
+    final header = tester.getRect(find.byType(AppBar));
+    expect(header.bottom, 96);
+    expect(tester.getRect(list).top, header.bottom);
+
+    await tester.drag(list, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('ai-chrome-slide-hidden')),
+      findsOneWidget,
+    );
+    expect(tester.getRect(list).top, 44);
+  });
+
   testWidgets('keyboard moves only the floating composer', (tester) async {
     SharedPreferences.setMockInitialValues({
       'mobile.ai.binding.null|demo': 'demo-api',

@@ -1989,7 +1989,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final aiTab = tab == 1;
     final compactAi = aiTab && _aiHasContent;
     final hideAiChrome = aiTab && !_aiChromeVisible;
-    final aiTopInset = aiTab && _aiChromeVisible ? _aiBarHeight : 0.0;
+    // The scaffold body already spans the whole screen. Reserve the space of
+    // the status bar plus the AI header here so the conversation starts right
+    // below the header and moves up when the header slides away.
+    final statusTop = MediaQuery.paddingOf(context).top;
+    final aiTopInset = aiTab
+        ? statusTop + (hideAiChrome ? 0.0 : _aiBarHeight)
+        : 0.0;
     return Scaffold(
       extendBody: true,
       extendBodyBehindAppBar: true,
@@ -2115,7 +2121,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
       body: Scene(
         child: SafeArea(
-          top: true,
+          top: !aiTab,
           child: Column(
             children: [
               if (searchOpen && tab == 0 || searchOpen && tab == 2)

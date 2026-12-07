@@ -1,0 +1,193 @@
+package app.jeex.terminal
+
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.Window
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
+import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.feature.files.FilesScreen
+import app.jeex.terminal.feature.files.RemoteEditorScreen
+import app.jeex.terminal.feature.home.HomeScreen
+import app.jeex.terminal.feature.login.LoginScreen
+import app.jeex.terminal.feature.terminal.TerminalScreen
+import app.jeex.terminal.ui.theme.JeexTheme
+import app.jeex.terminal.ui.theme.ThemeMode
+import app.jeex.terminal.ui.theme.loadThemeMode
+import app.jeex.terminal.ui.theme.saveThemeMode
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Transparent system bars should show the app background instead of
+            // a platform scrim that reads as a dark band under the tab bar.
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        val container = (application as JeexApplication).container
+        setContent {
+            val context = LocalContext.current
+            var themeMode by remember { mutableStateOf(loadThemeMode(context)) }
+            val systemDark = isSystemInDarkTheme()
+            val dark = when (themeMode) {
+                ThemeMode.Light -> false
+                ThemeMode.Dark -> true
+                ThemeMode.System -> systemDark
+            }
+            JeexTheme(darkTheme = dark) {
+                JeexApp(
+                    container = container,
+                    window = window,
+                    dark = dark,
+                    themeMode = themeMode,
+                    onThemeModeChange = { mode ->
+                        themeMode = mode
+                        saveThemeMode(context, mode)
+                    },
+                )
+            }
+        }
+    }
+}
+
+private sealed interface Route {
+    data object Home : Route
+    data class Terminal(val session: SessionRecord) : Route
+    data class Files(
+        val hostId: String,
+        val hostName: String,
+        val sessionId: String?,
+    ) : Route
+
+    data class Editor(
+        val hostId: String,
+        val hostName: String,
+        val sessionId: String?,
+        val path: String,
+    ) : Route
+}
+
+@Composable
+private fun JeexApp(
+    container: AppContainer,
+    window: Window,
+    dark: Boolean,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+) {
+    var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
+    val stack = remember { mutableStateListOf<Route>() }
+    val route = stack.lastOrNull() ?: Route.Home
+
+    // The terminal paints its own dark chrome, so system bar icons must stay
+    // light there even when the rest of the app follows the light theme.
+    val darkChrome = route is Route.Terminal
+    LaunchedEffect(dark, darkChrome) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val lightBars = !dark && !darkChrome
+        controller.isAppearanceLightStatusBars = lightBars
+        controller.isAppearanceLightNavigationBars = lightBars
+    }
+
+    if (!signedIn) {
+        LoginScreen(
+            api = container.api,
+            auth = container.authStore,
+            onSignedIn = { signedIn = true },
+        )
+        return
+    }
+
+    fun popTo(listSize: Int) {
+        while (stack.size > listSize) {
+            stack.removeAt(stack.size - 1)
+        }
+    }
+
+    when (route) {
+        is Route.Home -> HomeScreen(
+            api = container.api,
+            auth = container.authStore,
+            onOpenSession = { session -> stack.add(Route.Terminal(session)) },
+            onOpenFiles = { hostId, hostName, sessionId ->
+                stack.add(Route.Files(hostId = hostId, hostName = hostName, sessionId = sessionId))
+            },
+            onSignedOut = {
+                stack.clear()
+                signedIn = false
+            },
+            themeMode = themeMode,
+            onThemeModeChange = onThemeModeChange,
+        )
+
+        is Route.Terminal -> TerminalScreen(
+            api = container.api,
+            session = (route as Route.Terminal).session,
+            onBack = { popTo(stack.size - 1) },
+            onOpenFiles = {
+                val current = (route as Route.Terminal).session
+                stack.add(
+                    Route.Files(
+                        hostId = current.hostId,
+                        hostName = current.name.ifBlank { current.hostId },
+                        sessionId = current.id,
+                    ),
+                )
+            },
+        )
+
+        is Route.Files -> {
+            BackHandler { popTo(stack.size - 1) }
+            val current = route as Route.Files
+            FilesScreen(
+                api = container.api,
+                hostId = current.hostId,
+                hostName = current.hostName,
+                sessionId = current.sessionId,
+                onBack = { popTo(stack.size - 1) },
+                onOpenEditor = { path ->
+                    stack.add(
+                        Route.Editor(
+                            hostId = current.hostId,
+                            hostName = current.hostName,
+                            sessionId = current.sessionId,
+                            path = path,
+                        ),
+                    )
+                },
+            )
+        }
+
+        is Route.Editor -> {
+            BackHandler { popTo(stack.size - 1) }
+            val current = route as Route.Editor
+            RemoteEditorScreen(
+                api = container.api,
+                hostId = current.hostId,
+                hostName = current.hostName,
+                sessionId = current.sessionId,
+                path = current.path,
+                onBack = { popTo(stack.size - 1) },
+            )
+        }
+    }
+}

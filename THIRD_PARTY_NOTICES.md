@@ -37,3 +37,21 @@ They are available under the Apache License, Version 2.0:
 Language-specific badges not present in that open-source directory use the
 same 16 by 16 grid and file/folder geometry. Jeex Terminal is independent
 software and is not affiliated with or endorsed by JetBrains.
+
+---
+
+# Termux terminal emulator and view
+
+The Android client under mobile2/ embeds the terminal-emulator and
+terminal-view libraries from Termux so the WebSSH terminal can reuse a
+mature VT parser, scrollback buffer and text selection instead of a custom
+implementation:
+
+- <https://github.com/termux/termux-app>
+
+Those two libraries descend from the Terminal Emulator for Android project
+and are distributed under the Apache License, Version 2.0. Each library keeps
+the upstream TERMUX_LICENSE.md; the surrounding Termux application code is
+GPLv3 and is not used here.
+
+- <https://www.apache.org/licenses/LICENSE-2.0>

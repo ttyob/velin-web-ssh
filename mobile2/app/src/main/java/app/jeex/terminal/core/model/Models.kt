@@ -1,0 +1,209 @@
+package app.jeex.terminal.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class User(
+    val id: String = "",
+    val username: String = "",
+    val role: String = "",
+    val disabled: Boolean = false,
+    val forcePasswordChange: Boolean = false,
+)
+
+@Serializable
+data class AuthResponse(
+    val user: User = User(),
+)
+
+@Serializable
+data class Host(
+    val id: String = "",
+    val name: String = "",
+    val address: String = "",
+    val port: Int = 22,
+    val protocol: String = "ssh",
+    val username: String = "",
+    val groupName: String = "",
+    val tags: String = "",
+    val notes: String = "",
+    @SerialName("credentialID") val credentialId: String = "",
+    val authMode: String = "",
+    val hasPassword: Boolean = false,
+    val sessionMode: String = "",
+    val initialDirectory: String = "",
+    val defaultShell: String = "",
+    val sortOrder: Int = 0,
+) {
+    val displayTarget: String
+        get() = if (username.isBlank()) address else "$username@$address"
+}
+
+@Serializable
+data class SessionRecord(
+    val id: String = "",
+    @SerialName("hostID") val hostId: String = "",
+    val name: String = "",
+    val remoteUser: String = "",
+    val sessionMode: String = "",
+    val status: String = "",
+    val lastError: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+) {
+    val isActive: Boolean get() = status != "ended"
+}
+
+@Serializable
+data class CreateSessionRequest(
+    @SerialName("hostID") val hostId: String,
+    val name: String = "",
+    val sessionMode: String = "tmux",
+    val secret: String = "",
+    val passphrase: String = "",
+    val trustFingerprint: String = "",
+)
+
+@Serializable
+data class HostKeyPrompt(
+    val code: String = "",
+    val message: String = "",
+    val fingerprint: String = "",
+    val hostName: String = "",
+    val hostAddress: String = "",
+)
+
+@Serializable
+data class AiInfo(
+    val available: Boolean = false,
+    val cli: String = "",
+    val label: String = "",
+    val reason: String = "",
+    val directory: String = "",
+    val inputAvailable: Boolean = false,
+    val supportsFiles: Boolean = false,
+    val sessionDetected: Boolean = false,
+)
+
+@Serializable
+data class AiMessage(
+    val id: String = "",
+    val role: String = "",
+    val content: String = "",
+    val timestamp: String = "",
+    val model: String = "",
+    val tokens: Int = 0,
+)
+
+@Serializable
+data class AiStream(
+    val changed: Boolean = false,
+    val pending: Boolean = false,
+    val signature: String = "",
+    val cli: String = "",
+    val label: String = "",
+    val replace: Boolean = false,
+    val count: Int = 0,
+    val record: String = "",
+    val turnState: String = "",
+    val directory: String = "",
+    val messages: List<AiMessage> = emptyList(),
+)
+
+@Serializable
+data class AiModelChoice(
+    val id: String = "",
+    val name: String = "",
+    val detail: String = "",
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String = "",
+    val contextWindow: Long = 0,
+)
+
+@Serializable
+data class AiControls(
+    val cli: String = "",
+    val label: String = "",
+    val model: String = "",
+    val effort: String = "",
+    val efforts: List<String> = emptyList(),
+    val models: List<AiModelChoice> = emptyList(),
+    val used: Long = 0,
+    val window: Long = 0,
+    val modelSupported: Boolean = false,
+    val effortSupported: Boolean = false,
+    val compactSupported: Boolean = false,
+    val reason: String = "",
+)
+
+@Serializable
+data class AiControlResult(
+    val success: Boolean = false,
+    val command: String = "",
+    val cli: String = "",
+    val model: String = "",
+    val effort: String = "",
+)
+
+@Serializable
+data class RemoteEntry(
+    val name: String = "",
+    val path: String = "",
+    val size: Long = 0,
+    val mode: String = "",
+    val directory: Boolean = false,
+    val symlink: Boolean = false,
+    val modifiedAt: String = "",
+)
+
+@Serializable
+data class RemoteListing(
+    val path: String = "",
+    val entries: List<RemoteEntry> = emptyList(),
+)
+
+@Serializable
+data class RemoteTextFile(
+    val path: String = "",
+    val content: String = "",
+    val version: String = "",
+    val size: Long = 0,
+    val truncated: Boolean = false,
+    val readOnly: Boolean = false,
+)
+
+@Serializable
+data class ArchiveTask(
+    val id: String = "",
+    val hostId: String = "",
+    val action: String = "",
+    val state: String = "",
+    val stage: String = "",
+    val progress: Int = 0,
+    val total: Int = 0,
+    val done: Int = 0,
+    val output: String = "",
+    val error: String = "",
+)
+
+@Serializable
+data class SimpleOk(
+    val ok: Boolean = false,
+)
+
+@Serializable
+internal data class ApiErrorBody(
+    val code: String = "",
+    val message: String = "",
+)
+
+
+@Serializable
+data class LoginRequest(
+    val username: String,
+    val password: String,
+    val totpCode: String = "",
+    val remember: Boolean = true,
+)
+

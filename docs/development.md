@@ -6,6 +6,10 @@
 
 需要 Go 1.27.3、Node.js 18.20.4 或更高版本，以及 npm。
 
+## 临时数据
+
+联调、复现、构建和真机验收产生的临时数据一律保存在项目目录内，不得写入 `/tmp`、`/var/tmp` 或项目外的其他路径。数据库副本、测试实例数据、日志、截图、录屏、安装包和导出文件统一放在 `artifacts/tmp/<任务名>/`；`artifacts/` 已被 `.gitignore` 忽略，不会进入提交。任务结束后可按需清理，但清理前必须确认不再有进程使用这些文件。
+
 ## 本地运行
 
 在项目根目录准备配置并启动后端：
@@ -112,3 +116,47 @@ unset VELIN_SCREENSHOT_PASSWORD
 [GitHub Actions](../.github/workflows/container.yml) 在 `main` 更新后执行测试、构建并验证 Windows 客户端，发布 Docker `edge` 镜像。推送 `v*` 版本标签后，执行测试、构建双架构 Docker 镜像及 fnOS 安装包、构建支持窗口 / 服务两种模式的 Windows 单 EXE，最后统一创建 GitHub Release 和校验文件。
 
 正式镜像的 `latest` 跟随版本标签，发行版同时提供固定版本镜像地址。
+
+## Android 客户端（mobile2）
+
+新客户端位于 `mobile2/`（Kotlin + Jetpack Compose，包名 `app.jeex.terminal`），构建命令：
+
+```bash
+cd mobile2
+ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug --no-daemon
+```
+
+产物为 `mobile2/app/build/outputs/apk/debug/app-debug.apk`，交付副本和校验文件放在 `artifacts/android/`。仓库暂无该客户端的正式签名配置，只有调试签名，不能覆盖升级签名不同的旧安装。
+
+真机联调时 ADB 可能被 scrcpy-web 占用（默认 5037 看不到设备），改用 `ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 adb ...`。截图、日志和测试库副本留在 `artifacts/tmp/mobile2-terminal-crash/`。
+
+界面与交互约定：
+
+- 首页底部为悬浮胶囊导航（会话 / AI / 主机 / 设置），内容区预留导航高度。AI 对话是独立全屏页面，进入后隐藏导航条，系统返回和顶栏返回都回到会话页。
+- 会话页只列活跃会话，按更新时间倒序，标题显示“N 个活跃 · 服务器”。
+- AI 页输入区为悬浮卡片：`+` 菜单提供粘贴文字和 Enter 发送 / 换行切换（偏好存于 `jeex_terminal` 的 `aiEnterSends`），可展开为全屏草稿编辑；发送后保持焦点，任务执行时同一位置换成停止按钮。
+- 终端“更多”菜单提供“粘贴文字”和“发送图片”：图片压缩为 2048px PNG 上传到远端 `/tmp/jeex-image-<时间戳>.png`，再把路径粘贴给 AI，避免 Codex 读取系统剪贴板图片时因缺少 X11 报错。
+- 终端会话要等 `TerminalView` 完成布局后按真实行列数创建；状态条和只读提示为覆盖层，不改变视口高度，避免 TUI 布局错乱。
+- AI 对话顶栏随滚动动态收起：向新消息方向滚动时折叠会话栏，往回滚动立即展开；程序自身的自动滚动、视口高度变化和收起动画都会短暂屏蔽，避免来回抖动。
+- AI 执行状态由服务端实时读取 CLI 的 resume 记录判定，客户端不缓存会话状态：每次进入对话都重新读取，离开再回来仍显示真实的执行中 / 空闲。Codex 依据 task_started / task_complete / turn_aborted，Claude 依据 stop_reason（end_turn 结束、tool_use 继续）。1MB 尾部窗口里没有边界记录时，服务端向前回扫最多 4MB（冷启动 8MB）找最新边界；窗口内没有消息时先扩大读取，避免长输出把状态或内容挤出窗口。对应测试为 session_ai_turn_state_live_test.go。界面上共三层：头部状态胶囊（执行中 / 待确认 / 空闲，执行中按最后一条用户消息的时间计时）、消息流末尾的输入指示气泡、输入框上方的执行条（含计时和中断）。发送成功到 CLI 记录任务开始之间仍按执行中显示，收到回复或中断后释放。
+- AI 消息按增量同步：发送后保留 since / after 游标，不重置签名，只拉取游标之后的新增行；合并逻辑在 AiTranscriptMerge.kt，覆盖追加、改写替换、乐观气泡折叠，由 AiTranscriptMergeTest 单元测试保证。
+- AI 页先绑定会话再对话：绑定页按主机筛选活跃会话，卡片展示工具徽标、会话标题、主机地址、CLI 名称和目录，点“绑定”后进入对话；已绑定的会话在管理页显示“进入”。绑定记录持久化在 jeex_terminal 的 aiBindings|<serverUrl>|<username>，按 lastUsedAt 排序，再次进入直接打开最近使用，顶栏下拉可切换、可解绑；会话结束后显示“重新绑定 / 解绑”，不再进入空白页。
+- CLI 身份判定只看进程，不看会话名：扫描远端 /proc，tmux 会话用 pane_pid 限定前景进程组；同一 CLI 的 node 包装进程与原生二进制共享进程组，按进程组计数而不是进程数，避免把一条 Codex 当成两个进程而误判为歧义。
+- 会话记录定位顺序：先读前景 CLI 打开的可写文件描述符（用 fdinfo 判断写权限）；Codex 0.174 在两次写入之间会关闭 fd，所以“单前景 CLI + 同目录唯一记录”时回退到最新目录记录。同目录存在多条记录时，用 /proc/<pid> 目录时间戳（即进程启动时间）排除 CLI 启动之前创建的旧记录，再取最新；仍无法唯一确定就报错而不是读取别人的会话。对应测试为 session_ai_process_fallback_test.go。
+- 目录以前景 CLI 进程的 cwd 为准：tmux 恢复后 pane_current_path 可能滞后于真实进程目录，info 与 stream 都额外读 /proc/<pid>/cwd 校正，保证记录按 CLI 实际目录匹配。
+- CLI 在运行但当前目录还没有 resume 记录时（比如刚启动、还没发第一条），服务端返回 200 的空会话并标记 pending=true，客户端显示“对话已就绪，发送第一条后自动同步”，输入框保持可用；首条消息写入后记录自动出现，不再用“无法唯一定位记录”挡住用户。
+- 进入对话时若终端未连接（后端重启等），客户端自动调用 restore 恢复连接，冷却 20 秒，避免多次重试打爆接口。
+- agy（Antigravity CLI）可识别、可绑定，消息已经从 transcript.jsonl 接入；权限审批尚未接入界面，见文末“审批状态”。
+- Antigravity（agy）会话读取：不看 JSONL 文件名（每个会话都叫 transcript.jsonl），而是读运行中 agy 进程持有的 `~/.gemini/antigravity-cli/presence/<sessionId>.lock`（flock 写锁 + fdinfo 写权限）作为会话身份，再读 `brain/<sessionId>/.system_generated/logs/transcript.jsonl`。只取 USER_INPUT（剥掉 `<USER_REQUEST>` 外壳）与 PLANNER_RESPONSE；GENERIC 工具输出和 thinking 不进消息流。执行状态：USER_INPUT 与带 tool_calls 的 PLANNER_RESPONSE 视为执行中，工具输出记录（GENERIC）保持执行中，不带 tool_calls 的 PLANNER_RESPONSE 视为结束。刚启动、还没有 presence 锁的 agy 按 pending 处理（空会话可输入），首条消息写入后自动出现。对应测试为 session_ai_agy_test.go。
+- 已知环境问题：192.168.0.28 上的 tmux 是 `next-3.4`，对 agy 这类 TUI 调 `capture-pane` 会让 tmux 服务端 SIGABRT；后端已用 tmuxCaptureSupported 把 `next-` 构建判为不可采集，应用自身不会触发，但手工在 tmux 里 capture 仍会崩。
+- 终端页排版：字号在首次布局时按目标列数（56 列）自适应换算（8–20sp，可随屏宽回升），字体为内置 DejaVu Sans Mono + Noto Symbols 2 回退（补 ⏵ 与盲文 spinner），视口留 6dp/4dp 边距并 navigationBarsPadding，Scaffold 与整页背景都刷成 #0E0F14，避免底部出现浅色导航带；进入终端页时系统栏图标强制浅色。字号自适应只做一次（偏好 `fontFitColumns`），之后用户缩放优先。
+- AI 对话顶栏为两行语义：第一行导航（标题 / 切换 / 刷新）随滚动收起，第二行状态（工具名、目录、执行中 / 空闲）常驻；输入框上方不再单独显示运行状态条，执行与中断入口已由输入框右侧按钮承担。
+- AI 对话控制面板（模型 / 推理强度 / 上下文）：状态行右侧胶囊显示“模型 · 强度”，点击打开底部面板。GET `/api/sessions/{id}/ai-conversation/controls` 返回 `cli、model、effort、efforts、models[]、used、window、reason`；POST `/api/sessions/{id}/ai-conversation/control` 接受 `{action: model|effort|compact, model, effort}`，由服务端把对应斜杠命令写进正在运行的终端，改动作用在真实 CLI 进程上，不另起会话。任务执行中（`turnState=running`）拒绝切换，返回 `ai_turn_running`。
+- 控制命令语法：Codex 用 `/model <slug> --reasoning=<level>`（`/model <slug> <level>` 会被 CLI 拒绝），压缩用 `/compact`；Claude Code 用 `/model <alias>`、`/effort <level>`、`/compact`；agy 用 `/model <id>`、`/effort <level>`、`/compact`。把 `agy models` 里按强度拆开的 id（`gemini-4-neon-high`、`-xhigh`、`-medium`、`-low`）折叠成型号族（`gemini-4-neon`），族内可用强度放进 `models[].efforts`，面板只显示一行型号，强度由下方推理强度行选择；提交时服务端再用“族 + 强度”还原 CLI 接受的完整 id（如 `gemini-4-neon` + `high` → `/model gemini-4-neon-high`），响应里的 `model` 仍返回族 id 以便客户端保持选中态。没有强度变体的型号（如 `gemini-pro-orchestrator-*`）原样提交。写入方式为先写文本、再单独回车，避免 TUI 把“文本+回车”当成粘贴而停在输入框。`ultra` 仅 Codex 支持，Claude 与 agy 会被服务端拒绝。
+- 模型显示名：CLI 记录里的裸 slug 不直接上屏。客户端把 `gemini-4-neon-high` 这类 id 拆成产品名 + 档位（`Gemini 4 Neon · 高`），`gpt-5.6-luna` 显示为 `GPT-5.6 Luna`，带 `provider/` 前缀时只取最后一段；目录里 name 字段本身是 slug 时也走同一套美化。输入框右侧胶囊再压缩掉厂商和代次（`Gemini 4 Neon · 高` → `Neon · 高`），保证窄屏不挤占占位文案。规则由 `AiModelLabelTest` 覆盖。
+- 模型目录来源：Codex 优先读 `~/.codex/models_cache.json`，缺失时执行 `codex debug models` 兜底；只暴露不带 `provider/` 前缀的 slug，因为带前缀的别名属于其他 provider，当前会话会报 “model is unavailable”。Claude 提供 sonnet / opus / haiku 三个别名并附带记录里出现的自定义模型。agy 执行 `agy models`，按终端缓存 10 分钟；解析时按基础 id 去重并统计各族的强度，避免把同一个型号的 low/medium/high/xhigh 当成四个模型，`defaultEffort` 取 medium（没有 medium 时取该族最低档）。
+- 上下文用量来源：Codex 取最新 `token_count` 的 `last_token_usage.total_tokens` 与 `model_context_window`；Claude 取最新 assistant 的 `usage` 四项之和；agy 取 `PLANNER_RESPONSE` 的 `input_tokens + cache_read_tokens + output_tokens`，窗口按模型估算（claude 5.5 与 agy 默认 1M，haiku 200K）。记录里还没有用量时，面板用模型目录的 contextWindow 作为分母并显示 0。压缩前有二次确认。
+- Claude 的推理强度是本地设置：`/effort` 写入 `~/.claude/settings.json` 的 `modelSettings.<model>.effortLevel`，不会回写对话记录，所以面板优先读这个文件，其次才是 assistant 记录里的 `effort`。`/effort` 会以 `<command-name>` / `<local-command-stdout>` 形式的 user 记录落盘，这类记录不算“正在执行”，否则切换后状态会一直卡在执行中。
+- 外观与配色：设置页“外观”三档（跟随系统 / 浅色 / 深色），偏好存于 `jeex_terminal` 的 `themeMode`（system/light/dark）；深色底 `#0D0F14`、主色 `#6EA8FE`，浅色底 `#F7F8FB`、主色 `#2F5FD0`，去掉早期发绿的配色；终端页无论外观如何都保持深色。退出登录使用低强调描边按钮，不再整块红底。
+- 本轮 UI 细节：AI 头部与气泡使用 Codex / Claude / agy 的矢量厂商图标；模型胶囊位于输入框右侧、发送按钮左侧，输入行图标垂直居中，去掉外层横向底色；主机页顶部按分组显示筛选 tab；终端“更多”菜单每项带图标；文件管理为路径栏 + 隐藏文件开关 + 下拉刷新 + 文件操作 sheet（编辑 / 下载 / 重命名 / 压缩 / 解压 / 删除），编辑器带 If-Match 版本校验与脏标记；底部悬浮菜单选中态同时显示图标和文字，整体垂直居中；会话页新建按钮在右上角。
+- ACP 结论：agy acp 是原生 stdio JSON-RPC，initialize 会声明 loadSession、request_permission、set_model、set_mode、cancel 等能力，是“手机审批沙箱申请、选模型、看工具调用流”的首选通道；2026-12-07 复测时真实登录态下 session/new 报 -32603、session/load 超时，接入前要先把 ACP 会话启动跑通（伪终端、独立 app-data 或锁冲突排查）；Codex 没有 ACP，只有 codex app-server（实验性 JSON-RPC）和社区适配器 @zed-industries/codex-acp；Claude Code 没有原生 ACP，只有 -p --input-format stream-json，社区适配器 @zed-industries/claude-code-acp 依赖 claude-agent-sdk 另起进程，和正在运行的 TUI 同时写会话有双写风险。因此审批/模型/工具流先接 agy 的原生 ACP。

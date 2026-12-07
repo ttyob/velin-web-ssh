@@ -1,0 +1,432 @@
+package app.jeex.terminal.core.net
+
+import app.jeex.terminal.core.model.AiControlResult
+import app.jeex.terminal.core.model.AiControls
+import app.jeex.terminal.core.model.AiInfo
+import app.jeex.terminal.core.model.ArchiveTask
+import app.jeex.terminal.core.model.AiStream
+import app.jeex.terminal.core.model.AuthResponse
+import app.jeex.terminal.core.model.CreateSessionRequest
+import app.jeex.terminal.core.model.Host
+import app.jeex.terminal.core.model.LoginRequest
+import app.jeex.terminal.core.model.RemoteListing
+import app.jeex.terminal.core.model.RemoteTextFile
+import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.core.model.User
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class ApiException(
+    val status: Int,
+    val code: String,
+    override val message: String,
+) : IOException(message)
+
+/**
+ * Thin HTTP client over the existing Jeex server API. Every call uses the same
+ * cookie + CSRF contract as the web UI, so the phone talks to the existing
+ * endpoints without a parallel API surface.
+ */
+class JeexApi(val auth: AuthStore) {
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    private val cookieJar = PersistentCookieJar(auth)
+
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    // OkHttp rejects ws/wss in HttpUrl; it upgrades an http/https URL during
+    // the WebSocket handshake, so keep the server URL scheme untouched.
+    fun webSocketUrl(path: String): HttpUrl = url(path)
+
+    fun setServer(input: String): String {
+        val normalized = normalizeServer(input)
+        auth.serverUrl = normalized
+        return normalized
+    }
+
+    fun normalizeServer(input: String): String {
+        var value = input.trim()
+        if (value.isEmpty()) return ""
+        if (!value.startsWith("http://") && !value.startsWith("https://")) {
+            value = if (looksLocal(value)) "http://$value" else "https://$value"
+        }
+        val parsed = value.toHttpUrlOrNull() ?: return ""
+        return parsed.toString().trimEnd('/')
+    }
+
+    private fun looksLocal(value: String): Boolean {
+        val host = value.substringBefore('/').substringBefore(':')
+        if (host == "localhost") return true
+        if (host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("127.")) return true
+        if (host.startsWith("172.")) {
+            val second = host.split('.').getOrNull(1)?.toIntOrNull() ?: 0
+            return second in 16..31
+        }
+        return false
+    }
+
+    fun url(path: String): HttpUrl {
+        val base = auth.serverUrl.trim().trimEnd('/')
+        if (base.isEmpty()) throw ApiException(0, "no_server", "请先填写服务器地址")
+        return (base + path).toHttpUrlOrNull()
+            ?: throw ApiException(0, "bad_server", "服务器地址无法解析")
+    }
+
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val binaryMedia = "application/octet-stream".toMediaType()
+
+    private fun decodeError(status: Int, body: String): ApiException {
+        val parsed = runCatching {
+            val obj = json.parseToJsonElement(body).jsonObject
+            obj["code"]?.jsonPrimitive?.content.orEmpty() to
+                obj["message"]?.jsonPrimitive?.content.orEmpty()
+        }.getOrNull()
+        val code = parsed?.first?.ifBlank { "http_$status" } ?: "http_$status"
+        val message = parsed?.second?.ifBlank { null } ?: when (status) {
+            401 -> "登录已失效，请重新登录"
+            403 -> "没有权限执行该操作"
+            404 -> "资源不存在"
+            409 -> "操作与当前状态冲突"
+            else -> "服务器返回 HTTP $status"
+        }
+        return ApiException(status, code, message)
+    }
+
+    /** Runs the whole exchange off the main thread, including reading the body. */
+    private suspend fun executeText(request: Request): Pair<Int, String> = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { response ->
+            response.code to response.body?.string().orEmpty()
+        }
+    }
+
+    private fun buildRequest(
+        path: String,
+        method: String,
+        body: RequestBody? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Request {
+        val builder = Request.Builder()
+            .url(url(path))
+            .header("Accept", "application/json")
+            .header("X-Requested-With", "JeexTerminal")
+        extraHeaders.forEach { (key, value) -> builder.header(key, value) }
+        if (method != "GET" && method != "HEAD") {
+            val token = auth.csrfToken
+            if (token.isNotEmpty()) builder.header("X-CSRF-Token", token)
+        }
+        return builder.method(method, body).build()
+    }
+
+    suspend fun ensureCsrf(force: Boolean = false): String {
+        if (!force && auth.csrfToken.isNotEmpty()) return auth.csrfToken
+        val request = Request.Builder()
+            .url(url("/api/csrf"))
+            .get()
+            .header("Accept", "application/json")
+            .build()
+        val (code, text) = executeText(request)
+        if (code !in 200..299) throw decodeError(code, text)
+        val token = runCatching {
+            json.parseToJsonElement(text).jsonObject["token"]?.jsonPrimitive?.content
+        }.getOrNull().orEmpty()
+        if (token.isBlank()) throw ApiException(code, "csrf_failed", "无法获取安全令牌")
+        auth.csrfToken = token
+        return token
+    }
+
+    private suspend fun raw(path: String, method: String, body: RequestBody? = null): String {
+        var (code, text) = executeText(buildRequest(path, method, body))
+        if (code == 403 && text.contains("csrf_rejected")) {
+            ensureCsrf(force = true)
+            val retry = executeText(buildRequest(path, method, body))
+            code = retry.first
+            text = retry.second
+        }
+        if (code == 401) auth.loggedIn = false
+        if (code !in 200..299) throw decodeError(code, text)
+        return text
+    }
+
+    private inline fun <reified T> encode(value: T): RequestBody =
+        json.encodeToString(kotlinx.serialization.serializer<T>(), value).toRequestBody(jsonMedia)
+
+    private fun emptyBody(): RequestBody = "{}".toRequestBody(jsonMedia)
+
+    fun openWebSocket(path: String, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
+        client.newWebSocket(Request.Builder().url(webSocketUrl(path)).build(), listener)
+
+    suspend fun login(
+        username: String,
+        password: String,
+        totp: String = "",
+        remember: Boolean = true,
+    ): User {
+        ensureCsrf()
+        val payload = LoginRequest(
+            username = username,
+            password = password,
+            totpCode = totp,
+            remember = remember,
+        )
+        val text = raw("/api/auth/login", "POST", encode(payload))
+        auth.loggedIn = true
+        auth.lastUsername = username
+        return json.decodeFromString<AuthResponse>(text).user
+    }
+
+    suspend fun me(): User = json.decodeFromString(raw("/api/auth/me", "GET"))
+
+    suspend fun logout() {
+        runCatching { raw("/api/auth/logout", "POST", emptyBody()) }
+        cookieJar.clear()
+        auth.clearSession()
+    }
+
+    suspend fun hosts(): List<Host> = json.decodeFromString(raw("/api/hosts", "GET"))
+
+    suspend fun sessions(): List<SessionRecord> = json.decodeFromString(raw("/api/sessions", "GET"))
+
+    suspend fun createSession(request: CreateSessionRequest): SessionRecord =
+        json.decodeFromString(raw("/api/sessions", "POST", encode(request)))
+
+    suspend fun renameSession(id: String, name: String): SessionRecord =
+        json.decodeFromString(raw("/api/sessions/$id", "PATCH", encode(RenameSessionRequest(name))))
+
+    suspend fun terminateSession(id: String) {
+        raw("/api/sessions/$id", "DELETE")
+    }
+
+    suspend fun restoreSession(id: String) {
+        raw("/api/sessions/$id/restore", "POST", emptyBody())
+    }
+
+    suspend fun aiInfo(sessionId: String): AiInfo =
+        json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation", "GET"))
+
+    suspend fun aiTranscript(
+        sessionId: String,
+        since: String = "",
+        after: String = "",
+        record: String = "",
+        activitySince: String = "",
+    ): AiStream {
+        val query = buildList {
+            if (since.isNotBlank()) add("since=" + encodeQuery(since))
+            if (after.isNotBlank()) add("after=" + encodeQuery(after))
+            if (record.isNotBlank()) add("record=" + encodeQuery(record))
+            if (activitySince.isNotBlank()) add("activitySince=" + encodeQuery(activitySince))
+        }
+        val suffix = if (query.isEmpty()) "" else "?" + query.joinToString("&")
+        return json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation/stream$suffix", "GET"))
+    }
+
+    suspend fun aiSend(sessionId: String, text: String) {
+        raw("/api/sessions/$sessionId/ai-conversation/input", "POST", encode(AiInputRequest(text)))
+    }
+
+    suspend fun aiInterrupt(sessionId: String) {
+        raw("/api/sessions/$sessionId/ai-conversation/interrupt", "POST", emptyBody())
+    }
+
+    suspend fun aiControls(sessionId: String): AiControls =
+        json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation/controls", "GET"))
+
+    suspend fun aiControl(
+        sessionId: String,
+        action: String,
+        model: String = "",
+        effort: String = "",
+    ): AiControlResult = json.decodeFromString(
+        raw(
+            "/api/sessions/$sessionId/ai-conversation/control",
+            "POST",
+            encode(AiControlRequest(action, model, effort)),
+        ),
+    )
+
+    private fun encodeQuery(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun optSession(sessionId: String?): String =
+        if (sessionId.isNullOrBlank()) "" else "?session=" + encodeQuery(sessionId)
+
+    private fun sessionSuffix(sessionId: String?): String =
+        if (sessionId.isNullOrBlank()) "" else "&session=" + encodeQuery(sessionId)
+
+    suspend fun sftpList(hostId: String, path: String, sessionId: String? = null): RemoteListing {
+        val encoded = encodeQuery(path)
+        return json.decodeFromString(
+            raw("/api/sftp/$hostId/list?path=$encoded" + sessionSuffix(sessionId), "GET"),
+        )
+    }
+
+    suspend fun sftpReadText(hostId: String, path: String, sessionId: String? = null): RemoteTextFile {
+        val query = "?path=" + encodeQuery(path) + sessionSuffix(sessionId)
+        return json.decodeFromString(raw("/api/sftp/$hostId/text$query", "GET"))
+    }
+
+    suspend fun sftpWriteText(
+        hostId: String,
+        path: String,
+        content: String,
+        version: String,
+        sessionId: String? = null,
+    ): RemoteTextFile {
+        val query = "?path=" + encodeQuery(path) + sessionSuffix(sessionId)
+        val route = "/api/sftp/$hostId/text$query"
+        val body = content.toRequestBody("text/plain; charset=utf-8".toMediaType())
+        val headers = mapOf("If-Match" to version, "X-Velin-Allow-Empty" to "true")
+        var (code, text) = executeText(buildRequest(route, "PUT", body, headers))
+        if (code == 403 && text.contains("csrf_rejected")) {
+            ensureCsrf(force = true)
+            val retry = executeText(buildRequest(route, "PUT", body, headers))
+            code = retry.first
+            text = retry.second
+        }
+        if (code == 401) auth.loggedIn = false
+        if (code !in 200..299) throw decodeError(code, text)
+        return json.decodeFromString(text)
+    }
+
+    suspend fun sftpArchive(
+        hostId: String,
+        action: String,
+        directory: String,
+        path: String,
+        sessionId: String? = null,
+    ): ArchiveTask {
+        val name = if (action == "compress") path.substringAfterLast('/') + ".tar.gz" else ""
+        val request = ArchiveRequest(action, directory, listOf(path), name, "tar.gz")
+        val text = raw("/api/sftp/$hostId/archive" + optSession(sessionId), "POST", encode(request))
+        return json.decodeFromString<ArchiveTaskEnvelope>(text).task
+    }
+
+    suspend fun sftpArchiveTask(
+        hostId: String,
+        taskId: String,
+        sessionId: String? = null,
+    ): ArchiveTask {
+        val text = raw("/api/sftp/$hostId/archive/$taskId" + optSession(sessionId), "GET")
+        return json.decodeFromString<ArchiveTaskEnvelope>(text).task
+    }
+
+    suspend fun sftpMkdir(hostId: String, path: String, sessionId: String? = null) {
+        raw("/api/sftp/$hostId/mkdir" + optSession(sessionId), "POST", encode(PathRequest(path)))
+    }
+
+    suspend fun sftpRename(hostId: String, source: String, destination: String, sessionId: String? = null) {
+        raw(
+            "/api/sftp/$hostId/rename" + optSession(sessionId),
+            "POST",
+            encode(MoveRequest(source, destination)),
+        )
+    }
+
+    suspend fun sftpDelete(hostId: String, path: String, recursive: Boolean, sessionId: String? = null) {
+        raw(
+            "/api/sftp/$hostId/delete" + optSession(sessionId),
+            "POST",
+            encode(DeleteRequest(path, recursive)),
+        )
+    }
+
+    suspend fun sftpUpload(
+        hostId: String,
+        remotePath: String,
+        bytes: ByteArray,
+        sessionId: String? = null,
+    ) {
+        val encoded = encodeQuery(remotePath)
+        val query = "?path=$encoded&offset=0&overwrite=true" + sessionSuffix(sessionId)
+        val path = "/api/sftp/$hostId/upload$query"
+        var (code, text) = executeText(buildRequest(path, "PUT", bytes.toRequestBody(binaryMedia)))
+        if (code == 403 && text.contains("csrf_rejected")) {
+            ensureCsrf(force = true)
+            val retry = executeText(buildRequest(path, "PUT", bytes.toRequestBody(binaryMedia)))
+            code = retry.first
+            text = retry.second
+        }
+        if (code !in 200..299) throw decodeError(code, text)
+    }
+
+    suspend fun sftpDownload(
+        hostId: String,
+        remotePath: String,
+        target: File,
+        sessionId: String? = null,
+    ): File = withContext(Dispatchers.IO) {
+        val encoded = encodeQuery(remotePath)
+        val request = buildRequest("/api/sftp/$hostId/download?path=$encoded" + sessionSuffix(sessionId), "GET")
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw decodeError(response.code, response.body?.string().orEmpty())
+            }
+            val stream = response.body?.byteStream() ?: throw ApiException(0, "empty_body", "下载失败")
+            target.parentFile?.mkdirs()
+            target.outputStream().use { output -> stream.copyTo(output) }
+            target
+        }
+    }
+}
+
+@kotlinx.serialization.Serializable
+private data class RenameSessionRequest(val name: String)
+
+@kotlinx.serialization.Serializable
+private data class AiInputRequest(val text: String)
+
+@kotlinx.serialization.Serializable
+private data class AiControlRequest(
+    val action: String,
+    val model: String = "",
+    val effort: String = "",
+)
+
+@kotlinx.serialization.Serializable
+private data class ArchiveRequest(
+    val action: String,
+    val directory: String,
+    val paths: List<String>,
+    val name: String = "",
+    val format: String = "tar.gz",
+)
+
+@kotlinx.serialization.Serializable
+private data class ArchiveTaskEnvelope(val task: ArchiveTask = ArchiveTask())
+
+@kotlinx.serialization.Serializable
+private data class PathRequest(val path: String)
+
+@kotlinx.serialization.Serializable
+private data class MoveRequest(val source: String, val destination: String)
+
+@kotlinx.serialization.Serializable
+private data class DeleteRequest(val path: String, val recursive: Boolean)
+

@@ -31,6 +31,8 @@ class TerminalView extends StatefulWidget {
     this.textScaler,
     this.padding,
     this.scrollController,
+    this.physics,
+    this.remoteScroll = false,
     this.autoResize = true,
     this.backgroundOpacity = 1,
     this.focusNode,
@@ -69,6 +71,16 @@ class TerminalView extends StatefulWidget {
 
   /// Scroll controller for the inner [Scrollable] widget.
   final ScrollController? scrollController;
+
+  /// Physics for the vertical buffer scrollable. The mobile surface hands in
+  /// [NeverScrollableScrollPhysics] while it forwards gestures to the remote
+  /// tmux history instead of a local buffer that only holds one screen.
+  final ScrollPhysics? physics;
+
+  /// The embedding surface turns vertical drags into remote scroll requests.
+  /// Skip the built-in alternate-screen wheel handler so one gesture cannot
+  /// send both a wheel report and a history request.
+  final bool remoteScroll;
 
   /// Should this widget automatically notify the underlying terminal when its
   /// size changes. [true] by default.
@@ -221,6 +233,7 @@ class TerminalViewState extends State<TerminalView> {
     Widget child = Scrollable(
       key: _scrollableKey,
       controller: _scrollController,
+      physics: widget.physics,
       viewportBuilder: (context, offset) {
         return _TerminalView(
           key: _viewportKey,
@@ -241,13 +254,15 @@ class TerminalViewState extends State<TerminalView> {
       },
     );
 
-    child = TerminalScrollGestureHandler(
-      terminal: widget.terminal,
-      simulateScroll: widget.simulateScroll,
-      getCellOffset: (offset) => renderTerminal.getCellOffset(offset),
-      getLineHeight: () => renderTerminal.lineHeight,
-      child: child,
-    );
+    if (!widget.remoteScroll) {
+      child = TerminalScrollGestureHandler(
+        terminal: widget.terminal,
+        simulateScroll: widget.simulateScroll,
+        getCellOffset: (offset) => renderTerminal.getCellOffset(offset),
+        getLineHeight: () => renderTerminal.lineHeight,
+        child: child,
+      );
+    }
 
     if (!widget.hardwareKeyboardOnly) {
       child = CustomTextEdit(

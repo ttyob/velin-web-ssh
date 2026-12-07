@@ -37,6 +37,10 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
   bool _selectionMode = false;
   bool _controlled = false;
   bool _applicationAlternate = false;
+  bool _remoteHistory = false;
+
+  /// Freed pixels that have not been turned into a remote scroll step yet.
+  double _scrollDistance = 0;
 
   /// The locked mode keeps the remote column width and lets the user pan
   /// sideways, which is how the terminal looked before the mobile redesign.
@@ -161,7 +165,15 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         setState(() => _controlled = message['enabled'] == true);
         return;
       case 'application':
-        _applicationAlternate = message['alternate'] == true;
+        final alternate = message['alternate'] == true;
+        final remoteHistory = message['remoteHistory'] == true;
+        if (alternate != _applicationAlternate ||
+            remoteHistory != _remoteHistory) {
+          setState(() {
+            _applicationAlternate = alternate;
+            _remoteHistory = remoteHistory;
+          });
+        }
         return;
       case 'font':
         _setFont((message['size'] as num?)?.toDouble() ?? 13);
@@ -263,22 +275,62 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
     if (_pointers.isEmpty) {
       _tapOrigin = event.localPosition;
       _tapStartedAt = DateTime.now();
+      _scrollDistance = 0;
     }
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2) _beginPinch();
   }
 
   void _pointerMove(PointerMoveEvent event) {
-    if (!_pointers.containsKey(event.pointer)) return;
+    final previous = _pointers[event.pointer];
+    if (previous == null) return;
     _pointers[event.pointer] = event.localPosition;
-    if (_pointers.length != 2 || _pinchStart <= 0) return;
-    _applyPinch();
+    if (_pointers.length == 2 && _pinchStart > 0) {
+      _applyPinch();
+      return;
+    }
+    if (_pointers.length == 1 && _remoteScrollActive) {
+      _sendRemoteScroll(
+        event.localPosition.dy - previous.dy,
+        event.localPosition,
+      );
+    }
   }
 
   void _pointerUp(PointerEvent event) {
     _pointers.remove(event.pointer);
     if (_pointers.isEmpty) _settleTap(event);
     if (_pointers.length < 2) _pinchStart = 0;
+  }
+
+  /// True while a vertical finger drag has no local scrollback to move, which
+  /// is the normal case for a tmux session: the server streams one screen at a
+  /// time and keeps the rest in tmux history, so the local buffer has nothing
+  /// to scroll. The controller turns these steps into history movement, or
+  /// into wheel events when a full screen application owns the terminal.
+  bool get _remoteScrollActive =>
+      _remoteHistory && _controlled && !_selectionMode;
+
+  void _sendRemoteScroll(double dy, Offset position) {
+    _scrollDistance += dy;
+    final lineHeight = _fontSize * _lineHeight;
+    final steps = _scrollDistance ~/ lineHeight;
+    if (steps == 0) return;
+    _scrollDistance -= steps * lineHeight;
+    final row =
+        (position.dy / lineHeight).floor().clamp(
+          0,
+          math.max(0, _term.viewHeight - 1),
+        ) +
+        1;
+    _emit({
+      'type': 'scroll',
+      'lines': (-steps).clamp(-100, 100),
+      'row': row,
+      'column': 1,
+      'anchorRow': row,
+      'anchorColumn': 1,
+    });
   }
 
   /// A pinch scales the painted canvas. The grid, the PTY columns and the
@@ -583,6 +635,13 @@ class _TerminalSurfaceState extends State<TerminalSurface> {
         autoResize: _fitWidth,
         readOnly: !_controlled,
         scrollController: _scroll,
+        // A tmux pane keeps its history on the server. Letting the local
+        // Scrollable grab the drag would move the one screen that happens to
+        // be in the buffer and never ask for the older lines.
+        physics: _remoteScrollActive
+            ? const NeverScrollableScrollPhysics()
+            : null,
+        remoteScroll: _remoteHistory,
         padding: _padding,
         keyboardType: TextInputType.text,
         deleteDetection: true,

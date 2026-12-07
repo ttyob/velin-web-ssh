@@ -117,6 +117,8 @@ unset VELIN_SCREENSHOT_PASSWORD
 
 正式镜像的 `latest` 跟随版本标签，发行版同时提供固定版本镜像地址。
 
+Android 客户端目前不在工作流内：发布时执行 `mobile2` 的 `assembleDebug`，把 `app-debug.apk` 和 `.sha256` 手动挂到对应 Release，并把 APK 的校验行合并进 `checksums.txt`。APK 是调试签名，与旧安装签名不同，升级前要先卸载。
+
 ## Android 客户端（mobile2）
 
 新客户端位于 `mobile2/`（Kotlin + Jetpack Compose，包名 `app.jeex.terminal`），构建命令：

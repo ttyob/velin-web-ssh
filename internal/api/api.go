@@ -2338,14 +2338,14 @@ func (a *API) terminalWS(w http.ResponseWriter, r *http.Request) {
 		controller = clientID
 	}
 	meta := s.Meta()
-	historySize, alternateScreen := s.CachedHistoryState()
+	historySize, alternateScreen, mouseCapture := s.CachedHistoryState()
 	geometry := s.Geometry()
-	if err = writeJSON(terminal.Event{Type: "hello", ClientID: clientID, Controller: controller, Status: meta.Status, Message: meta.LastError, Truncated: replay.Truncated, StreamID: replay.StreamID, Offset: replay.Offset, HistorySize: historySize, AlternateScreen: alternateScreen, Rows: geometry.Rows, Cols: geometry.Cols, GeometryVersion: geometry.GeometryVersion}); err != nil {
+	if err = writeJSON(terminal.Event{Type: "hello", ClientID: clientID, Controller: controller, Status: meta.Status, Message: meta.LastError, Truncated: replay.Truncated, StreamID: replay.StreamID, Offset: replay.Offset, HistorySize: historySize, AlternateScreen: alternateScreen, MouseCapture: mouseCapture, Rows: geometry.Rows, Cols: geometry.Cols, GeometryVersion: geometry.GeometryVersion}); err != nil {
 		return
 	}
 	go func() {
-		size, alternate := s.HistoryState()
-		_ = writeJSON(terminal.Event{Type: "history_state", HistorySize: size, AlternateScreen: alternate, Position: size})
+		size, alternate, mouse := s.HistoryState()
+		_ = writeJSON(terminal.Event{Type: "history_state", HistorySize: size, AlternateScreen: alternate, MouseCapture: mouse, Position: size})
 	}()
 	done := make(chan struct{})
 	go func() {

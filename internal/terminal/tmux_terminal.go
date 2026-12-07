@@ -48,16 +48,19 @@ func tmuxApplicationMouseCommand(meta store.TerminalSession, data []byte) string
 		" '#{&&:#{alternate_on},#{==:#{pane_in_mode},0}}' " + shellQuote(send)
 }
 
-func parseTmuxHistoryState(output string) (int, bool, error) {
+func parseTmuxHistoryState(output string) (int, bool, bool, error) {
 	fields := strings.Fields(output)
-	if len(fields) != 2 || (fields[1] != "0" && fields[1] != "1") {
-		return 0, false, fmt.Errorf("invalid tmux history state: %q", output)
+	if (len(fields) != 2 && len(fields) != 3) || (fields[1] != "0" && fields[1] != "1") {
+		return 0, false, false, fmt.Errorf("invalid tmux history state: %q", output)
+	}
+	if len(fields) == 3 && fields[2] != "0" && fields[2] != "1" {
+		return 0, false, false, fmt.Errorf("invalid tmux mouse state: %q", output)
 	}
 	size, err := strconv.Atoi(fields[0])
 	if err != nil || size < 0 {
-		return 0, false, fmt.Errorf("invalid tmux history size: %q", fields[0])
+		return 0, false, false, fmt.Errorf("invalid tmux history size: %q", fields[0])
 	}
-	return size, fields[1] == "1", nil
+	return size, fields[1] == "1", len(fields) == 3 && fields[2] == "1", nil
 }
 
 // Restore normal terminal semantics before attaching a client. In particular,
@@ -73,6 +76,7 @@ func configureTmuxTerminal(meta store.TerminalSession, runCommand func(string) (
 	}
 	commands := []string{
 		prefix + " set-window-option -t " + shellQuote(meta.TmuxName) + " alternate-screen on",
+		tmuxMousePassthroughCommand(meta),
 		tmuxDefaultColorsCommand(meta),
 	}
 	for _, option := range legacyTmuxOverrideOptions(string(out)) {
@@ -82,6 +86,43 @@ func configureTmuxTerminal(meta store.TerminalSession, runCommand func(string) (
 		return fmt.Errorf("configure tmux terminal: %s", cleanOutput(out, err))
 	}
 	return nil
+}
+
+// Enable tmux mouse support so full-screen TUIs (such as Codex CLI >= 0.174)
+// detect #{mouse}==1 and activate native SGR mouse tracking, while replacing
+// tmux's own root mouse bindings with pure pass-through guarded by
+// #{mouse_any_flag}. That keeps shells and inline CLIs (like Claude Code and
+// agy) free from tmux copy-mode selection hijacking or context menus.
+func tmuxMousePassthroughCommand(meta store.TerminalSession) string {
+	prefix := "tmux -L " + shellQuote(meta.TmuxSocket)
+	target := shellQuote(meta.TmuxName)
+	guard := shellQuote("#{mouse_any_flag}")
+	forward := shellQuote("send-keys -M")
+	keys := []string{
+		"MouseDown1Pane",
+		"MouseDown2Pane",
+		"MouseDown3Pane",
+		"MouseDrag1Pane",
+		"WheelUpPane",
+		"WheelDownPane",
+		"DoubleClick1Pane",
+		"TripleClick1Pane",
+		"M-MouseDown3Pane",
+	}
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteString(" set-option -t ")
+	b.WriteString(target)
+	b.WriteString(" mouse on")
+	for _, key := range keys {
+		b.WriteString(" \\; bind-key -T root ")
+		b.WriteString(key)
+		b.WriteString(" if-shell -F ")
+		b.WriteString(guard)
+		b.WriteString(" ")
+		b.WriteString(forward)
+	}
+	return b.String()
 }
 
 // The browser owns each viewer's palette. Writing its RGB values into tmux's

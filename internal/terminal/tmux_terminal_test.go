@@ -121,18 +121,21 @@ func TestParseTmuxHistoryState(t *testing.T) {
 		output    string
 		size      int
 		alternate bool
+		mouse     bool
 	}{
-		{"420 0\n", 420, false},
-		{"0 1\n", 0, true},
-		{"23 0\r\n", 23, false},
+		{"420 0\n", 420, false, false},
+		{"0 1\n", 0, true, false},
+		{"23 0\r\n", 23, false, false},
+		{"12 1 1\n", 12, true, true},
+		{"12 1 0\n", 12, true, false},
 	} {
-		size, alternate, err := parseTmuxHistoryState(test.output)
-		if err != nil || size != test.size || alternate != test.alternate {
-			t.Errorf("parseTmuxHistoryState(%q) = %d, %t, %v", test.output, size, alternate, err)
+		size, alternate, mouse, err := parseTmuxHistoryState(test.output)
+		if err != nil || size != test.size || alternate != test.alternate || mouse != test.mouse {
+			t.Errorf("parseTmuxHistoryState(%q) = %d, %t, %t, %v", test.output, size, alternate, mouse, err)
 		}
 	}
-	for _, output := range []string{"", "0", "-1 0", "invalid 1", "0 invalid"} {
-		if _, _, err := parseTmuxHistoryState(output); err == nil {
+	for _, output := range []string{"", "0", "-1 0", "invalid 1", "0 invalid", "0 1 invalid", "0 1 0 extra"} {
+		if _, _, _, err := parseTmuxHistoryState(output); err == nil {
 			t.Errorf("invalid history state accepted: %q", output)
 		}
 	}
@@ -196,6 +199,15 @@ func TestTmuxTerminalRestorationKeepsRedrawsOutOfHistory(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(tmux("show-window-options", "-v", "-t", "test", "alternate-screen"))); got != "on" {
 		t.Fatalf("alternate-screen = %q, want on", got)
+	}
+	if got := strings.TrimSpace(string(tmux("show-options", "-v", "-t", "test", "mouse"))); got != "on" {
+		t.Fatalf("mouse = %q, want on", got)
+	}
+	mouseBindings := string(tmux("list-keys", "-T", "root"))
+	for _, key := range []string{"MouseDrag1Pane", "MouseDown3Pane", "WheelUpPane"} {
+		if !strings.Contains(mouseBindings, key) || strings.Contains(mouseBindings, key+"         if-shell -F \"#{||:#{pane_in_mode},#{mouse_any_flag}}\"") {
+			t.Fatalf("expected %s to use mouse_any_flag pass-through binding, got:\n%s", key, mouseBindings)
+		}
 	}
 	for _, option := range []string{"window-style", "window-active-style"} {
 		if got := strings.TrimSpace(string(tmux("show-window-options", "-v", "-t", "test", option))); got != "fg=default,bg=default" {

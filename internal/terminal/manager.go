@@ -157,6 +157,7 @@ type Session struct {
 	historyScrollSequence uint64
 	historySize           int
 	alternateScreen       bool
+	mouseCapture          bool
 	historySizeUpdated    time.Time
 	closed                bool
 	connectCancel         context.CancelFunc
@@ -194,6 +195,7 @@ type Event struct {
 	Offset          uint64 `json:"offset,omitempty"`
 	HistorySize     int    `json:"historySize,omitempty"`
 	AlternateScreen bool   `json:"alternateScreen,omitempty"`
+	MouseCapture    bool   `json:"mouseCapture,omitempty"`
 	Position        int    `json:"position,omitempty"`
 	Sequence        uint64 `json:"sequence,omitempty"`
 	DurationMS      int64  `json:"durationMs,omitempty"`
@@ -1636,55 +1638,56 @@ func (s *Session) ScrollHistory(clientID string, lines int) error {
 	return nil
 }
 
-func (s *Session) HistoryState() (int, bool) {
+func (s *Session) HistoryState() (int, bool, bool) {
 	s.mu.RLock()
 	client, meta, closed := s.sshClient, s.meta, s.closed
 	cached, updated := s.historySize, s.historySizeUpdated
-	alternate := s.alternateScreen
+	alternate, mouse := s.alternateScreen, s.mouseCapture
 	s.mu.RUnlock()
 	if closed || client == nil || meta.SessionMode == "normal" {
-		return 0, false
+		return 0, false, false
 	}
 	if !updated.IsZero() && time.Since(updated) < 250*time.Millisecond {
-		return cached, alternate
+		return cached, alternate, mouse
 	}
 	lock := s.manager.tmuxLock(meta)
 	lock.Lock()
 	defer lock.Unlock()
 	s.mu.RLock()
 	cached, updated = s.historySize, s.historySizeUpdated
-	alternate = s.alternateScreen
+	alternate, mouse = s.alternateScreen, s.mouseCapture
 	s.mu.RUnlock()
 	if !updated.IsZero() && time.Since(updated) < 250*time.Millisecond {
-		return cached, alternate
+		return cached, alternate, mouse
 	}
-	out, err := s.runCommand(client, fmt.Sprintf("tmux -L %s display-message -p -t %s '#{history_size} #{alternate_on}'", meta.TmuxSocket, meta.TmuxName))
+	out, err := s.runCommand(client, fmt.Sprintf("tmux -L %s display-message -p -t %s '#{history_size} #{alternate_on} #{mouse_any_flag}'", meta.TmuxSocket, meta.TmuxName))
 	if err != nil {
-		return cached, alternate
+		return cached, alternate, mouse
 	}
-	size, nextAlternate, err := parseTmuxHistoryState(string(out))
+	size, nextAlternate, nextMouse, err := parseTmuxHistoryState(string(out))
 	if err != nil {
-		return cached, alternate
+		return cached, alternate, mouse
 	}
 	s.mu.Lock()
 	s.historySize = size
 	s.alternateScreen = nextAlternate
+	s.mouseCapture = nextMouse
 	s.historySizeUpdated = time.Now()
 	s.mu.Unlock()
-	return size, nextAlternate
+	return size, nextAlternate, nextMouse
 }
 
-func (s *Session) CachedHistoryState() (int, bool) {
+func (s *Session) CachedHistoryState() (int, bool, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed || s.meta.SessionMode == "normal" {
-		return 0, false
+		return 0, false, false
 	}
-	return s.historySize, s.alternateScreen
+	return s.historySize, s.alternateScreen, s.mouseCapture
 }
 
 func (s *Session) SendHistoryState(clientID string) {
-	size, alternate := s.HistoryState()
+	size, alternate, mouse := s.HistoryState()
 	s.mu.RLock()
 	subscriber := s.subs[clientID]
 	s.mu.RUnlock()
@@ -1692,7 +1695,7 @@ func (s *Session) SendHistoryState(clientID string) {
 		return
 	}
 	select {
-	case subscriber.events <- Event{Type: "history_state", HistorySize: size, AlternateScreen: alternate, Position: size}:
+	case subscriber.events <- Event{Type: "history_state", HistorySize: size, AlternateScreen: alternate, MouseCapture: mouse, Position: size}:
 	case <-subscriber.done:
 	default:
 	}

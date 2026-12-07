@@ -186,6 +186,7 @@ let scrollFrame: number | undefined;
 let smoothScrolling = false;
 const remoteHistoryMode = ref(false);
 const remoteAlternateScreen = ref(false);
+const remoteMouseCapture = ref(false);
 const localAlternateScreen = ref(false);
 const applicationAlternateScreen = computed(() =>
   props.session.sessionMode === "tmux"
@@ -322,7 +323,7 @@ function handleTerminalWheel(event: WheelEvent) {
 	// or shell uses tmux history, even if it has enabled mouse reporting.
 	if (!remoteHistoryMode.value) {
 		if (applicationAlternateScreen.value) {
-			if (terminal.modes.mouseTrackingMode !== "none") return true;
+			if (hasApplicationMouseCapture() && terminal.modes.mouseTrackingMode !== "none") return true;
 			// Page keys jump by a viewport and arrows edit the composer. Send
 			// native wheel steps to the transcript even when capture is disabled.
 			const lines = terminalWheelLines(event);
@@ -384,9 +385,19 @@ function terminalWheelLines(event: WheelEvent) {
 	return normalized.lines;
 }
 
+function hasApplicationMouseCapture() {
+  if (!terminal) return false;
+  if (props.session.sessionMode === "tmux") return remoteMouseCapture.value;
+  return terminal.modes.mouseTrackingMode !== "none";
+}
+
+function isMouseReportInput(data: string) {
+  return /^(?:\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3})+$/.test(data);
+}
+
 function canBridgeApplicationMouse() {
   return terminal && applicationAlternateScreen.value &&
-    terminal.modes.mouseTrackingMode === "none" && !remoteHistoryMode.value &&
+    !hasApplicationMouseCapture() && !remoteHistoryMode.value &&
     !replaying && !pendingReplayWrites && controller.value &&
     socket?.readyState === WebSocket.OPEN;
 }
@@ -441,6 +452,7 @@ function clearApplicationButtonHover() {
 
 function updateRemoteHistoryState(message: Record<string, unknown>) {
 	remoteAlternateScreen.value = Boolean(message.alternateScreen);
+	remoteMouseCapture.value = Boolean(message.mouseCapture);
 	if (remoteAlternateScreen.value && remoteHistoryMode.value) leaveRemoteHistoryMode();
 	updateRemoteHistorySize(Number(message.historySize) || 0);
 }
@@ -2288,6 +2300,7 @@ onMounted(() => {
 	terminal.onBell(ringBell);
 	terminal.onData(async (data) => {
 		if (isReplayProtocolResponse(data)) return;
+		if (props.session.sessionMode === "tmux" && !remoteMouseCapture.value && isMouseReportInput(data)) return;
 		await sendInput(pasting || isBracketedPaste(data) ? data : modifiedKey(data));
 	});
   observer = new ResizeObserver(resize);

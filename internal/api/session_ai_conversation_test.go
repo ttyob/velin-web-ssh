@@ -116,6 +116,9 @@ func TestAITurnStateFollowsTranscriptBoundaries(t *testing.T) {
 		{cli: "claude", record: map[string]any{"type": "assistant", "message": map[string]any{"stop_reason": "end_turn"}}, want: aiTurnIdle},
 		{cli: "claude", record: map[string]any{"type": "assistant", "message": map[string]any{}}, want: aiTurnUnknown},
 		{cli: "claude", record: map[string]any{"type": "user"}, want: aiTurnRunning},
+		{cli: "claude", record: map[string]any{"type": "user", "message": map[string]any{"content": "继续修复"}}, want: aiTurnRunning},
+		{cli: "claude", record: map[string]any{"type": "user", "message": map[string]any{"content": "<command-name>/effort</command-name>"}}, want: aiTurnUnknown},
+		{cli: "claude", record: map[string]any{"type": "user", "message": map[string]any{"content": "<local-command-stdout>Set effort level to high</local-command-stdout>"}}, want: aiTurnUnknown},
 		{cli: "claude", record: map[string]any{"type": "user", "isSidechain": true}, want: aiTurnUnknown},
 	}
 	for _, test := range tests {
@@ -161,6 +164,7 @@ func TestDetectAICLIRequiresKnownProcessMarker(t *testing.T) {
 		{lines: []string{"codex"}, id: "codex"},
 		{lines: []string{"node /usr/local/lib/claude-code/cli.js"}, id: "claude"},
 		{lines: []string{"/usr/bin/opencode --model test"}, id: "opencode"},
+		{lines: []string{"agy --dangerously-skip-permissions"}, id: "agy"},
 		{lines: []string{"npm exec semantic-ui"}, id: ""},
 		{lines: []string{"node /srv/codex/report.js"}, id: ""},
 	}

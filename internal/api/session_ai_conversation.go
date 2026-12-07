@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"io"
 	"net/http"
@@ -41,6 +42,7 @@ var supportedAICLIs = []struct {
 }{
 	{ID: "codex", Label: "OpenAI Codex", Markers: []string{"codex"}},
 	{ID: "claude", Label: "Claude Code", Markers: []string{"claude"}},
+	{ID: "agy", Label: "Antigravity", Markers: []string{"agy", "antigravity"}},
 	{ID: "opencode", Label: "OpenCode", Markers: []string{"opencode"}},
 	{ID: "gemini", Label: "Gemini CLI", Markers: []string{"gemini"}},
 	{ID: "aider", Label: "Aider", Markers: []string{"aider"}},
@@ -128,7 +130,7 @@ func (a *API) sessionAIConversationInfo(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	lines, processErr := live.ForegroundCommandLines(ctx)
 	cli, label := detectAICLI(lines)
-	transcriptSupported := cli == "codex" || cli == "claude"
+	transcriptSupported := cli == "codex" || cli == "claude" || cli == "agy"
 	result := sessionAIConversation{
 		Available:       transcriptSupported,
 		CLI:             cli,
@@ -142,13 +144,29 @@ func (a *API) sessionAIConversationInfo(w http.ResponseWriter, r *http.Request) 
 	if directory, directoryErr := live.BridgeDirectory(ctx); directoryErr == nil {
 		result.Directory = strings.TrimSpace(directory)
 	}
+	// The tmux pane path follows the pane's shell and can be stale after a
+	// restore. The foreground CLI's own cwd is where its resume record lives.
+	if cli != "" {
+		meta, client := live.Meta(), live.SSHClient()
+		if client != nil && meta.SessionMode != "normal" {
+			command := "tmux -L " + shellQuote(meta.TmuxSocket) + " display-message -p -t " + shellQuote(meta.TmuxName) + " '#{pane_pid}'"
+			if panePID, paneErr := runRemoteCommand(ctx, client, command, nil); paneErr == nil {
+				if sftpClient, sftpErr := sftp.NewClient(client); sftpErr == nil {
+					if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", strings.TrimSpace(panePID), cli); cwdErr == nil && cwd != "" {
+						result.Directory = cwd
+					}
+					sftpClient.Close()
+				}
+			}
+		}
+	}
 	if processErr != nil {
 		result.Reason = "无法确认当前前台 AI CLI：" + processErr.Error()
 	} else if !result.Available {
 		if len(lines) == 0 {
 			result.Reason = "当前终端没有可识别的 AI CLI 进程"
 		} else if cli != "" {
-			result.Reason = "AI 对话当前只读取 Codex 和 Claude Code 的 Resume 会话"
+			result.Reason = "AI 对话当前只读取 Codex、Claude Code 和 Antigravity 的会话记录"
 		} else {
 			result.Reason = "当前前台进程不是受支持的 AI CLI"
 		}
@@ -178,7 +196,7 @@ func (a *API) sessionAIConversationInput(w http.ResponseWriter, r *http.Request)
 	lines, err := live.ForegroundCommandLines(ctx)
 	cli, _ := detectAICLI(lines)
 	if err != nil || cli == "" {
-		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI，请先回到 Codex 或 Claude 对话")
+		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI，请先回到 Codex、Claude Code 或 Antigravity 对话")
 		return
 	}
 	data := []byte("\x1b[200~" + input.Text + "\x1b[201~\r")
@@ -201,7 +219,7 @@ func (a *API) sessionAIConversationInterrupt(w http.ResponseWriter, r *http.Requ
 	defer cancel()
 	lines, err := live.ForegroundCommandLines(ctx)
 	cli, _ := detectAICLI(lines)
-	if err != nil || (cli != "codex" && cli != "claude") {
+	if err != nil || (cli != "codex" && cli != "claude" && cli != "agy") {
 		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI")
 		return
 	}
@@ -301,13 +319,24 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusNotFound, "transcript_not_found", "无法定位 CLI 会话目录")
 			return
 		}
+		if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
+			directory = cwd
+		}
 		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory)
+		if errors.Is(err, errAITranscriptPending) {
+			writeAIPendingStream(w, cli, label, directory)
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 			return
 		}
 	}
 	messages, transcriptPath, turnState, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines, processRecord)
+	if errors.Is(err, errAITranscriptPending) {
+		writeAIPendingStream(w, cli, label, directory)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 		return
@@ -340,6 +369,20 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		response["messages"] = aiTranscriptDelta(messages, after, since, sameRecord)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// writeAIPendingStream answers a bound CLI that is running but has no resume
+// record yet. An empty, successful transcript keeps the composer enabled so the
+// first prompt can be sent from the phone.
+func writeAIPendingStream(w http.ResponseWriter, cli, label, directory string) {
+	empty := aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"changed": true, "signature": transcriptSignature(nil), "cli": cli,
+		"replace": true, "pending": true,
+		"label": label, "directory": directory, "count": 0, "record": "",
+		"turnState": aiTurnIdle.String(), "activitySignature": activitySignature(empty),
+		"messages": []aiTranscriptMessage{}, "activity": []aiTranscriptActivity{},
+	})
 }
 
 // Include the cursor record itself: some CLIs append updates for the same

@@ -246,6 +246,8 @@ func (a *API) Router() http.Handler {
 		r.Post("/api/sessions/{id}/ai-conversation/interrupt", a.sessionAIConversationInterrupt)
 		r.Get("/api/sessions/{id}/ai-conversation/screen", a.sessionAIConversationScreen)
 		r.Get("/api/sessions/{id}/ai-conversation/stream", a.sessionAIConversationStream)
+		r.Get("/api/sessions/{id}/ai-conversation/controls", a.sessionAIConversationControls)
+		r.Post("/api/sessions/{id}/ai-conversation/control", a.sessionAIConversationControl)
 		r.Get("/api/sessions/{id}/resources", a.sessionResources)
 		r.Get("/api/sessions/{id}/foreground", a.sessionForeground)
 		r.Get("/api/sessions/{id}/docker/status", a.sessionDockerStatus)

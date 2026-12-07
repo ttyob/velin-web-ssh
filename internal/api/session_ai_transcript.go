@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,11 +32,22 @@ type cachedAITranscript struct {
 
 var aiTranscriptCache sync.Map
 
+// errAITranscriptPending reports a trusted CLI in this pane that has not
+// written its first resume record yet. The conversation is still usable: the
+// first prompt creates the record, so the phone shows an empty transcript
+// instead of an error and the user can start typing right away.
+var errAITranscriptPending = errors.New("当前 CLI 还没有写入会话记录，发送第一条消息后即可同步")
+
 const (
 	aiTranscriptLimitLines = 600
 	aiTranscriptLimitBytes = 2 << 20
 	aiTranscriptTailBytes  = 1 << 20
 	aiTranscriptDeltaBytes = 256 << 10
+	// A turn can print megabytes without writing a new boundary record. The
+	// live state therefore walks back past the message window to the newest
+	// task_started / task_complete / turn_aborted line.
+	aiTranscriptStateScanBytes     = 4 << 20
+	aiTranscriptColdStateScanBytes = 8 << 20
 )
 
 type aiTranscriptMessage struct {
@@ -75,8 +87,8 @@ func (state aiTurnState) String() string {
 // Only user/assistant prose is returned; tools, reasoning and system context
 // never enter the mobile transcript.
 func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string, liveRecord ...string) ([]aiTranscriptMessage, string, aiTurnState, error) {
-	if cli != "codex" && cli != "claude" {
-		return nil, "", aiTurnUnknown, errors.New("当前版本仅支持从 Codex 和 Claude Code 的 resume 会话读取消息")
+	if cli != "codex" && cli != "claude" && cli != "agy" {
+		return nil, "", aiTurnUnknown, errors.New("当前版本仅支持从 Codex、Claude Code 和 Antigravity 的会话记录读取消息")
 	}
 	home, err := client.Getwd()
 	if err != nil || home == "" {
@@ -87,8 +99,13 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 	if record != "" {
 		record = path.Base(record)
 	}
-	if record != "" && !strings.HasSuffix(record, ".jsonl") {
+	if record != "" && cli != "agy" && !strings.HasSuffix(record, ".jsonl") {
 		record += ".jsonl"
+	}
+	if cli == "agy" {
+		// Every Antigravity session writes transcript.jsonl, so the basename
+		// cannot identify a session. The presence lock path is the identity.
+		record = ""
 	}
 	processRecord := ""
 	if len(liveRecord) > 0 {
@@ -168,12 +185,19 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		if !matched {
 			continue
 		}
-		tail, readErr := readAITranscriptTail(client, selected.path, cli)
+		if cli == "agy" {
+			// A live session exists before its first prompt creates the brain
+			// transcript; that is a pending conversation, not a failure.
+			if _, statErr := client.Stat(selected.path); statErr != nil {
+				return nil, "", aiTurnUnknown, errAITranscriptPending
+			}
+		}
+		tail, readErr := readAITranscriptTail(client, selected.path, cli, aiTranscriptColdStateScanBytes)
 		if readErr != nil {
 			lastErr = readErr
 			continue
 		}
-		if len(tail.messages) == 0 {
+		if len(tail.messages) == 0 && cli != "agy" {
 			continue
 		}
 		cached := cachedAITranscript{
@@ -191,6 +215,16 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 }
 
 func aiTranscriptFileMatches(client *sftp.Client, name, cli, directory, resumeID string) (bool, error) {
+	if cli == "agy" {
+		if path.Base(name) != "transcript.jsonl" || !strings.Contains(name, "/.gemini/antigravity-cli/brain/") {
+			return false, nil
+		}
+		id := agySessionIDFromTranscript(name)
+		if id == "" || (resumeID != "" && id != resumeID) {
+			return false, nil
+		}
+		return true, nil
+	}
 	file, err := client.Open(name)
 	if err != nil {
 		return false, err
@@ -209,6 +243,42 @@ func aiTranscriptFileMatches(client *sftp.Client, name, cli, directory, resumeID
 		return false, err
 	}
 	return transcriptMetadataMatchesID(file, cli, resumeID), nil
+}
+
+// agyTranscriptPath is the JSONL Antigravity appends for one session. The
+// presence lock names the session; the brain directory holds its record.
+func agyTranscriptPath(home, sessionID string) string {
+	return path.Join(home, ".gemini/antigravity-cli/brain", sessionID, ".system_generated/logs/transcript.jsonl")
+}
+
+func agySessionIDFromTranscript(name string) string {
+	const marker = "/.system_generated/logs/transcript.jsonl"
+	if !strings.HasSuffix(name, marker) {
+		return ""
+	}
+	return path.Base(strings.TrimSuffix(name, marker))
+}
+
+// agyUserText unwraps the request envelope Antigravity writes around a prompt.
+func agyUserText(content string) string {
+	const open, closeTag = "<USER_REQUEST>", "</USER_REQUEST>"
+	if start := strings.Index(content, open); start >= 0 {
+		rest := content[start+len(open):]
+		if end := strings.Index(rest, closeTag); end >= 0 {
+			rest = rest[:end]
+		}
+		content = rest
+	}
+	return strings.TrimSpace(content)
+}
+
+// transcriptFDTarget narrows the descriptor suffix per CLI: resume records for
+// Codex/Claude, the presence lock for Antigravity.
+func transcriptFDTarget(target, cli string) bool {
+	if cli == "agy" {
+		return strings.HasSuffix(target, ".lock")
+	}
+	return strings.HasSuffix(target, ".jsonl")
 }
 
 func transcriptFilenameMatchesID(name, id string) bool {
@@ -233,6 +303,156 @@ func transcriptMetadataMatchesID(file io.Reader, cli, id string) bool {
 		}
 	}
 	return false
+}
+
+// foregroundCLIDirectory returns the working directory owned by the CLI
+// process that currently drives a tmux pane. The pane path can lag behind a
+// restarted shell, so the process cwd is what the resume record was written
+// for.
+func foregroundCLIDirectory(ctx context.Context, client *sftp.Client, procRoot, panePID, cli string) (string, error) {
+	if panePID == "" {
+		return "", errors.New("missing foreground pane")
+	}
+	if _, err := strconv.ParseUint(panePID, 10, 32); err != nil {
+		return "", errors.New("invalid pane process")
+	}
+	read := func(name string, limit int64) (string, error) {
+		file, err := client.Open(name)
+		if err != nil {
+			return "", err
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, limit+1))
+		if int64(len(data)) > limit {
+			return "", errors.New("process data exceeds limit")
+		}
+		return string(data), err
+	}
+	statFields := func(raw string) []string {
+		index := strings.LastIndex(raw, ") ")
+		if index < 0 {
+			return nil
+		}
+		return strings.Fields(raw[index+2:])
+	}
+	raw, err := read(path.Join(procRoot, panePID, "stat"), 4096)
+	if err != nil {
+		return "", err
+	}
+	pane := statFields(raw)
+	if len(pane) < 20 {
+		return "", errors.New("invalid pane process state")
+	}
+	entries, err := client.ReadDir(procRoot)
+	if err != nil {
+		return "", err
+	}
+	directories := map[string]bool{}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := strconv.ParseUint(entry.Name(), 10, 32); err != nil {
+			continue
+		}
+		root := path.Join(procRoot, entry.Name())
+		stat, err := read(path.Join(root, "stat"), 4096)
+		fields := statFields(stat)
+		if err != nil || len(fields) < 20 || fields[4] != pane[4] || fields[2] != pane[5] {
+			continue
+		}
+		command, err := read(path.Join(root, "cmdline"), 64<<10)
+		processCLI, _ := transcriptCLIArgs(command)
+		if err != nil || processCLI != cli {
+			continue
+		}
+		cwd, err := client.ReadLink(path.Join(root, "cwd"))
+		if err != nil || !path.IsAbs(cwd) {
+			continue
+		}
+		directories[path.Clean(cwd)] = true
+	}
+	if len(directories) != 1 {
+		return "", errors.New("foreground CLI directory unavailable")
+	}
+	for directory := range directories {
+		return directory, nil
+	}
+	return "", errors.New("foreground CLI directory unavailable")
+}
+
+// newestDirectoryTranscript picks the resume record a foreground CLI is
+// writing when its descriptors cannot be inspected. Callers may only use it
+// after proving this pane runs exactly one such CLI in that directory.
+func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, cli, directory string, started time.Time) (string, error) {
+	if cli != "codex" && cli != "claude" {
+		return "", errors.New("CLI 会话目录回退仅适用于 Codex 与 Claude Code")
+	}
+	root, depth := path.Join(home, ".codex/sessions"), 3
+	if cli == "claude" {
+		root, depth = path.Join(home, ".claude/projects"), 2
+	}
+	type candidate struct {
+		path     string
+		modified int64
+	}
+	found := []candidate{}
+	_ = walkRemoteFiles(ctx, client, root, depth, func(name string, size, modified int64) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if size <= 0 || !strings.HasSuffix(name, ".jsonl") {
+			return true
+		}
+		found = append(found, candidate{name, modified})
+		return true
+	})
+	if len(found) == 0 {
+		return "", errAITranscriptPending
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].modified > found[j].modified })
+	matched := []candidate{}
+	unreadable := false
+	for _, item := range found {
+		ok, err := aiTranscriptFileMatches(client, item.path, cli, directory, "")
+		if err != nil {
+			unreadable = true
+		}
+		if err == nil && ok {
+			matched = append(matched, item)
+		}
+	}
+	if len(matched) == 0 {
+		// A freshly started CLI has no record for this directory yet; the
+		// first prompt creates it. A record that could not be parsed keeps the
+		// ambiguity error so a half-read identity is never read out.
+		if !unreadable {
+			return "", errAITranscriptPending
+		}
+		return "", errors.New("CLI 会话记录与当前目录不匹配")
+	}
+	if len(matched) == 1 {
+		return matched[0].path, nil
+	}
+	// Several sessions share one directory. Only a record created after this
+	// CLI process started can belong to it; older sessions stayed untouched.
+	if !started.IsZero() {
+		live := []candidate{}
+		for _, item := range matched {
+			if !time.Unix(0, item.modified).Before(started.Add(-2 * time.Minute)) {
+				live = append(live, item)
+			}
+		}
+		if len(live) == 1 {
+			return live[0].path, nil
+		}
+	}
+	// Without a start time, only a record still being appended right now is
+	// attributable to the running CLI.
+	if time.Since(time.Unix(0, matched[0].modified)) < 15*time.Minute {
+		return matched[0].path, nil
+	}
+	return "", errors.New("当前目录有多个 CLI 会话记录，请先 resume 到具体会话")
 }
 
 // resolveAIProcessTranscript binds a record to a foreground CLI, never to cwd
@@ -278,6 +498,17 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 		return "", err
 	}
 	records := map[string]bool{}
+	// One CLI can be a process tree (node shim plus the native binary). They
+	// share the pane's foreground process group, which is the job the terminal
+	// is showing, so count groups rather than individual processes.
+	foregroundGroups := map[string]bool{}
+	foreground := 0
+	// /proc/<pid> carries the process start time in its inode timestamps.
+	// The newest start in the foreground group is when the CLI was launched.
+	var started time.Time
+	// A CLI that holds a resume file open read-only is not the writer; the
+	// fallback below must stay off so that ambiguity is still reported.
+	described := 0
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -318,6 +549,13 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 		if err != nil || path.Clean(cwd) != path.Clean(directory) {
 			continue
 		}
+		if !foregroundGroups[fields[2]] {
+			foregroundGroups[fields[2]] = true
+			foreground++
+		}
+		if info, statErr := client.Stat(root); statErr == nil && info.ModTime().After(started) {
+			started = info.ModTime()
+		}
 		fds, err := client.ReadDir(path.Join(root, "fd"))
 		if err != nil {
 			continue
@@ -327,16 +565,27 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 		if cli == "claude" {
 			storage = path.Join(home, ".claude/projects")
 		}
+		if cli == "agy" {
+			// Antigravity keeps an exclusive presence lock per live session.
+			// The lock path is the exact session identity, unlike its shared
+			// transcript file name.
+			storage = path.Join(home, ".gemini/antigravity-cli/presence")
+		}
 		for _, fd := range fds {
 			target, err := client.ReadLink(path.Join(root, "fd", fd.Name()))
-			if err == nil && strings.HasPrefix(target, storage+"/") && strings.HasSuffix(target, ".jsonl") && path.Clean(target) == target {
+			if err == nil && strings.HasPrefix(target, storage+"/") && path.Clean(target) == target && transcriptFDTarget(target, cli) {
+				described++
 				info, infoErr := read(path.Join(root, "fdinfo", fd.Name()), 4096)
 				if infoErr != nil || !transcriptFDWritable(info) {
 					continue
 				}
 				// Check the descriptor still names the inspected file after fdinfo.
 				if current, linkErr := client.ReadLink(path.Join(root, "fd", fd.Name())); linkErr == nil && current == target {
-					found = append(found, target)
+					if cli == "agy" {
+						found = append(found, agyTranscriptPath(home, strings.TrimSuffix(path.Base(target), ".lock")))
+					} else {
+						found = append(found, target)
+					}
 				}
 			}
 		}
@@ -350,10 +599,34 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 			records[name] = true
 		}
 	}
+	// Codex 0.174 appends resume records with short-lived descriptors, so a
+	// running turn can own no open .jsonl at all. When this pane holds exactly
+	// one foreground CLI in the given directory, the newest record matching
+	// that directory is the one it is writing; no other process in this pane
+	// can be appending there.
+	if len(records) == 0 && foreground == 1 && described == 0 {
+		if cli == "agy" {
+			// A fresh Antigravity TUI holds no presence lock until its first
+			// prompt creates the session. That is an empty conversation, not an
+			// unknown identity.
+			return "", errAITranscriptPending
+		}
+		name, pickErr := newestDirectoryTranscript(ctx, client, home, cli, directory, started)
+		if pickErr == nil {
+			return name, nil
+		}
+		// No record in this directory is a pending first prompt, not ambiguity.
+		if errors.Is(pickErr, errAITranscriptPending) {
+			return "", errAITranscriptPending
+		}
+	}
 	if len(records) != 1 {
 		message := "无法唯一定位当前终端前台 CLI 打开的可写会话记录，不会读取其他会话"
 		if cli == "codex" {
 			message += "；可使用 codex resume <具体会话ID> 后重试"
+		}
+		if cli == "agy" {
+			message = "无法确认当前终端里 Antigravity 的会话身份，不会读取其他会话"
 		}
 		return "", errors.New(message)
 	}
@@ -396,13 +669,17 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 			return cached, nil
 		}
 	}
-	tail, readErr := readAITranscriptTail(client, cached.path, cli)
+	tail, readErr := readAITranscriptTail(client, cached.path, cli, aiTranscriptStateScanBytes)
 	if readErr != nil {
 		return cached, readErr
 	}
 	cached.messages, cached.size, cached.consumed = tail.messages, tail.size, tail.consumed
 	cached.modified, cached.checked = tail.modified, time.Now()
-	cached.state = tail.state
+	// A tail window without any boundary record must not erase the last state
+	// the client was told about; only a real boundary closes a turn.
+	if tail.state != aiTurnUnknown {
+		cached.state = tail.state
+	}
 	cached.resolved = time.Now()
 	return cached, nil
 }
@@ -420,7 +697,7 @@ type aiTranscriptRead struct {
 // readAITranscriptTail reads the newest part of a transcript. Resume files grow
 // to hundreds of megabytes, so the head of a file is the oldest conversation
 // and must never drive the live view.
-func readAITranscriptTail(client *sftp.Client, name, cli string) (aiTranscriptRead, error) {
+func readAITranscriptTail(client *sftp.Client, name, cli string, stateScan int64) (aiTranscriptRead, error) {
 	info, err := client.Stat(name)
 	if err != nil {
 		return aiTranscriptRead{}, err
@@ -434,11 +711,79 @@ func readAITranscriptTail(client *sftp.Client, name, cli string) (aiTranscriptRe
 	if readErr != nil {
 		return aiTranscriptRead{size: size, modified: info.ModTime().UnixNano()}, readErr
 	}
+	// A turn can print megabytes of tool output after the newest user or
+	// assistant message. An empty window would look like an empty conversation,
+	// so widen the read before giving up on it.
+	if len(read.messages) == 0 && start > 0 {
+		wideStart := size - stateScan
+		if wideStart < 0 {
+			wideStart = 0
+		}
+		if wideStart < start {
+			if wide, wideErr := readAITranscriptWindow(client, name, wideStart, size, cli); wideErr == nil && len(wide.messages) > 0 {
+				read = wide
+			}
+		}
+	}
 	if len(read.messages) > aiTranscriptLimitLines {
 		read.messages = read.messages[len(read.messages)-aiTranscriptLimitLines:]
 	}
+	if read.state == aiTurnUnknown {
+		read.state = newestAITurnState(client, name, cli, size, stateScan)
+	}
 	read.size, read.modified = size, info.ModTime().UnixNano()
 	return read, nil
+}
+
+// newestAITurnState walks backwards from the end of the file to the newest
+// turn boundary a CLI wrote, spending at most limit bytes. It is what makes the
+// reported state live: a running turn stays "running" even after it printed
+// more than the message window, and a finished turn returns "idle" as soon as
+// its completion record lands.
+func newestAITurnState(client *sftp.Client, name, cli string, size, limit int64) aiTurnState {
+	if size <= 0 {
+		return aiTurnUnknown
+	}
+	file, err := client.Open(name)
+	if err != nil {
+		return aiTurnUnknown
+	}
+	defer file.Close()
+	const chunk = 256 << 10
+	end, scanned := size, int64(0)
+	for end > 0 && scanned < limit {
+		start := end - chunk
+		if start < 0 {
+			start = 0
+		}
+		if scanned+end-start > limit {
+			start = end - (limit - scanned)
+		}
+		scanned += end - start
+		data := make([]byte, end-start)
+		if _, err := file.ReadAt(data, start); err != nil && err != io.EOF {
+			return aiTurnUnknown
+		}
+		lines := bytes.Split(data, []byte("\n"))
+		if start > 0 {
+			// The first slice continues a record that began before start.
+			lines = lines[1:]
+		}
+		for index := len(lines) - 1; index >= 0; index-- {
+			if len(lines[index]) == 0 {
+				continue
+			}
+			var parsed map[string]any
+			if json.Unmarshal(lines[index], &parsed) != nil {
+				continue
+			}
+			if state := aiTurnStateForRecord(parsed, cli); state != aiTurnUnknown {
+				return state
+			}
+		}
+		end = start
+	}
+	return aiTurnUnknown
 }
 
 // readAITranscriptWindow parses complete JSONL records in [start, end) and
@@ -496,6 +841,9 @@ func transcriptCLIArgs(command string) (string, []string) {
 	base := strings.TrimSuffix(path.Base(tokens[0]), ".exe")
 	if base == "codex" || base == "claude" {
 		return base, tokens[1:]
+	}
+	if base == "agy" || base == "antigravity" {
+		return "agy", tokens[1:]
 	}
 	if (base == "node" || base == "nodejs") && len(tokens) >= 2 && !strings.HasPrefix(tokens[1], "-") {
 		for _, cli := range []string{"codex", "claude"} {
@@ -683,6 +1031,34 @@ func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
 }
 
 func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMessage {
+	if cli == "agy" {
+		stamp := stringValue(record["created_at"])
+		index := 0
+		if value, ok := record["step_index"].(float64); ok {
+			index = int(value)
+		}
+		switch stringValue(record["type"]) {
+		case "USER_INPUT":
+			text := agyUserText(stringValue(record["content"]))
+			if !visibleUserText(text) {
+				return nil
+			}
+			return []aiTranscriptMessage{{ID: "agy:user:" + strconv.Itoa(index), Role: "user", Content: text, Timestamp: stamp}}
+		case "PLANNER_RESPONSE":
+			text := strings.TrimSpace(stringValue(record["content"]))
+			if !visibleUserText(text) {
+				return nil
+			}
+			tokens := 0
+			for _, key := range []string{"input_tokens", "output_tokens", "cache_read_tokens"} {
+				if value, ok := record[key].(float64); ok {
+					tokens += int(value)
+				}
+			}
+			return []aiTranscriptMessage{{ID: "agy:" + strconv.Itoa(index), Role: "assistant", Content: text, Timestamp: stamp, Model: stringValue(record["model"]), Tokens: tokens}}
+		}
+		return nil
+	}
 	if cli == "codex" {
 		payload, _ := record["payload"].(map[string]any)
 		switch record["type"] {
@@ -757,6 +1133,24 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 // closes a turn on an assistant message whose stop_reason is end_turn, while
 // tool_use keeps the same turn running.
 func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
+	if cli == "agy" {
+		switch stringValue(record["type"]) {
+		case "USER_INPUT":
+			return aiTurnRunning
+		case "PLANNER_RESPONSE":
+			if calls, ok := record["tool_calls"].([]any); ok && len(calls) > 0 {
+				return aiTurnRunning
+			}
+			if stringValue(record["status"]) == "RUNNING" {
+				return aiTurnRunning
+			}
+			return aiTurnIdle
+		case "GENERIC":
+			// Tool execution and its output belong to the open turn.
+			return aiTurnRunning
+		}
+		return aiTurnUnknown
+	}
 	if cli == "codex" {
 		if stringValue(record["type"]) != "event_msg" {
 			return aiTurnUnknown
@@ -791,6 +1185,13 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 			return aiTurnRunning
 		}
 	case "user":
+		message, _ := record["message"].(map[string]any)
+		// Slash commands such as /effort and /model are stored as user
+		// records too. They are local actions, not prompts, so they must not
+		// leave the turn marked running until the next assistant reply.
+		if text := transcriptText(message["content"], "user"); strings.TrimSpace(text) != "" && !visibleUserText(text) {
+			return aiTurnUnknown
+		}
 		return aiTurnRunning
 	}
 	return aiTurnUnknown

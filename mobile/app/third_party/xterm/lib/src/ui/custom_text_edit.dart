@@ -54,6 +54,20 @@ class CustomTextEdit extends StatefulWidget {
 class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   TextInputConnection? _connection;
 
+  /// Text already forwarded to the terminal for the shadow field.
+  ///
+  /// Android IMEs commit in two shapes: Gboard collapses the composing region
+  /// when a candidate is picked, while Sogou and MIUI keep the composing
+  /// region anchored on characters they have already produced. Comparing the
+  /// committed prefix with what was forwarded handles both, instead of
+  /// waiting for the composing region to collapse.
+  String _forwarded = '';
+
+  /// Field content replaced by the sentinel in the previous update. Some IMEs
+  /// echo that buffer one more time; forwarding it again would duplicate the
+  /// committed Chinese text in the terminal.
+  String? _resetFrom;
+
   @override
   void initState() {
     widget.focusNode.addListener(_onFocusChange);
@@ -113,6 +127,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
   void setEditingState(TextEditingValue value) {
     _currentEditingState = value;
+    _forwarded = '';
+    _resetFrom = null;
     _connection?.setEditingState(value);
   }
 
@@ -164,10 +180,12 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
         inputAction: widget.inputAction,
         keyboardAppearance: widget.keyboardAppearance,
         autocorrect: false,
-        enableSuggestions: false,
-        // Jeex Terminal: incognito/secure mode blocks CJK candidates on
-        // several Android IMEs. Keep command suggestions off, but allow the
-        // keyboard to keep its normal composing state.
+        // Both flags have to stay permissive for CJK input. Android maps
+        // enableSuggestions: false to TYPE_TEXT_FLAG_NO_SUGGESTIONS, which
+        // hides the candidate bar of Gboard, Sogou and MIUI Chinese IMEs, and
+        // enableIMEPersonalizedLearning: false turns the field into a
+        // "secure" field that opens the system safe keyboard.
+        enableSuggestions: true,
         enableIMEPersonalizedLearning: true,
       );
 
@@ -177,6 +195,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
 
       // setEditableRect(Rect.zero, Rect.zero);
 
+      _forwarded = '';
+      _resetFrom = null;
       _connection!.setEditingState(_initEditingState);
     }
   }
@@ -214,36 +234,66 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   void updateEditingValue(TextEditingValue value) {
     _currentEditingState = value;
 
-    // Get input after composing is done
-    if (!_currentEditingState.composing.isCollapsed) {
-      final text = _currentEditingState.text;
-      final composingText = _currentEditingState.composing.textInside(text);
-      widget.onComposing(composingText);
+    final sentinel = _initEditingState.text;
+    final raw = value.text;
+
+    if (raw == _resetFrom) {
+      _resetFrom = null;
+      return;
+    }
+    _resetFrom = null;
+
+    // Backspace on an empty field arrives as a text shorter than the
+    // sentinel: '  ' -> ' ' -> ''. Measured any other way it looks like a
+    // typed space.
+    if (widget.deleteDetection &&
+        raw.length < sentinel.length &&
+        sentinel.startsWith(raw)) {
+      _forwarded = '';
+      widget.onComposing(null);
+      widget.onDelete();
       return;
     }
 
-    widget.onComposing(null);
+    final offset = raw.startsWith(sentinel) ? sentinel.length : 0;
+    final rest = raw.substring(offset);
+    final composing = value.composing;
+    final composingActive = composing.isValid &&
+        !composing.isCollapsed &&
+        composing.end <= raw.length;
+    final boundary = composingActive
+        ? (composing.start - offset).clamp(0, rest.length)
+        : rest.length;
 
-    // IMEs differ in how they hand the field back. Most append the committed
-    // text after the sentinel, some replace the whole field (which dropped or
-    // "deleted" CJK commits when measured by raw length), and backspace
-    // arrives as a text shorter than the sentinel.
-    final sentinel = _initEditingState.text;
-    final text = _currentEditingState.text;
-    if (text.startsWith(sentinel)) {
-      final textDelta = text.substring(sentinel.length);
-      if (textDelta.isNotEmpty) {
-        widget.onInsert(textDelta);
+    // Everything the IME put before the composing region is committed text,
+    // even when the IME keeps the composing region alive afterwards.
+    final committed = rest.substring(0, boundary);
+    if (committed.startsWith(_forwarded)) {
+      final delta = committed.substring(_forwarded.length);
+      if (delta.isNotEmpty) widget.onInsert(delta);
+    } else if (_forwarded.startsWith(committed)) {
+      // The IME took characters back; mirror the deletion so the remote line
+      // keeps matching what the field shows.
+      for (var index = 0;
+          index < _forwarded.length - committed.length;
+          index++) {
+        widget.onDelete();
       }
-    } else if (sentinel.startsWith(text)) {
-      widget.onDelete();
     } else {
-      widget.onInsert(text);
+      // The IME replaced the whole field instead of appending after the
+      // sentinel. Its committed prefix is still new input.
+      widget.onInsert(committed);
     }
+    _forwarded = committed;
 
-    // Reset editing state if composing is done
-    if (_currentEditingState.composing.isCollapsed &&
-        _currentEditingState.text != _initEditingState.text) {
+    final composingText = composingActive ? rest.substring(boundary) : '';
+    widget.onComposing(composingText.isEmpty ? null : composingText);
+
+    // Collapse the shadow field once a commit is complete so the sentinel
+    // keeps detecting backspace and the buffer cannot grow without bound.
+    if (!composingActive && rest.isNotEmpty && hasInputConnection) {
+      _forwarded = '';
+      _resetFrom = raw;
       _connection!.setEditingState(_initEditingState);
     }
   }

@@ -372,7 +372,9 @@ class TerminalViewState extends State<TerminalView> {
   }
 
   void _onInsert(String text) {
-    final key = charToTerminalKey(text.trim());
+    // Only a single character maps to a key. Trimming here used to swallow the
+    // space that Chinese and English keyboards append after a commit.
+    final key = text.length == 1 ? charToTerminalKey(text) : null;
 
     // On mobile platforms there is no guarantee that virtual keyboard will
     // generate hardware key events. So we need first try to send the key

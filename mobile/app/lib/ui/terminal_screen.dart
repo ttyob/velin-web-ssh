@@ -48,6 +48,10 @@ class _TerminalScreenState extends State<TerminalScreen>
   late final SessionController terminal;
   final draft = TextEditingController();
   final focus = FocusNode();
+
+  /// Enter runs the draft unless the user prefers a literal newline, which is
+  /// how the desktop and web clients behave.
+  late bool _enterSends;
   Timer? _save;
   bool _recovering = false, uploading = false, expanded = false;
   bool inputOpen = false, immersive = false;
@@ -92,6 +96,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     draft.text =
         widget.initialDraft ?? widget.preferences.getString(draftKey) ?? '';
     inputOpen = widget.initialDraft != null;
+    _enterSends = widget.preferences.getBool('mobile.enterToSend') ?? true;
     draft.addListener(() {
       _save?.cancel();
       _save = Timer(const Duration(milliseconds: 350), _persist);
@@ -281,8 +286,21 @@ class _TerminalScreenState extends State<TerminalScreen>
 
   Future<void> _submitDraft({required bool submit}) async {
     if (draft.value.composing.isValid && !draft.value.composing.isCollapsed) {
-      notice(context, '请先确认输入法候选文字');
-      return;
+      // Sogou and MIUI keep the composing region alive on characters they
+      // already produced. Refusing to send left Chinese input stuck on the
+      // send button, so commit a CJK composition locally instead. A pinyin
+      // buffer that is still Latin asks the user to pick a candidate first.
+      final composing = draft.value.composing.textInside(draft.text);
+      if (!RegExp(
+        r'[\u2E80-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]',
+      ).hasMatch(composing)) {
+        notice(context, '请先确认输入法候选文字');
+        return;
+      }
+      draft.value = TextEditingValue(
+        text: draft.text,
+        selection: TextSelection.collapsed(offset: draft.text.length),
+      );
     }
     if (!terminal.canInput) {
       notice(context, '请先接管并等待终端同步完成');
@@ -311,8 +329,7 @@ class _TerminalScreenState extends State<TerminalScreen>
     if (!mounted ||
         !terminal.canInput ||
         connection != terminal.connectionGeneration ||
-        draft.text != text ||
-        (draft.value.composing.isValid && !draft.value.composing.isCollapsed)) {
+        draft.text != text) {
       return;
     }
     try {
@@ -1073,6 +1090,12 @@ class _TerminalScreenState extends State<TerminalScreen>
       if (action == 'paste') await _submit(submit: false);
       if (action == 'expand') setState(() => expanded = !expanded);
       if (action == 'keys') await _shortcuts();
+      if (action == 'enter') {
+        setState(() => _enterSends = !_enterSends);
+        unawaited(
+          widget.preferences.setBool('mobile.enterToSend', _enterSends),
+        );
+      }
     },
     itemBuilder: (_) => [
       PopupMenuItem(
@@ -1087,6 +1110,19 @@ class _TerminalScreenState extends State<TerminalScreen>
       ),
       PopupMenuItem(value: 'expand', child: Text(expanded ? '收起长文本' : '展开长文本')),
       const PopupMenuItem(value: 'keys', child: Text('终端快捷键')),
+      PopupMenuItem(
+        value: 'enter',
+        child: Row(
+          children: [
+            Icon(
+              _enterSends ? Icons.check_rounded : Icons.remove_rounded,
+              size: 16,
+            ),
+            const SizedBox(width: 8),
+            const Text('回车直接发送'),
+          ],
+        ),
+      ),
     ],
   );
 
@@ -1138,9 +1174,15 @@ class _TerminalScreenState extends State<TerminalScreen>
                         .clamp(1, expanded ? 8 : 3),
                 style: const TextStyle(fontSize: 14, height: 1.5),
                 keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
+                textInputAction: _enterSends
+                    ? TextInputAction.send
+                    : TextInputAction.newline,
+                onSubmitted: _enterSends ? (_) => _submit() : null,
                 autocorrect: false,
-                enableSuggestions: false,
+                // Android turns enableSuggestions: false into
+                // TYPE_TEXT_FLAG_NO_SUGGESTIONS, and Chinese IMEs then never
+                // show the candidate bar, so the field only accepts letters.
+                enableSuggestions: true,
                 smartDashesType: SmartDashesType.disabled,
                 smartQuotesType: SmartQuotesType.disabled,
                 decoration: InputDecoration(

@@ -85,6 +85,18 @@ public final class TerminalView extends View {
 
     private static final String LOG_TAG = "TerminalView";
 
+    // The Android client renders its own copy/paste bar, so the floating
+    // ActionMode popup would duplicate the actions and cover the transcript.
+    private boolean mTextSelectionActionModeEnabled = true;
+
+    public void setTextSelectionActionModeEnabled(boolean enabled) {
+        mTextSelectionActionModeEnabled = enabled;
+    }
+
+    public boolean isTextSelectionActionModeEnabled() {
+        return mTextSelectionActionModeEnabled;
+    }
+
     public TerminalView(Context context, AttributeSet attributes) { // NO_UCD (unused code)
         super(context, attributes);
         mGestureRecognizer = new GestureAndScaleRecognizer(context, new GestureAndScaleRecognizer.Listener() {
@@ -1190,6 +1202,64 @@ public final class TerminalView extends View {
     private void renderTextSelection() {
         if (mTextSelectionCursorController != null)
             mTextSelectionCursorController.render();
+    }
+
+    /** Text of the currently visible screen, used by the mobile copy action. */
+    public String getVisibleText() {
+        return mEmulator == null ? "" : getText().toString();
+    }
+
+    /** Currently selected text, empty when no selection is active. */
+    public String getSelectedText() {
+        if (mEmulator == null || mTextSelectionCursorController == null || !mTextSelectionCursorController.isActive()) return "";
+        int[] sel = new int[4];
+        mTextSelectionCursorController.getSelectors(sel);
+        // getSelectors returns y1, y2, x1, x2.
+        return mEmulator.getSelectedText(sel[2], sel[0], sel[3], sel[1]).trim();
+    }
+
+    /** Start text selection at the center of the view (mobile dock action). */
+    public void startTextSelectionAtCenter() {
+        if (mEmulator == null || mRenderer == null) return;
+        // The exact center often lands on a blank line (TUIs pad their chrome),
+        // which would start an empty selection. Walk outwards until a cell with
+        // text is found so the handles immediately frame a real word.
+        int rows = mEmulator.mRows, cols = mEmulator.mColumns;
+        int centerRow = rows / 2, centerCol = cols / 2;
+        int targetRow = -1, targetCol = -1;
+        com.termux.terminal.TerminalBuffer screen = mEmulator.getScreen();
+        for (int radius = 0; radius < rows && targetRow < 0; radius++) {
+            for (int direction = 0; direction < 2 && targetRow < 0; direction++) {
+                int row = centerRow + (direction == 0 ? radius : -radius);
+                if (row < 0 || row >= rows) continue;
+                for (int dc = 0; dc < cols; dc++) {
+                    for (int columnDirection = 0; columnDirection < 2; columnDirection++) {
+                        int col = centerCol + (columnDirection == 0 ? dc : -dc);
+                        if (col < 0 || col >= cols) continue;
+                        String cell = screen.getSelectedText(col, row, col, row);
+                        if (cell != null && !cell.trim().isEmpty()) {
+                            targetRow = row;
+                            targetCol = col;
+                            break;
+                        }
+                    }
+                    if (targetRow >= 0) break;
+                }
+            }
+        }
+        if (targetRow < 0) {
+            targetRow = centerRow;
+            targetCol = centerCol;
+        }
+        float x = (targetCol + 0.5f) * mRenderer.mFontWidth;
+        float y = targetRow * mRenderer.mFontLineSpacing + mRenderer.mFontLineSpacingAndAscent + 1;
+        long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+        try {
+            startTextSelectionMode(event);
+        } finally {
+            event.recycle();
+        }
     }
 
     public boolean isSelectingText() {

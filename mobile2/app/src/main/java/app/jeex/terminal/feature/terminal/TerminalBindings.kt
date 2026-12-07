@@ -30,6 +30,7 @@ class TerminalBindings(private val context: Context) :
     var zoomTerminal: (Float) -> Unit = {}
     var onTapped: () -> Unit = {}
     var onScreenUpdate: () -> Unit = {}
+    var onCopyModeChanged: (Boolean) -> Unit = {}
 
     private val clipboard: ClipboardManager?
         get() = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -128,7 +129,9 @@ class TerminalBindings(private val context: Context) :
 
     override fun isTerminalViewSelected(): Boolean = true
 
-    override fun copyModeChanged(copyMode: Boolean) {}
+    override fun copyModeChanged(copyMode: Boolean) {
+        onCopyModeChanged(copyMode)
+    }
 
     override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: RemoteTerminalSession?): Boolean = false
 

@@ -46,7 +46,11 @@ public class TextSelectionCursorController implements CursorController {
         mStartHandle.positionAtCursor(mSelX1, mSelY1, true);
         mEndHandle.positionAtCursor(mSelX2 + 1, mSelY2, true);
 
-        setActionModeCallBacks();
+        if (terminalView.isTextSelectionActionModeEnabled()) {
+            setActionModeCallBacks();
+        } else {
+            mActionMode = null;
+        }
         mShowStartTime = System.currentTimeMillis();
         mIsSelectingText = true;
     }

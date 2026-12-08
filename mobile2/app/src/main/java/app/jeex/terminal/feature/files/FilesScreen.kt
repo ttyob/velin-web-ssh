@@ -7,6 +7,8 @@ import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +16,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -74,15 +80,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.jeex.terminal.core.model.RemoteEntry
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
+import app.jeex.terminal.ui.theme.LocalAppBackground
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -300,26 +311,40 @@ fun FilesScreen(
 
     BackHandler { if (path.isEmpty() || path == "/") onBack() else scope.launch { load(parent) } }
 
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val hasBg = LocalAppBackground.current.hasImage
+    val containerBg = if (hasBg) Color.Transparent else MaterialTheme.colorScheme.background
+    val baseCardColor = if (isLight) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbar) },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = containerBg,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = containerBg,
                 ),
                 title = {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            hostName.ifBlank { "文件" },
+                            text = hostName.ifBlank { "文件" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            shown.size.toString() + " 项",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "${shown.size} 项 · ${sortMode.label.removePrefix("按").removeSuffix("排序")}",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -331,101 +356,160 @@ fun FilesScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        searchOpen = !searchOpen
-                        if (!searchOpen) searchQuery = ""
-                    }) {
-                        Icon(Icons.Rounded.Search, contentDescription = "搜索文件")
-                    }
-                    IconButton(onClick = { showHidden = !showHidden }) {
-                        Icon(
-                            if (showHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (showHidden) "隐藏隐藏文件" else "显示隐藏文件",
+                    Row(
+                        modifier = Modifier.padding(end = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FileTopAction(
+                            icon = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchOpen) "关闭搜索" else "搜索文件",
+                            active = searchOpen,
+                            onClick = {
+                                searchOpen = !searchOpen
+                                if (!searchOpen) searchQuery = ""
+                            },
                         )
-                    }
-                    Box {
-                        IconButton(onClick = { overflow = true }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
+                        Box {
+                            FileTopAction(
+                                icon = Icons.Rounded.MoreVert,
+                                contentDescription = "更多",
+                                onClick = { overflow = true },
+                            )
+                            DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("新建目录") },
+                                    leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
+                                    onClick = {
+                                        overflow = false
+                                        draft = ""
+                                        creating = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("上传文件") },
+                                    leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
+                                    onClick = {
+                                        overflow = false
+                                        uploadLauncher.launch(arrayOf("*/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (showHidden) "隐藏隐藏文件" else "显示隐藏文件") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (showHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        overflow = false
+                                        showHidden = !showHidden
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("刷新") },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        overflow = false
+                                        scope.launch { load(path, quiet = true) }
+                                    },
+                                )
+                            }
                         }
-                        DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
-                            DropdownMenuItem(
-                                text = { Text("新建目录") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
-                                },
-                                onClick = {
-                                    overflow = false
-                                    draft = ""
-                                    creating = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("上传文件") },
-                                leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
-                                onClick = {
-                                    overflow = false
-                                    uploadLauncher.launch(arrayOf("*/*"))
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    val next = FileSort.entries[(sortMode.ordinal + 1) % FileSort.entries.size]
-                                    Text(sortMode.label + " → " + next.label.removePrefix("按").removeSuffix("排序"))
-                                },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null) },
-                                onClick = {
-                                    overflow = false
-                                    sortMode = FileSort.entries[(sortMode.ordinal + 1) % FileSort.entries.size]
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("刷新") },
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-                                onClick = {
-                                    overflow = false
-                                    scope.launch { load(path, quiet = true) }
-                                },
-                            )
-                        }
-                    }
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
+                        FileTopAction(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            onClick = onBack,
+                        )
                     }
                 },
             )
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
+        Column(
+            Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .navigationBarsPadding(),
+        ) {
             if (searchOpen) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索当前目录文件名…", maxLines = 1) },
-                    singleLine = true,
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
-                            }
-                        }
-                    },
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 8.dp)
+                        .height(40.dp),
                     shape = RoundedCornerShape(12.dp),
-                )
+                    color = cardColor,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "搜索当前目录文件名…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    maxLines = 1,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(24.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "清空搜索",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            // Breadcrumb bar: tap any ancestor segment to jump directly.
-            Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+
+            // Breadcrumb card
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cardColor,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
                         onClick = { if (path.isNotEmpty() && path != "/") scope.launch { load(parent) } },
                         enabled = path.isNotEmpty() && path != "/",
+                        modifier = Modifier.size(34.dp),
                     ) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级")
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级", modifier = Modifier.size(18.dp))
                     }
                     Row(
                         modifier = Modifier
@@ -450,12 +534,12 @@ fun FilesScreen(
                                     .clickable(enabled = !isLast) {
                                         scope.launch { load(crumb.fullPath) }
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                                    .padding(horizontal = 4.dp, vertical = 7.dp),
                             )
                             if (!isLast && crumb.label != "/") {
                                 Text(
                                     text = "›",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                     style = MaterialTheme.typography.labelMedium,
                                     modifier = Modifier.padding(horizontal = 1.dp),
                                 )
@@ -464,7 +548,47 @@ fun FilesScreen(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+            // Quick action pill strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FileQuickPill(
+                    icon = Icons.Rounded.Upload,
+                    label = "上传",
+                    active = false,
+                    cardColor = cardColor,
+                    onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                )
+                FileQuickPill(
+                    icon = Icons.Rounded.CreateNewFolder,
+                    label = "新建目录",
+                    active = false,
+                    cardColor = cardColor,
+                    onClick = { draft = ""; creating = true },
+                )
+                FileQuickPill(
+                    icon = Icons.AutoMirrored.Rounded.Sort,
+                    label = sortMode.label.removePrefix("按"),
+                    active = sortMode != FileSort.Name,
+                    cardColor = cardColor,
+                    onClick = {
+                        sortMode = FileSort.entries[(sortMode.ordinal + 1) % FileSort.entries.size]
+                    },
+                )
+                FileQuickPill(
+                    icon = if (showHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    label = if (showHidden) "含隐藏文件" else "隐藏点文件",
+                    active = showHidden,
+                    cardColor = cardColor,
+                    onClick = { showHidden = !showHidden },
+                )
+            }
 
             Box(Modifier.fillMaxSize()) {
                 when {
@@ -480,11 +604,13 @@ fun FilesScreen(
                     ) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(shown, key = { it.path.ifEmpty { it.name } }) { entry ->
                                 FileRow(
                                     entry = entry,
+                                    cardColor = cardColor,
                                     onClick = {
                                         if (entry.directory) {
                                             scope.launch { load(entry.path.ifEmpty { join(entry.name) }) }
@@ -501,11 +627,13 @@ fun FilesScreen(
                 if (busy) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        shadowElevation = 6.dp,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -605,7 +733,7 @@ fun FilesScreen(
                         archive(entry, "extract")
                     }
                 }
-                SheetAction(Icons.Rounded.Delete, "删除") {
+                SheetAction(Icons.Rounded.Delete, "删除", destructive = true) {
                     deleting = entry
                     actionsFor = null
                 }
@@ -724,49 +852,140 @@ fun FilesScreen(
 }
 
 @Composable
-private fun FileRow(entry: RemoteEntry, onClick: () -> Unit, onMore: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun FileTopAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(11.dp),
+        color = if (active) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        },
+        contentColor = if (active) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier.size(34.dp),
     ) {
-        RemoteFileIcon(
-            entryName = entry.name,
-            directory = entry.directory,
-            symlink = entry.symlink,
-        )
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(
-                entry.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (entry.directory) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun FileQuickPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    cardColor: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else cardColor,
+        border = BorderStroke(
+            1.dp,
+            if (active) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            },
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp),
             )
             Text(
-                text = if (entry.directory) {
-                    "文件夹"
-                } else {
-                    listOfNotNull(
-                        formatSize(entry.size),
-                        entry.modifiedAt.takeIf { it.isNotBlank() }?.replace('T', ' ')?.take(16),
-                    ).joinToString(" · ")
-                },
+                text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        IconButton(onClick = onMore) {
-            Icon(
-                Icons.Rounded.MoreVert,
-                contentDescription = "文件操作",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+    }
+}
+
+@Composable
+private fun FileRow(
+    entry: RemoteEntry,
+    cardColor: Color,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(13.dp),
+        color = cardColor,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RemoteFileIcon(
+                entryName = entry.name,
+                directory = entry.directory,
+                symlink = entry.symlink,
             )
+            Column(
+                modifier = Modifier.weight(1f).padding(start = 12.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                    fontWeight = if (entry.directory) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (entry.directory) {
+                        listOfNotNull(
+                            "文件夹",
+                            entry.modifiedAt.takeIf { it.isNotBlank() }?.replace('T', ' ')?.take(16),
+                        ).joinToString(" · ")
+                    } else {
+                        listOfNotNull(
+                            formatSize(entry.size),
+                            entry.modifiedAt.takeIf { it.isNotBlank() }?.replace('T', ' ')?.take(16),
+                        ).joinToString(" · ")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onMore,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.MoreVert,
+                    contentDescription = "文件操作",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -775,17 +994,38 @@ private fun FileRow(entry: RemoteEntry, onClick: () -> Unit, onMore: () -> Unit)
 private fun SheetAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val contentColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    val iconBg = if (destructive) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
+    }
+    val iconTint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(label, modifier = Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodyMedium)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .background(iconBg, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        }
+        Text(
+            text = label,
+            color = contentColor,
+            fontWeight = if (destructive) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.padding(start = 14.dp),
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 

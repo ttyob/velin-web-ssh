@@ -1,13 +1,17 @@
 package app.jeex.terminal.feature.settings
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,35 +29,53 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,12 +90,30 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
+import app.jeex.terminal.BuildConfig
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.security.AppLockConfig
+import app.jeex.terminal.feature.security.RelockPolicy
+import app.jeex.terminal.feature.security.canUseSystemAuth
+import app.jeex.terminal.feature.security.hashAppLockPin
+import app.jeex.terminal.feature.security.launchSystemAuth
+import app.jeex.terminal.feature.update.GITHUB_RELEASES_PAGE
+import app.jeex.terminal.feature.update.InstallLaunchResult
+import app.jeex.terminal.feature.update.UpdateInfo
+import app.jeex.terminal.feature.update.checkGitHubUpdate
+import app.jeex.terminal.feature.update.downloadApkUpdate
+import app.jeex.terminal.feature.update.formatApkSize
+import app.jeex.terminal.feature.update.installDownloadedApk
 import app.jeex.terminal.ui.theme.AppBackgroundState
+import java.io.File
 import app.jeex.terminal.ui.theme.LocalAppBackground
 import app.jeex.terminal.ui.theme.MAX_BG_SCRIM
 import app.jeex.terminal.ui.theme.MIN_BG_SCRIM
@@ -87,6 +127,16 @@ import app.jeex.terminal.ui.theme.saveAppBackgroundScrim
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private enum class SettingsPage(val title: String) {
+    Root("设置"),
+    Appearance("外观与主题"),
+    Background("应用背景图"),
+    Terminal("终端显示"),
+    Security("启动安全校验"),
+    Update("软件更新"),
+    About("关于"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -99,16 +149,53 @@ fun SettingsScreen(
     onThemePaletteChange: (ThemePalette) -> Unit,
     appBackground: AppBackgroundState,
     onAppBackgroundChange: (AppBackgroundState) -> Unit,
+    appLock: AppLockConfig,
+    onAppLockChange: (AppLockConfig) -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
     val prefs = remember {
         context.getSharedPreferences("jeex_terminal", Context.MODE_PRIVATE)
     }
+    var page by remember { mutableStateOf(SettingsPage.Root) }
     var fontSize by remember { mutableIntStateOf(prefs.getInt("fontSize", 14)) }
     var busy by remember { mutableStateOf(false) }
     var bgBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var downloadingApk by remember { mutableStateOf(false) }
+    var downloadedBytes by remember { mutableLongStateOf(0L) }
+    var totalApkBytes by remember { mutableLongStateOf(0L) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     val scope = rememberCoroutineScope()
+
+    fun runCheckUpdate() {
+        if (checkingUpdate || downloadingApk) return
+        scope.launch {
+            checkingUpdate = true
+            updateError = null
+            val result = checkGitHubUpdate(BuildConfig.VERSION_NAME)
+            checkingUpdate = false
+            result.onSuccess { info ->
+                updateInfo = info
+            }.onFailure { err ->
+                updateError = err.message ?: "检查更新失败"
+            }
+        }
+    }
+
+    LaunchedEffect(page) {
+        if (page == SettingsPage.Update && updateInfo == null && !checkingUpdate) {
+            runCheckUpdate()
+        }
+    }
+
+    BackHandler(enabled = page != SettingsPage.Root) {
+        page = SettingsPage.Root
+    }
 
     val pickBackground = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -154,23 +241,19 @@ fun SettingsScreen(
         containerColor = containerBg,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = containerBg,
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = containerBg),
                 title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "设置",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "$displayUser · $displayServer",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Text(
+                        text = page.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+                navigationIcon = {
+                    if (page != SettingsPage.Root) {
+                        IconButton(onClick = { page = SettingsPage.Root }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回设置")
+                        }
                     }
                 },
             )
@@ -181,432 +264,1097 @@ fun SettingsScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Account summary card
-            SettingsSection(title = "账户") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
-                                shape = RoundedCornerShape(13.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val initial = auth.lastUsername.trim().firstOrNull()?.uppercaseChar()
-                        if (initial != null) {
-                            Text(
-                                text = initial.toString(),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f).padding(start = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Text(
-                            text = displayUser,
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = auth.serverUrl.ifBlank { "未设置" },
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
-            // Appearance & Theme Palettes
-            SettingsSection(title = "外观与主题") {
-                Text(
-                    text = "明暗模式",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        ThemeModeSegment(
-                            mode = mode,
-                            selected = themeMode == mode,
-                            onClick = { onThemeModeChange(mode) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "主题配色",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = if (effectiveDark) "当前预览：深色" else "当前预览：浅色",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemePalette.entries.chunked(2).forEach { rowItems ->
+            when (page) {
+                SettingsPage.Root -> {
+                    // Apple-style profile header card
+                    GroupedCard {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            rowItems.forEach { palette ->
-                                PaletteCard(
-                                    palette = palette,
-                                    darkTheme = effectiveDark,
-                                    selected = themePalette == palette,
-                                    onClick = { onThemePaletteChange(palette) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (rowItems.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = "终端画布保持深色背景，保证命令输出与光标清晰可见",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                    modifier = Modifier.padding(top = 10.dp),
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 14.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                )
-
-                // App Background Image Picker
-                val bgThumb = rememberBackgroundImageBitmap(appBackground)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                RoundedCornerShape(12.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (bgThumb != null) {
-                            Image(
-                                bitmap = bgThumb,
-                                contentDescription = "当前背景图",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Image,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "应用背景图",
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = if (appBackground.hasImage) "已启用自定义壁纸" else "从相册选择图片作为全局背景",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    if (appBackground.hasImage) {
-                        Surface(
-                            onClick = {
-                                if (bgBusy) return@Surface
-                                scope.launch {
-                                    bgBusy = true
-                                    val cleared = clearAppBackground(context, appBackground.scrimAlpha)
-                                    bgBusy = false
-                                    onAppBackgroundChange(cleared)
-                                    Toast.makeText(context, "已恢复默认背景", Toast.LENGTH_SHORT).show()
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val initial = auth.lastUsername.trim().firstOrNull()?.uppercaseChar()
+                                if (initial != null) {
+                                    Text(
+                                        text = initial.toString(),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp),
+                                    )
                                 }
-                            },
-                            enabled = !bgBusy,
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "清除背景图",
-                                    modifier = Modifier.size(18.dp),
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f).padding(start = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = displayUser,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = displayServer,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
 
-                    Surface(
-                        onClick = { if (!bgBusy) pickBackground.launch("image/*") },
-                        enabled = !bgBusy,
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ) {
+                    // Group 1: Display & Personalization
+                    GroupedCard {
+                        SettingsListRow(
+                            icon = Icons.Rounded.Palette,
+                            iconBg = Color(0xFFE0528A),
+                            title = "外观与主题",
+                            value = "${themePalette.label} · ${themeMode.label}",
+                            onClick = { page = SettingsPage.Appearance },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.Image,
+                            iconBg = Color(0xFF0EA5E9),
+                            title = "应用背景图",
+                            value = if (appBackground.hasImage) "已启用" else "默认",
+                            onClick = { page = SettingsPage.Background },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.Terminal,
+                            iconBg = Color(0xFF6366F1),
+                            title = "终端显示",
+                            value = "${fontSize}sp",
+                            onClick = { page = SettingsPage.Terminal },
+                        )
+                    }
+
+                    // Group 2: Security
+                    GroupedCard {
+                        SettingsListRow(
+                            icon = Icons.Rounded.Fingerprint,
+                            iconBg = Color(0xFF10B981),
+                            title = "启动安全校验",
+                            value = if (appLock.enabled) "已开启" else "未开启",
+                            onClick = { page = SettingsPage.Security },
+                        )
+                    }
+
+                    // Group 3: Updates & About
+                    GroupedCard {
+                        SettingsListRow(
+                            icon = Icons.Rounded.SystemUpdate,
+                            iconBg = Color(0xFF3B82F6),
+                            title = "软件更新",
+                            value = when {
+                                updateInfo?.hasUpdate == true -> "发现 v${updateInfo!!.latestVersion}"
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            },
+                            onClick = { page = SettingsPage.Update },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.Info,
+                            iconBg = Color(0xFF64748B),
+                            title = "关于 Jeex Terminal",
+                            value = "v${BuildConfig.VERSION_NAME}",
+                            onClick = { page = SettingsPage.About },
+                        )
+                    }
+
+                    error?.let { message ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                        }
+                    }
+
+                    // Apple-style standalone centered destructive sign-out card
+                    GroupedCard {
                         Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !busy) {
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            api.logout()
+                                            onSignedOut()
+                                        } catch (failure: Exception) {
+                                            error = failure.message ?: "退出登录失败"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (bgBusy) {
+                            if (busy) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
+                                    modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.error,
                                 )
                             } else {
                                 Text(
-                                    text = if (appBackground.hasImage) "更换" else "选择",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = "退出登录",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
                     }
                 }
 
-                if (appBackground.hasImage) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "背景遮罩浓度",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "${(appBackground.scrimAlpha * 100f).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Slider(
-                        value = appBackground.scrimAlpha,
-                        onValueChange = { value ->
-                            onAppBackgroundChange(appBackground.copy(scrimAlpha = value))
-                        },
-                        onValueChangeFinished = {
-                            saveAppBackgroundScrim(context, appBackground.scrimAlpha)
-                        },
-                        valueRange = MIN_BG_SCRIM..MAX_BG_SCRIM,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
-            // Terminal Font Size
-            SettingsSection(title = "终端") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "终端字号",
-                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "重新打开终端生效，也可在终端内临时调整",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StepperButton(
-                            icon = Icons.Rounded.Remove,
-                            contentDescription = "减小字号",
-                            enabled = fontSize > 7,
-                            onClick = { saveFontSize(fontSize - 1) },
-                        )
-                        Text(
-                            text = "${fontSize}sp",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.width(42.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        )
-                        StepperButton(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = "增大字号",
-                            enabled = fontSize < 30,
-                            onClick = { saveFontSize(fontSize + 1) },
-                        )
-                    }
-                }
-
-                // Live terminal preview strip
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFF0E1117),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                ) {
-                    Text(
-                        text = "$displayUser@jeex:~$ ls -la",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = fontSize.coerceIn(10, 22).sp,
-                        ),
-                        color = Color(0xFFD8E6F3),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-
-            // About
-            SettingsSection(title = "关于") {
-                InfoRow("应用版本", "Jeex Terminal 0.1.0", mono = true)
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 10.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                )
-                InfoRow("服务说明", "会话、终端、AI 与文件共用现有的 Jeex 服务端接口")
-            }
-
-            error?.let { message ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ErrorOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    if (busy) return@OutlinedButton
-                    scope.launch {
-                        busy = true
-                        try {
-                            api.logout()
-                            onSignedOut()
-                        } catch (failure: Exception) {
-                            error = failure.message ?: "退出登录失败"
-                        } finally {
-                            busy = false
+                SettingsPage.Appearance -> {
+                    GroupedSection(header = "明暗模式") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ThemeMode.entries.forEach { mode ->
+                                ThemeModeSegment(
+                                    mode = mode,
+                                    selected = themeMode == mode,
+                                    onClick = { onThemeModeChange(mode) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
-                },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f),
-                    contentColor = MaterialTheme.colorScheme.error,
-                ),
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.ExitToApp,
-                        contentDescription = null,
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Text(
-                        text = "退出登录",
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
+
+                    GroupedSection(
+                        header = if (effectiveDark) "主题配色（当前预览：深色）" else "主题配色（当前预览：浅色）",
+                        footer = "终端画布保持深色背景，保证命令输出与光标清晰可见。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ThemePalette.entries.chunked(2).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    rowItems.forEach { palette ->
+                                        PaletteCard(
+                                            palette = palette,
+                                            darkTheme = effectiveDark,
+                                            selected = themePalette == palette,
+                                            onClick = { onThemePaletteChange(palette) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.Background -> {
+                    val bgThumb = rememberBackgroundImageBitmap(appBackground)
+                    GroupedSection(
+                        header = "壁纸预览",
+                        footer = "图片将压缩保存在应用私有目录，不会上传到服务器。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        RoundedCornerShape(12.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (bgThumb != null) {
+                                    Image(
+                                        bitmap = bgThumb,
+                                        contentDescription = "当前背景图",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                MaterialTheme.colorScheme.background.copy(
+                                                    alpha = appBackground.scrimAlpha,
+                                                ),
+                                            ),
+                                    )
+                                    Text(
+                                        text = "遮罩效果预览",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                } else {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Image,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(32.dp),
+                                        )
+                                        Text(
+                                            text = "尚未设置背景图",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    onClick = { if (!bgBusy) pickBackground.launch("image/*") },
+                                    enabled = !bgBusy,
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (bgBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (appBackground.hasImage) "更换图片" else "从相册选择",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (appBackground.hasImage) {
+                                    Surface(
+                                        onClick = {
+                                            if (bgBusy) return@Surface
+                                            scope.launch {
+                                                bgBusy = true
+                                                val cleared = clearAppBackground(context, appBackground.scrimAlpha)
+                                                bgBusy = false
+                                                onAppBackgroundChange(cleared)
+                                                Toast.makeText(context, "已恢复默认背景", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        enabled = !bgBusy,
+                                        shape = RoundedCornerShape(11.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.height(42.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(17.dp))
+                                            Text("清除", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (appBackground.hasImage) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "遮罩浓度",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "${(appBackground.scrimAlpha * 100f).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Slider(
+                                        value = appBackground.scrimAlpha,
+                                        onValueChange = { value ->
+                                            onAppBackgroundChange(appBackground.copy(scrimAlpha = value))
+                                        },
+                                        onValueChangeFinished = {
+                                            saveAppBackgroundScrim(context, appBackground.scrimAlpha)
+                                        },
+                                        valueRange = MIN_BG_SCRIM..MAX_BG_SCRIM,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.Terminal -> {
+                    GroupedSection(
+                        header = "字体大小",
+                        footer = "重新打开终端后生效，也可以在终端菜单里临时缩放。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "默认字号",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    StepperButton(
+                                        icon = Icons.Rounded.Remove,
+                                        contentDescription = "减小字号",
+                                        enabled = fontSize > 7,
+                                        onClick = { saveFontSize(fontSize - 1) },
+                                    )
+                                    Text(
+                                        text = "${fontSize}sp",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.width(42.dp),
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    StepperButton(
+                                        icon = Icons.Rounded.Add,
+                                        contentDescription = "增大字号",
+                                        enabled = fontSize < 30,
+                                        onClick = { saveFontSize(fontSize + 1) },
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFF0E1117),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "$displayUser@jeex:~$ ls -la",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = fontSize.coerceIn(10, 22).sp,
+                                    ),
+                                    color = Color(0xFFD8E6F3),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.Security -> {
+                    val systemAvailable = remember(context) { canUseSystemAuth(context) }
+
+                    GroupedSection(
+                        header = "启动校验",
+                        footer = "开启后，每次打开应用或从后台返回时需要验证身份，保护你的服务器连接与凭据。",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("启用应用安全锁", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    text = if (appLock.enabled) "启动时验证指纹、人脸或密码" else "未开启启动校验",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = appLock.enabled,
+                                onCheckedChange = { enable ->
+                                    if (!enable) {
+                                        onAppLockChange(appLock.copy(enabled = false))
+                                        return@Switch
+                                    }
+                                    if (!systemAvailable && !appLock.hasCustomPin) {
+                                        showPinDialog = true
+                                        Toast.makeText(context, "设备未开启系统锁屏，请先设置应用密码", Toast.LENGTH_SHORT).show()
+                                    } else if (systemAvailable && appLock.useSystemAuth && activity != null) {
+                                        launchSystemAuth(
+                                            activity = activity,
+                                            title = "启用安全校验",
+                                            subtitle = "验证一次身份以开启应用安全锁",
+                                            onSuccess = {
+                                                onAppLockChange(appLock.copy(enabled = true))
+                                                Toast.makeText(context, "已开启启动安全校验", Toast.LENGTH_SHORT).show()
+                                            },
+                                            onFailure = { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    } else {
+                                        onAppLockChange(appLock.copy(enabled = true))
+                                    }
+                                },
+                            )
+                        }
+
+                        InsetRowDivider(startPadding = 14.dp)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("指纹 / 人脸 / 系统锁屏密码", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = if (systemAvailable) "调用系统生物识别与锁屏密码" else "当前设备未设置系统锁屏",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = appLock.useSystemAuth && systemAvailable,
+                                enabled = systemAvailable,
+                                onCheckedChange = { checked ->
+                                    if (!checked && !appLock.hasCustomPin && appLock.enabled) {
+                                        Toast.makeText(context, "请先设置应用密码后再关闭系统校验", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        onAppLockChange(appLock.copy(useSystemAuth = checked))
+                                    }
+                                },
+                            )
+                        }
+
+                        InsetRowDivider(startPadding = 14.dp)
+
+                        SettingsListRow(
+                            icon = Icons.Rounded.Key,
+                            iconBg = Color(0xFFF59E0B),
+                            title = "独立应用密码",
+                            value = if (appLock.hasCustomPin) "已设置" else "未设置",
+                            onClick = { showPinDialog = true },
+                        )
+                    }
+
+                    if (appLock.enabled) {
+                        GroupedSection(header = "重新锁定策略") {
+                            RelockPolicy.entries.forEachIndexed { index, policy ->
+                                if (index > 0) InsetRowDivider(startPadding = 14.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onAppLockChange(appLock.copy(relockPolicy = policy)) }
+                                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = policy.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (appLock.relockPolicy == policy) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "已选中",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (systemAvailable && activity != null) {
+                            GroupedCard {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            launchSystemAuth(
+                                                activity = activity,
+                                                title = "测试身份校验",
+                                                subtitle = "测试指纹、人脸或系统密码",
+                                                onSuccess = {
+                                                    Toast.makeText(context, "验证通过", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onFailure = { msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                },
+                                            )
+                                        }
+                                        .padding(vertical = 13.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "立即测试指纹 / 人脸校验",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.Update -> {
+                    GroupedSection(
+                        header = "GitHub Release 在线更新",
+                        footer = "版本来源：github.com/ttyob/velin-web-ssh/releases。若新旧安装包签名不同，系统可能会提示先卸载旧版。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "当前版本 v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    val latestText = updateInfo?.let { "最新版本 v${it.latestVersion}" }
+                                        ?: if (checkingUpdate) "正在检查 GitHub Release…" else "点击下方检查最新版本"
+                                    Text(
+                                        text = latestText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                updateInfo?.let { info ->
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (info.hasUpdate) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else {
+                                            Color(0xFF10B981).copy(alpha = 0.14f)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = if (info.hasUpdate) "有新版本" else "已是最新",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (info.hasUpdate) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                Color(0xFF10B981)
+                                            },
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (checkingUpdate) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+
+                            updateError?.let { errMsg ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+
+                            updateInfo?.let { info ->
+                                if (info.apkName != null) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    InfoRow(
+                                        label = "安装包",
+                                        value = buildString {
+                                            append(info.apkName)
+                                            val sizeLabel = formatApkSize(info.apkSize)
+                                            if (sizeLabel.isNotEmpty()) append(" ($sizeLabel)")
+                                        },
+                                        mono = true,
+                                    )
+                                    if (info.publishedAt.isNotBlank()) {
+                                        InfoRow(label = "发布时间", value = info.publishedAt, mono = true)
+                                    }
+                                }
+
+                                if (info.releaseNotes.isNotBlank()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                    Text(
+                                        text = "更新说明",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = info.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+
+                                if (downloadingApk) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (totalApkBytes > 0L) {
+                                            val ratio = (downloadedBytes.toFloat() / totalApkBytes.toFloat()).coerceIn(0f, 1f)
+                                            LinearProgressIndicator(
+                                                progress = { ratio },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            Text(
+                                                text = "正在下载… ${(ratio * 100).roundToInt()}% (${formatApkSize(downloadedBytes)} / ${formatApkSize(totalApkBytes)})",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            Text(
+                                                text = "正在下载… ${formatApkSize(downloadedBytes)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val apkUrl = info.apkUrl
+                                val apkName = info.apkName
+                                val cachedApk = downloadedApkFile?.takeIf { it.exists() && it.length() > 0L }
+
+                                if (apkUrl != null && apkName != null) {
+                                    Button(
+                                        enabled = !downloadingApk && !checkingUpdate,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                                        onClick = {
+                                            if (cachedApk != null) {
+                                                when (installDownloadedApk(context, cachedApk)) {
+                                                    InstallLaunchResult.Started -> Unit
+                                                    InstallLaunchResult.NeedsPermission -> Toast.makeText(
+                                                        context,
+                                                        "请允许安装未知来源应用，授权后返回再点安装",
+                                                        Toast.LENGTH_LONG,
+                                                    ).show()
+                                                    InstallLaunchResult.Failed -> Toast.makeText(
+                                                        context,
+                                                        "无法启动系统安装程序",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                                return@Button
+                                            }
+                                            scope.launch {
+                                                downloadingApk = true
+                                                downloadedBytes = 0L
+                                                totalApkBytes = info.apkSize
+                                                updateError = null
+                                                val result = downloadApkUpdate(context, apkUrl, apkName) { done, total ->
+                                                    downloadedBytes = done
+                                                    if (total > 0L) totalApkBytes = total
+                                                }
+                                                downloadingApk = false
+                                                result.onSuccess { file ->
+                                                    downloadedApkFile = file
+                                                    when (installDownloadedApk(context, file)) {
+                                                        InstallLaunchResult.Started -> Unit
+                                                        InstallLaunchResult.NeedsPermission -> Toast.makeText(
+                                                            context,
+                                                            "请开启“允许安装未知应用”后返回点击安装",
+                                                            Toast.LENGTH_LONG,
+                                                        ).show()
+                                                        InstallLaunchResult.Failed -> Toast.makeText(
+                                                            context,
+                                                            "无法启动系统安装程序",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    }
+                                                }.onFailure { err ->
+                                                    updateError = err.message ?: "下载安装包失败"
+                                                }
+                                            }
+                                        },
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                downloadingApk -> "下载中…"
+                                                cachedApk != null -> "立即安装已下载的 APK"
+                                                info.hasUpdate -> "下载并安装 v${info.latestVersion}"
+                                                else -> "重新下载 v${info.latestVersion} APK"
+                                            },
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        downloadedApkFile = null
+                                        runCheckUpdate()
+                                    },
+                                    enabled = !checkingUpdate && !downloadingApk,
+                                    shape = RoundedCornerShape(11.dp),
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("重新检查", style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val target = updateInfo?.htmlUrl ?: GITHUB_RELEASES_PAGE
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                        }.onFailure {
+                                            Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(11.dp),
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                ) {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("前往 Releases", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.About -> {
+                    GroupedCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
+                                        shape = RoundedCornerShape(16.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            Text(
+                                text = "Jeex Terminal",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "版本 v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    GroupedCard {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+                            InfoRow("当前服务器", auth.serverUrl.ifBlank { "未设置" }, mono = true)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+                            InfoRow("服务说明", "会话、终端、AI、反向代理与文件共用现有的 Jeex 服务端接口")
+                        }
+                    }
                 }
             }
         }
     }
+
+    if (showPinDialog) {
+        AppPinDialog(
+            hasExisting = appLock.hasCustomPin,
+            onDismiss = { showPinDialog = false },
+            onSave = { newPin ->
+                val updated = appLock.copy(
+                    pinHash = hashAppLockPin(newPin),
+                    enabled = true,
+                )
+                onAppLockChange(updated)
+                showPinDialog = false
+                Toast.makeText(context, "应用密码已保存", Toast.LENGTH_SHORT).show()
+            },
+            onClear = {
+                val systemOk = canUseSystemAuth(context)
+                val updated = appLock.copy(
+                    pinHash = "",
+                    enabled = if (systemOk && appLock.useSystemAuth) appLock.enabled else false,
+                )
+                onAppLockChange(updated)
+                showPinDialog = false
+                Toast.makeText(context, "已清除应用密码", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+}
+
+@Composable
+private fun AppPinDialog(
+    hasExisting: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(18.dp),
+        title = { Text(if (hasExisting) "修改独立应用密码" else "设置独立应用密码") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it; error = null },
+                    label = { Text("输入密码（至少 4 位）") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it; error = null },
+                    label = { Text("再次确认密码") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val p = pin.trim()
+                    when {
+                        p.length < 4 -> error = "密码至少需要 4 位"
+                        p != confirm.trim() -> error = "两次输入的密码不一致"
+                        else -> onSave(p)
+                    }
+                },
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                if (hasExisting) {
+                    TextButton(onClick = onClear) {
+                        Text("清除", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun GroupedSection(
+    header: String? = null,
+    footer: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (!header.isNullOrBlank()) {
+            Text(
+                text = header,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+            )
+        }
+        GroupedCard(content = content)
+        if (!footer.isNullOrBlank()) {
+            Text(
+                text = footer,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupedCard(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val hasBg = LocalAppBackground.current.hasImage
+    val baseCardColor = if (isLight) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
+    Surface(
+        color = cardColor,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SettingsListRow(
+    icon: ImageVector,
+    iconBg: Color,
+    title: String,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .background(iconBg, RoundedCornerShape(7.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (value.isNotEmpty()) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@Composable
+private fun InsetRowDivider(startPadding: androidx.compose.ui.unit.Dp = 54.dp) {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = startPadding),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+    )
 }
 
 @Composable
@@ -647,11 +1395,7 @@ private fun ThemeModeSegment(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(15.dp),
             )
             Spacer(Modifier.width(5.dp))
@@ -659,11 +1403,7 @@ private fun ThemeModeSegment(
                 text = mode.label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -690,22 +1430,15 @@ private fun PaletteCard(
         },
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) {
-                preview.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-            },
+            color = if (selected) preview.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
         ),
         modifier = modifier,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            // Color swatch preview
             Box(
                 modifier = Modifier
                     .size(30.dp)
@@ -714,16 +1447,8 @@ private fun PaletteCard(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Box(
-                        Modifier
-                            .size(9.dp)
-                            .background(preview.primary, CircleShape),
-                    )
-                    Box(
-                        Modifier
-                            .size(9.dp)
-                            .background(preview.secondary, CircleShape),
-                    )
+                    Box(Modifier.size(9.dp).background(preview.primary, CircleShape))
+                    Box(Modifier.size(9.dp).background(preview.secondary, CircleShape))
                 }
             }
 
@@ -747,9 +1472,7 @@ private fun PaletteCard(
 
             if (selected) {
                 Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .background(preview.primary, CircleShape),
+                    modifier = Modifier.size(18.dp).background(preview.primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -784,60 +1507,19 @@ private fun StepperButton(
         modifier = Modifier.size(34.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSection(
-    title: String,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val hasBg = LocalAppBackground.current.hasImage
-    val baseCardColor = if (isLight) {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-        )
-        Surface(
-            color = cardColor,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                content = content,
-            )
+            Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
 private fun InfoRow(label: String, value: String, mono: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-    ) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(80.dp),
+            modifier = Modifier.width(84.dp),
         )
         Text(
             text = value,

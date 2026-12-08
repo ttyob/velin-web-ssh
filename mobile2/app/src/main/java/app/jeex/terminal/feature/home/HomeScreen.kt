@@ -51,6 +51,7 @@ import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.CancellationException
 import app.jeex.terminal.feature.hosts.HostsScreen
+import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.sessions.SessionListScreen
 import app.jeex.terminal.feature.settings.SettingsScreen
 import app.jeex.terminal.ui.theme.AppBackgroundState
@@ -72,6 +73,7 @@ fun HomeScreen(
     visible: Boolean = true,
     onOpenSession: (SessionRecord) -> Unit,
     onOpenFiles: (String, String, String?) -> Unit,
+    onOpenWebProxy: (String, String) -> Unit,
     onSignedOut: () -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
@@ -79,6 +81,8 @@ fun HomeScreen(
     onThemePaletteChange: (ThemePalette) -> Unit,
     appBackground: AppBackgroundState,
     onAppBackgroundChange: (AppBackgroundState) -> Unit,
+    appLock: AppLockConfig,
+    onAppLockChange: (AppLockConfig) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(HomeTab.Sessions.name) }
     val tab = HomeTab.entries.firstOrNull { it.name == selected } ?: HomeTab.Sessions
@@ -159,6 +163,7 @@ fun HomeScreen(
                             api = api,
                             onOpenSession = onOpenSession,
                             onOpenFiles = onOpenFiles,
+                            onOpenWebProxy = onOpenWebProxy,
                         )
 
                         HomeTab.Settings -> SettingsScreen(
@@ -171,6 +176,8 @@ fun HomeScreen(
                             onThemePaletteChange = onThemePaletteChange,
                             appBackground = appBackground,
                             onAppBackgroundChange = onAppBackgroundChange,
+                            appLock = appLock,
+                            onAppLockChange = onAppLockChange,
                         )
                     }
                 }
@@ -187,7 +194,8 @@ fun HomeScreen(
             )
         }
         if (creating) {
-            Surface(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize()) {
+                app.jeex.terminal.ui.theme.AppBackgroundLayer(state = appBackground)
                 when {
                     createError != null -> ErrorBlock(createError.orEmpty()) { createRefresh++ }
                     createHosts == null -> LoadingBlock("正在读取主机")

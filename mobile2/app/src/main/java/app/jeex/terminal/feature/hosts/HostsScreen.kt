@@ -6,6 +6,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,10 +28,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
@@ -43,17 +48,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +64,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
@@ -75,7 +77,11 @@ import androidx.compose.ui.unit.sp
 import app.jeex.terminal.core.model.CreateSessionRequest
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.core.model.WebService
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.proxy.WebProxyListContent
+import app.jeex.terminal.feature.proxy.WebServiceEditorDialog
+import app.jeex.terminal.feature.proxy.openExternalUrl
 import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
@@ -85,23 +91,39 @@ import kotlinx.coroutines.launch
 private val VncLightColor = Color(0xFF0284C7)
 private val VncDarkColor = Color(0xFF38BDF8)
 
+private enum class HostsSubTab(val label: String) {
+    Hosts("主机"),
+    Proxy("反向代理"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HostsScreen(
     api: JeexApi,
     onOpenSession: (SessionRecord) -> Unit,
     onOpenFiles: (String, String, String?) -> Unit,
+    onOpenWebProxy: (String, String) -> Unit,
 ) {
+    val context = LocalContext.current
+    var subTab by remember { mutableStateOf(HostsSubTab.Hosts) }
     var hosts by remember { mutableStateOf<List<Host>>(emptyList()) }
+    var webServices by remember { mutableStateOf<List<WebService>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var busyHost by remember { mutableStateOf<String?>(null) }
+    var busyServiceId by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf<Host?>(null) }
+    var editingService by remember { mutableStateOf<WebService?>(null) }
+    var creatingService by remember { mutableStateOf(false) }
+    var deletingService by remember { mutableStateOf<WebService?>(null) }
+    var savingService by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+
+    val hostsById = remember(hosts) { hosts.associateBy { it.id } }
 
     suspend fun load(initial: Boolean) {
         if (initial) loading = true else refreshing = true
@@ -109,6 +131,7 @@ fun HostsScreen(
             hosts = api.hosts().sortedWith(
                 compareBy<Host> { it.sortOrder }.thenBy { it.name.ifBlank { it.address } },
             )
+            webServices = runCatching { api.webServices() }.getOrDefault(webServices)
             error = null
         } catch (failure: Exception) {
             error = failure.message ?: "读取主机失败"
@@ -118,7 +141,28 @@ fun HostsScreen(
         }
     }
 
+    suspend fun loadWebServicesOnly() {
+        refreshing = true
+        try {
+            webServices = api.webServices()
+        } catch (failure: Exception) {
+            actionError = failure.message ?: "读取反向代理失败"
+        } finally {
+            refreshing = false
+        }
+    }
+
     LaunchedEffect(Unit) { load(initial = true) }
+
+    val shownServices = remember(webServices, hostsById, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) webServices else webServices.filter { s ->
+            val hostName = hostsById[s.hostId]?.name.orEmpty().lowercase()
+            s.name.lowercase().contains(q) ||
+                s.targetURL.lowercase().contains(q) ||
+                hostName.contains(q)
+        }
+    }
 
     var group by remember { mutableStateOf("") }
     val groups = remember(hosts) {
@@ -164,7 +208,17 @@ fun HostsScreen(
     }
 
     val hasBg = LocalAppBackground.current.hasImage
-    val containerBg = if (hasBg) Color.Transparent else MaterialTheme.colorScheme.background
+    val bgColor = MaterialTheme.colorScheme.background
+    val isLight = remember(bgColor) { bgColor.luminance() > 0.5f }
+    val containerBg = if (hasBg) Color.Transparent else bgColor
+    val baseCardColor = if (isLight) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
+    val cardBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val filesBtnColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -177,16 +231,21 @@ fun HostsScreen(
                 title = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "主机",
+                            text = if (subTab == HostsSubTab.Hosts) "主机" else "反向代理",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = when {
-                                hosts.isEmpty() -> "SSH 与远程桌面"
-                                query.isNotBlank() || group.isNotEmpty() ->
-                                    "显示 ${shown.size} / ${hosts.size} 台主机"
-                                else -> "${hosts.size} 台主机"
+                            text = if (subTab == HostsSubTab.Hosts) {
+                                when {
+                                    hosts.isEmpty() -> "SSH 与远程桌面"
+                                    query.isNotBlank() || group.isNotEmpty() ->
+                                        "显示 ${shown.size} / ${hosts.size} 台主机"
+                                    else -> "${hosts.size} 台主机"
+                                }
+                            } else {
+                                if (webServices.isEmpty()) "内网 Web 反向代理"
+                                else "${shownServices.size} 个反代服务"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -196,35 +255,58 @@ fun HostsScreen(
                     }
                 },
                 actions = {
-                    if (hosts.isNotEmpty()) {
-                        Surface(
-                            onClick = {
-                                if (searching) {
-                                    searching = false
-                                    query = ""
-                                } else {
-                                    searching = true
+                    Row(
+                        modifier = Modifier.padding(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (subTab == HostsSubTab.Proxy) {
+                            Surface(
+                                onClick = { creatingService = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "添加反向代理",
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (searching) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
-                            },
-                            contentColor = if (searching) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(end = 12.dp).size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = if (searching) "关闭搜索" else "搜索主机",
-                                    modifier = Modifier.size(19.dp),
-                                )
+                            }
+                        }
+                        if (hosts.isNotEmpty() || webServices.isNotEmpty()) {
+                            Surface(
+                                onClick = {
+                                    if (searching) {
+                                        searching = false
+                                        query = ""
+                                    } else {
+                                        searching = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (searching) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                                },
+                                contentColor = if (searching) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = if (searching) "关闭搜索" else "搜索",
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -239,64 +321,136 @@ fun HostsScreen(
                     scope.launch { load(initial = true) }
                 }
 
-                hosts.isEmpty() -> EmptyBlock("没有主机", "请先在网页端添加 SSH 主机")
                 else -> Column(Modifier.fillMaxSize()) {
+                    // Sub-tab switcher: Hosts vs Reverse Proxy
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HostsSubTabButton(
+                            icon = Icons.Rounded.Dns,
+                            label = "主机 (${hosts.size})",
+                            selected = subTab == HostsSubTab.Hosts,
+                            cardColor = cardColor,
+                            borderColor = cardBorderColor,
+                            onClick = { subTab = HostsSubTab.Hosts },
+                            modifier = Modifier.weight(1f),
+                        )
+                        HostsSubTabButton(
+                            icon = Icons.Rounded.Language,
+                            label = "反向代理 (${webServices.size})",
+                            selected = subTab == HostsSubTab.Proxy,
+                            cardColor = cardColor,
+                            borderColor = cardBorderColor,
+                            onClick = { subTab = HostsSubTab.Proxy },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
                     if (searching) {
                         HostSearchBar(
                             query = query,
                             onQueryChange = { query = it },
+                            placeholder = if (subTab == HostsSubTab.Hosts) {
+                                "搜索主机名、地址、用户名或分组…"
+                            } else {
+                                "搜索反代名称、目标地址或主机…"
+                            },
                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
                         )
                     }
-                    if (groups.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GroupPill(
-                                label = "全部",
-                                selected = group.isEmpty(),
-                                onClick = { group = "" },
-                            )
-                            groups.forEach { name ->
+
+                    if (subTab == HostsSubTab.Proxy) {
+                        WebProxyListContent(
+                            services = shownServices,
+                            hostsById = hostsById,
+                            refreshing = refreshing,
+                            busyServiceId = busyServiceId,
+                            isLight = isLight,
+                            cardColor = cardColor,
+                            borderColor = cardBorderColor,
+                            actionBtnColor = filesBtnColor,
+                            onRefresh = { scope.launch { loadWebServicesOnly() } },
+                            onOpen = { service, external ->
+                                if (busyServiceId != null) return@WebProxyListContent
+                                scope.launch {
+                                    busyServiceId = service.id
+                                    try {
+                                        val url = api.openWebService(service.id)
+                                        if (external) {
+                                            openExternalUrl(context, url)
+                                        } else {
+                                            onOpenWebProxy(service.name.ifBlank { service.targetURL }, url)
+                                        }
+                                    } catch (failure: Exception) {
+                                        actionError = failure.message ?: "无法打开反向代理"
+                                    } finally {
+                                        busyServiceId = null
+                                    }
+                                }
+                            },
+                            onEdit = { editingService = it },
+                            onDelete = { deletingService = it },
+                        )
+                    } else if (hosts.isEmpty()) {
+                        EmptyBlock("没有主机", "请先在网页端添加 SSH 主机")
+                    } else {
+                        if (groups.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 GroupPill(
-                                    label = name,
-                                    selected = group == name,
-                                    onClick = { group = name },
+                                    label = "全部",
+                                    selected = group.isEmpty(),
+                                    onClick = { group = "" },
                                 )
+                                groups.forEach { name ->
+                                    GroupPill(
+                                        label = name,
+                                        selected = group == name,
+                                        onClick = { group = name },
+                                    )
+                                }
                             }
                         }
-                    }
-                    PullToRefreshBox(
-                        isRefreshing = refreshing,
-                        onRefresh = { scope.launch { load(initial = false) } },
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        if (shown.isEmpty()) {
-                            EmptyBlock("没有匹配的主机", "尝试调整搜索关键词或切换分组")
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                items(shown, key = { it.id }) { host ->
-                                    HostCard(
-                                        host = host,
-                                        showGroupBadge = group.isEmpty() && host.groupName.isNotBlank(),
-                                        busy = busyHost == host.id,
-                                        onOpen = { opening = host },
-                                        onFiles = {
-                                            onOpenFiles(
-                                                host.id,
-                                                host.name.ifBlank { host.address },
-                                                null,
-                                            )
-                                        },
-                                    )
+                        PullToRefreshBox(
+                            isRefreshing = refreshing,
+                            onRefresh = { scope.launch { load(initial = false) } },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            if (shown.isEmpty()) {
+                                EmptyBlock("没有匹配的主机", "尝试调整搜索关键词或切换分组")
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    items(shown, key = { it.id }, contentType = { "host" }) { host ->
+                                        HostCard(
+                                            host = host,
+                                            showGroupBadge = group.isEmpty() && host.groupName.isNotBlank(),
+                                            busy = busyHost == host.id,
+                                            isLight = isLight,
+                                            cardColor = cardColor,
+                                            borderColor = cardBorderColor,
+                                            filesBtnColor = filesBtnColor,
+                                            onOpen = { opening = host },
+                                            onFiles = {
+                                                onOpenFiles(
+                                                    host.id,
+                                                    host.name.ifBlank { host.address },
+                                                    null,
+                                                )
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -349,12 +503,115 @@ fun HostsScreen(
         )
     }
 
+    if (creatingService || editingService != null) {
+        val current = editingService
+        WebServiceEditorDialog(
+            initial = current,
+            hosts = hosts,
+            busy = savingService,
+            onDismiss = {
+                creatingService = false
+                editingService = null
+            },
+            onSave = { req ->
+                scope.launch {
+                    savingService = true
+                    try {
+                        if (current == null) {
+                            api.createWebService(req)
+                            Toast.makeText(context, "已添加反向代理", Toast.LENGTH_SHORT).show()
+                        } else {
+                            api.updateWebService(current.id, req)
+                            Toast.makeText(context, "已保存修改", Toast.LENGTH_SHORT).show()
+                        }
+                        creatingService = false
+                        editingService = null
+                        webServices = api.webServices()
+                    } catch (failure: Exception) {
+                        actionError = failure.message ?: "保存反向代理失败"
+                    } finally {
+                        savingService = false
+                    }
+                }
+            },
+        )
+    }
+
+    deletingService?.let { service ->
+        AlertDialog(
+            onDismissRequest = { deletingService = null },
+            title = { Text("删除反向代理") },
+            text = { Text("确定删除「${service.name.ifBlank { service.targetURL }}」？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val targetId = service.id
+                        deletingService = null
+                        scope.launch {
+                            busyServiceId = targetId
+                            try {
+                                api.deleteWebService(targetId)
+                                webServices = api.webServices()
+                                Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                            } catch (failure: Exception) {
+                                actionError = failure.message ?: "删除失败"
+                            } finally {
+                                busyServiceId = null
+                            }
+                        }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingService = null }) { Text("取消") }
+            },
+        )
+    }
+
     actionError?.let { message ->
         AlertDialog(
             onDismissRequest = { actionError = null },
-            title = { Text("无法打开主机") },
+            title = { Text("操作失败") },
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { actionError = null }) { Text("知道了") } },
+        )
+    }
+}
+
+@Composable
+private fun HostsSubTabButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    cardColor: Color,
+    borderColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else cardColor
+    val bd = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else borderColor
+    val fg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, bd, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -363,6 +620,7 @@ fun HostsScreen(
 private fun HostSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    placeholder: String,
     modifier: Modifier = Modifier,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
@@ -390,7 +648,7 @@ private fun HostSearchBar(
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "搜索主机名、地址、用户名或分组…",
+                        text = placeholder,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         maxLines = 1,
@@ -465,24 +723,26 @@ private fun GroupPill(
     }
 }
 
+private val HostCardShape = RoundedCornerShape(14.dp)
+private val HostIconShape = RoundedCornerShape(12.dp)
+private val HostBadgeShape = RoundedCornerShape(6.dp)
+private val HostGroupShape = RoundedCornerShape(5.dp)
+private val HostActionShape = RoundedCornerShape(10.dp)
+
 @Composable
 private fun HostCard(
     host: Host,
     showGroupBadge: Boolean,
     busy: Boolean,
+    isLight: Boolean,
+    cardColor: Color,
+    borderColor: Color,
+    filesBtnColor: Color,
     onOpen: () -> Unit,
     onFiles: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember(host.id) { mutableStateOf(false) }
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val hasBg = LocalAppBackground.current.hasImage
-    val baseCardColor = if (isLight) {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
     val protocol = host.protocol.ifBlank { "ssh" }.lowercase()
     val protocolColor = when (protocol) {
         "rdp" -> MaterialTheme.colorScheme.tertiary
@@ -494,145 +754,157 @@ private fun HostCard(
         "vnc" -> Icons.Rounded.ScreenShare
         else -> Icons.Rounded.Terminal
     }
-    val defaultPort = when (protocol) {
-        "rdp" -> 3389
-        "vnc" -> 5900
-        else -> 22
-    }
-    val address = if (host.address.contains(':') && !host.address.startsWith('[')) {
-        "[${host.address}]"
-    } else {
-        host.address
-    }
-    val prefix = if (host.username.isBlank()) "" else "${host.username}@"
-    val fullTarget = "$prefix$address:${host.port}"
-    val displayTarget = if (host.port == defaultPort || host.port <= 0) {
-        "$prefix$address"
-    } else {
-        fullTarget
+    val (displayTarget, fullTarget) = remember(host.username, host.address, host.port, protocol) {
+        val defaultPort = when (protocol) {
+            "rdp" -> 3389
+            "vnc" -> 5900
+            else -> 22
+        }
+        val addr = if (host.address.contains(':') && !host.address.startsWith('[')) {
+            "[${host.address}]"
+        } else {
+            host.address
+        }
+        val prefix = if (host.username.isBlank()) "" else "${host.username}@"
+        val full = "$prefix$addr:${host.port}"
+        val shown = if (host.port == defaultPort || host.port <= 0) "$prefix$addr" else full
+        shown to full
     }
 
-    Surface(
-        onClick = onOpen,
-        enabled = !busy,
-        shape = RoundedCornerShape(14.dp),
-        color = cardColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth(),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(HostCardShape)
+            .background(cardColor)
+            .border(1.dp, borderColor, HostCardShape)
+            .clickable(enabled = !busy, onClick = onOpen)
+            .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .size(40.dp)
+                .background(color = protocolColor.copy(alpha = 0.12f), shape = HostIconShape),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(
-                        color = protocolColor.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(12.dp),
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = protocolIcon,
-                    contentDescription = null,
-                    tint = protocolColor,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
+            Icon(
+                imageVector = protocolIcon,
+                contentDescription = null,
+                tint = protocolColor,
+                modifier = Modifier.size(20.dp),
+            )
+        }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 12.dp, end = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp, end = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Text(
+                    text = host.name.ifBlank { host.address },
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .background(protocolColor.copy(alpha = 0.12f), HostBadgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = host.name.ifBlank { host.address },
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                        text = protocol.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
+                        ),
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        color = protocolColor,
                     )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = protocolColor.copy(alpha = 0.12f),
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = displayTarget,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (showGroupBadge) {
+                    Box(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, HostGroupShape)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
                     ) {
                         Text(
-                            text = protocol.uppercase(),
+                            text = host.groupName,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 lineHeight = 12.sp,
                             ),
-                            fontWeight = FontWeight.SemiBold,
-                            color = protocolColor,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = displayTarget,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (showGroupBadge) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Text(
-                                text = host.groupName,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    lineHeight = 12.sp,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
                     }
                 }
             }
+        }
 
-            HostFilesButton(enabled = !busy, onClick = onFiles)
-            Spacer(Modifier.width(2.dp))
-            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    IconButton(
-                        onClick = { menu = true },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "更多主机操作",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(HostActionShape)
+                .background(filesBtnColor)
+                .clickable(enabled = !busy, onClick = onFiles),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = "文件管理",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp),
+            )
+        }
+
+        Spacer(Modifier.width(2.dp))
+
+        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+            if (busy) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(HostActionShape)
+                        .clickable { menu = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "更多主机操作",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                DropdownMenu(expanded = menu && !busy, onDismissRequest = { menu = false }) {
+            }
+            if (menu && !busy) {
+                DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("连接选项") },
                         leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
@@ -654,36 +926,6 @@ private fun HostCard(
                         },
                     )
                 }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HostFilesButton(
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-        tooltip = { PlainTooltip { Text("文件管理") } },
-        state = rememberTooltipState(),
-    ) {
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Folder,
-                    contentDescription = "文件管理",
-                    modifier = Modifier.size(17.dp),
-                )
             }
         }
     }

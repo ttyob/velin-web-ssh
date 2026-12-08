@@ -71,32 +71,24 @@ func (a *API) registerAIInteractionRoutes(r chi.Router) {
 	r.Post("/api/sessions/{id}/ai-conversation/interaction", a.replyAIInteraction)
 }
 
-func (a *API) sessionAIInteraction(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	userID, sessionID := currentUser(r).ID, chi.URLParam(r, "id")
-	live, err := a.terminals.Get(userID, sessionID)
-	if err != nil {
-		writeError(w, 404, "session_not_attached", "终端当前未连接")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-	defer cancel()
+func (a *API) buildAIInteractionPayload(
+	ctx context.Context,
+	userID, sessionID string,
+	live *terminal.Session,
+) (payload map[string]any, fingerprint string, awaiting bool, errStatus int, errCode, errMsg string) {
 	observation, err := live.ObserveInteraction(ctx)
 	if err != nil {
-		writeError(w, 409, "interaction_stale", "终端状态变化或画面暂不可用，请刷新")
-		return
+		return nil, "", false, 409, "interaction_stale", "终端状态变化或画面暂不可用，请刷新"
 	}
 	cli, label := detectAICLI(observation.Foreground)
 	if cli == "" {
-		writeError(w, 409, "ai_cli_not_running", "当前前台不是受支持的 AI CLI")
-		return
+		return nil, "", false, 409, "ai_cli_not_running", "当前前台不是受支持的 AI CLI"
 	}
 	now := time.Now().UTC()
 	expires := now.Add(aiInteractionTTL)
 	id, ok := aiInteractionRequests.issue(aiInteractionRequest{a, userID, sessionID, observation.Fingerprint, live, expires}, now)
 	if !ok {
-		writeError(w, 503, "interaction_busy", "交互请求过多，请稍后刷新")
-		return
+		return nil, "", false, 503, "interaction_busy", "交互请求过多，请稍后刷新"
 	}
 	screen := observation.Screen
 	text := ""
@@ -108,14 +100,33 @@ func (a *API) sessionAIInteraction(w http.ResponseWriter, r *http.Request) {
 	}
 	text, bounded := boundAIConversationText(text, 160)
 	pending := detectTerminalConfirmation(cli, text)
-	writeJSON(w, 200, map[string]any{
+	payload = map[string]any{
 		"requestID": id, "fingerprint": observation.Fingerprint, "expiresAt": expires,
 		"kind": "terminal", "structured": false, "pending": pending,
 		"awaitingInput": pending != nil,
 		"cli": cli, "label": label, "text": text, "options": []any{},
 		"actions": []string{"up", "down", "left", "right", "tab", "space", "enter", "escape", "1", "2", "3", "4", "5", "6", "7", "8", "9", "text"},
 		"screen":  map[string]any{"text": text, "rows": screen.Rows, "cols": screen.Cols, "source": screen.Source, "truncated": screen.Truncated || bounded},
-	})
+	}
+	return payload, observation.Fingerprint, pending != nil, 0, "", ""
+}
+
+func (a *API) sessionAIInteraction(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	userID, sessionID := currentUser(r).ID, chi.URLParam(r, "id")
+	live, err := a.terminals.Get(userID, sessionID)
+	if err != nil {
+		writeError(w, 404, "session_not_attached", "终端当前未连接")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	payload, _, _, errStatus, errCode, errMsg := a.buildAIInteractionPayload(ctx, userID, sessionID, live)
+	if errStatus != 0 {
+		writeError(w, errStatus, errCode, errMsg)
+		return
+	}
+	writeJSON(w, 200, payload)
 }
 
 func (a *API) replyAIInteraction(w http.ResponseWriter, r *http.Request) {

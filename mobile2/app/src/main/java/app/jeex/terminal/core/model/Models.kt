@@ -239,3 +239,34 @@ data class LoginRequest(
     val remember: Boolean = true,
 )
 
+@Serializable
+data class WebService(
+    val id: String = "",
+    @SerialName("hostID") val hostId: String = "",
+    val name: String = "",
+    val proxyMode: String = "path",
+    val pageMode: String = "html",
+    val listenPort: Int = 0,
+    val targetURL: String = "",
+    val upstreamHost: String = "",
+    val skipTLSVerify: Boolean = false,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class SaveWebServiceRequest(
+    @SerialName("hostID") val hostId: String,
+    val name: String,
+    val proxyMode: String = "path",
+    val pageMode: String = "html",
+    val listenPort: Int = 0,
+    val targetURL: String,
+    val upstreamHost: String = "",
+    val skipTLSVerify: Boolean = false,
+)
+
+@Serializable
+data class OpenWebServiceResponse(
+    val url: String = "",
+)

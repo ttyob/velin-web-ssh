@@ -17,14 +17,17 @@ import (
 )
 
 const (
-	aiWSRunningPollInterval  = 250 * time.Millisecond
-	aiWSIdlePollInterval     = 1000 * time.Millisecond
-	aiWSMissingPollInterval  = 3000 * time.Millisecond
-	aiWSForegroundRefreshTTL = 6 * time.Second
-	aiWSFastNudgeWindow      = 8 * time.Second
-	aiWSPingInterval         = 25 * time.Second
-	aiWSReadWait             = 65 * time.Second
-	aiWSWriteWait            = 10 * time.Second
+	aiWSRunningPollInterval     = 250 * time.Millisecond
+	aiWSIdlePollInterval        = 1000 * time.Millisecond
+	aiWSMissingPollInterval     = 3000 * time.Millisecond
+	aiWSForegroundRefreshTTL    = 6 * time.Second
+	aiWSFastNudgeWindow         = 8 * time.Second
+	aiWSInteractionFastInterval = 800 * time.Millisecond
+	aiWSInteractionIdleInterval = 2500 * time.Millisecond
+	aiWSInteractionRefreshTTL   = 20 * time.Second
+	aiWSPingInterval            = 25 * time.Second
+	aiWSReadWait                = 65 * time.Second
+	aiWSWriteWait               = 10 * time.Second
 )
 
 // sessionAIConversationWS streams AI CLI conversation updates over WebSocket.
@@ -79,11 +82,18 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Client->server nudges ("sync" after sending input/control, "ping" keepalive).
+	// Client->server nudges ("sync" after sending input/control, "interaction" to refresh prompt, "ping" keepalive).
 	nudgeCh := make(chan struct{}, 1)
+	interactionCh := make(chan struct{}, 1)
 	triggerNudge := func() {
 		select {
 		case nudgeCh <- struct{}{}:
+		default:
+		}
+	}
+	triggerInteraction := func() {
+		select {
+		case interactionCh <- struct{}{}:
 		default:
 		}
 	}
@@ -109,6 +119,8 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				}
 			case "sync":
 				triggerNudge()
+			case "interaction":
+				triggerInteraction()
 			}
 		}
 	}()
@@ -431,9 +443,53 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		return aiWSIdlePollInterval, nil
 	}
 
+	// Interaction confirmation push state.
+	var (
+		lastInteractionCheckAt time.Time
+		lastInteractionSentAt  time.Time
+		lastInteractionFP      string
+		lastInteractionWaiting bool
+	)
+
+	maybePushInteraction := func(force bool) error {
+		if cachedCLI != "agy" && cachedCLI != "codex" && cachedCLI != "claude" {
+			return nil
+		}
+		now := time.Now()
+		minInterval := aiWSInteractionIdleInterval
+		if lastInteractionWaiting || lastTurnState == aiTurnRunning.String() || now.Before(fastUntil) {
+			minInterval = aiWSInteractionFastInterval
+		}
+		if !force && !lastInteractionCheckAt.IsZero() && now.Sub(lastInteractionCheckAt) < minInterval {
+			return nil
+		}
+		lastInteractionCheckAt = now
+		opCtx, opCancel := context.WithTimeout(ctx, 5*time.Second)
+		defer opCancel()
+		payload, fp, awaiting, errStatus, _, _ := a.buildAIInteractionPayload(opCtx, user.ID, id, live)
+		if errStatus != 0 {
+			return nil
+		}
+		needRefresh := awaiting && !lastInteractionSentAt.IsZero() && now.Sub(lastInteractionSentAt) >= aiWSInteractionRefreshTTL
+		changed := awaiting != lastInteractionWaiting || (awaiting && fp != lastInteractionFP)
+		if force || changed || needRefresh {
+			payload["type"] = "interaction"
+			if err := writeJSON(payload); err != nil {
+				return err
+			}
+			lastInteractionSentAt = now
+			lastInteractionFP = fp
+			lastInteractionWaiting = awaiting
+		}
+		return nil
+	}
+
 	// Send initial snapshot immediately upon connect.
 	nextDelay, err := step(true)
 	if err != nil {
+		return
+	}
+	if err := maybePushInteraction(false); err != nil {
 		return
 	}
 
@@ -450,6 +506,10 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if writePing() != nil {
 				return
 			}
+		case <-interactionCh:
+			if maybePushInteraction(true) != nil {
+				return
+			}
 		case <-nudgeCh:
 			fastUntil = time.Now().Add(aiWSFastNudgeWindow)
 			if !timer.Stop() {
@@ -462,10 +522,16 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return
 			}
+			if maybePushInteraction(false) != nil {
+				return
+			}
 			timer.Reset(nextDelay)
 		case <-timer.C:
 			nextDelay, err = step(false)
 			if err != nil {
+				return
+			}
+			if maybePushInteraction(false) != nil {
 				return
 			}
 			timer.Reset(nextDelay)

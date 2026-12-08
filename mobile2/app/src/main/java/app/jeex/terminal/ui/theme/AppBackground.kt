@@ -3,7 +3,9 @@ package app.jeex.terminal.ui.theme
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -73,54 +75,87 @@ suspend fun importAppBackground(context: Context, uri: Uri, currentScrim: Float)
     withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                ?: error("无法读取所选图片")
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                error("不支持的图片格式")
-            }
-
-            var sampleSize = 1
-            while (
-                bounds.outWidth / sampleSize > MAX_DIMENSION * 2 ||
-                bounds.outHeight / sampleSize > MAX_DIMENSION * 2
-            ) {
-                sampleSize *= 2
-            }
-
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = resolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, decodeOpts)
-            } ?: error("解码图片失败")
-
-            val scaled = scaleDownIfNeeded(decoded, MAX_DIMENSION)
-            if (scaled !== decoded) decoded.recycle()
-
-            val target = backgroundFile(context)
-            val tmp = File(context.filesDir, "$BG_FILENAME.tmp")
-            FileOutputStream(tmp).use { out ->
-                if (!scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
-                    error("保存背景图失败")
+            val srcTmp = File(context.cacheDir, "app_bg_import.tmp")
+            try {
+                val input = resolver.openInputStream(uri) ?: error("无法读取所选图片")
+                input.use { stream ->
+                    FileOutputStream(srcTmp).use { out ->
+                        stream.copyTo(out)
+                    }
                 }
-            }
-            scaled.recycle()
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
+                if (!srcTmp.exists() || srcTmp.length() == 0L) {
+                    error("所选图片内容为空")
+                }
 
-            val version = System.currentTimeMillis()
-            val scrim = currentScrim.coerceIn(MIN_BG_SCRIM, MAX_BG_SCRIM)
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_BG_ENABLED, true)
-                .putFloat(KEY_BG_SCRIM, scrim)
-                .putLong(KEY_BG_VERSION, version)
-                .apply()
+                val scaled = decodeScaledBitmap(srcTmp, MAX_DIMENSION)
+                try {
+                    val target = backgroundFile(context)
+                    val outTmp = File(context.filesDir, "$BG_FILENAME.tmp")
+                    FileOutputStream(outTmp).use { out ->
+                        if (!scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
+                            error("保存背景图失败")
+                        }
+                    }
+                    if (target.exists()) target.delete()
+                    if (!outTmp.renameTo(target)) {
+                        outTmp.copyTo(target, overwrite = true)
+                        outTmp.delete()
+                    }
 
-            AppBackgroundState(path = target.absolutePath, scrimAlpha = scrim, version = version)
+                    val version = System.currentTimeMillis()
+                    val scrim = currentScrim.coerceIn(MIN_BG_SCRIM, MAX_BG_SCRIM)
+                    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_BG_ENABLED, true)
+                        .putFloat(KEY_BG_SCRIM, scrim)
+                        .putLong(KEY_BG_VERSION, version)
+                        .apply()
+
+                    AppBackgroundState(path = target.absolutePath, scrimAlpha = scrim, version = version)
+                } finally {
+                    scaled.recycle()
+                }
+            } finally {
+                runCatching { srcTmp.delete() }
+            }
         }
     }
+
+private fun decodeScaledBitmap(file: File, maxDim: Int): Bitmap {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(file)
+        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val w = info.size.width
+            val h = info.size.height
+            if (w > maxDim || h > maxDim) {
+                val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+                decoder.setTargetSize(
+                    (w * ratio).toInt().coerceAtLeast(1),
+                    (h * ratio).toInt().coerceAtLeast(1),
+                )
+            }
+        }
+    }
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        error("不支持的图片格式")
+    }
+    var sampleSize = 1
+    while (
+        bounds.outWidth / sampleSize > maxDim * 2 ||
+        bounds.outHeight / sampleSize > maxDim * 2
+    ) {
+        sampleSize *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+        ?: error("解码图片失败")
+    val scaled = scaleDownIfNeeded(decoded, maxDim)
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
+}
 
 suspend fun clearAppBackground(context: Context, currentScrim: Float): AppBackgroundState =
     withContext(Dispatchers.IO) {

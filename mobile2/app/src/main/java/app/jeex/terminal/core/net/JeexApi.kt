@@ -9,10 +9,13 @@ import app.jeex.terminal.core.model.AuthResponse
 import app.jeex.terminal.core.model.CreateSessionRequest
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.model.LoginRequest
+import app.jeex.terminal.core.model.OpenWebServiceResponse
 import app.jeex.terminal.core.model.RemoteListing
 import app.jeex.terminal.core.model.RemoteTextFile
+import app.jeex.terminal.core.model.SaveWebServiceRequest
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.User
+import app.jeex.terminal.core.model.WebService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -104,6 +107,18 @@ class JeexApi(val auth: AuthStore) {
         if (base.isEmpty()) throw ApiException(0, "no_server", "请先填写服务器地址")
         return (base + path).toHttpUrlOrNull()
             ?: throw ApiException(0, "bad_server", "服务器地址无法解析")
+    }
+
+    fun resolveUrl(pathOrUrl: String): String {
+        val trimmed = pathOrUrl.trim()
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
+        val base = auth.serverUrl.trim().trimEnd('/')
+        return if (trimmed.startsWith("/")) base + trimmed else "$base/$trimmed"
+    }
+
+    fun cookiesFor(targetUrl: String): List<okhttp3.Cookie> {
+        val parsed = targetUrl.toHttpUrlOrNull() ?: return emptyList()
+        return cookieJar.loadForRequest(parsed)
     }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -220,6 +235,23 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun hosts(): List<Host> = decode(raw("/api/hosts", "GET"))
+
+    suspend fun webServices(): List<WebService> = decode(raw("/api/web-services", "GET"))
+
+    suspend fun createWebService(request: SaveWebServiceRequest): WebService =
+        decode(raw("/api/web-services", "POST", encode(request)))
+
+    suspend fun updateWebService(id: String, request: SaveWebServiceRequest): WebService =
+        decode(raw("/api/web-services/$id", "PUT", encode(request)))
+
+    suspend fun openWebService(id: String): String {
+        val resp = decode<OpenWebServiceResponse>(raw("/api/web-services/$id/open", "POST", emptyBody()))
+        return resolveUrl(resp.url)
+    }
+
+    suspend fun deleteWebService(id: String) {
+        raw("/api/web-services/$id", "DELETE")
+    }
 
     suspend fun sessions(): List<SessionRecord> = decode(raw("/api/sessions", "GET"))
 

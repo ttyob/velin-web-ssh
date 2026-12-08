@@ -135,18 +135,18 @@ unset VELIN_SCREENSHOT_PASSWORD
 
 正式镜像的 `latest` 跟随版本标签，发行版同时提供固定版本镜像地址。
 
-Android 客户端目前不在工作流内：发布时执行 `mobile2` 的 `assembleDebug`，把 `app-debug.apk` 和 `.sha256` 手动挂到对应 Release，并把 APK 的校验行合并进 `checksums.txt`。APK 是调试签名，与旧安装签名不同，升级前要先卸载。
+Android 客户端目前不在工作流内：发布时执行 `mobile2` 的 `assembleRelease`，把 `jeex-terminal-<版本>-release.apk` 和 `.sha256` 手动挂到对应 Release，并把 APK 的校验行合并进 `checksums.txt`。文件名必须带 `release`，应用内更新器优先挑含该词的 APK 资源。APK 用 `CN=Jeex Terminal` 正式证书签名，与历史调试签名不同，升级前要先卸载。
 
 ## Android 客户端（mobile2）
 
-新客户端位于 `mobile2/`（Kotlin + Jetpack Compose，包名 `app.jeex.terminal`），构建命令：
+新客户端位于 `mobile2/`（Kotlin + Jetpack Compose，包名 `app.jeex.terminal`），发布包固定用 release 构建：
 
 ```bash
 cd mobile2
-ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug --no-daemon
+ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 ```
 
-产物为 `mobile2/app/build/outputs/apk/debug/app-debug.apk`，交付副本和校验文件放在 `artifacts/android/`。仓库暂无该客户端的正式签名配置，只有调试签名，不能覆盖升级签名不同的旧安装。
+产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`（R8 混淆 + 资源压缩），交付副本和校验文件放在 `artifacts/android/`。签名从 `JEEX_KEY_PROPERTIES` 指向的属性文件读取，默认 `/root/velin-release/key.properties`（证书 `CN=Jeex Terminal`）；文件缺失时会退回调试签名，只适合本机验证。正式签名与调试签名不同，旧安装首次切换正式包要先卸载。验证 release 运行时可以先复制一份重新用调试证书签名安装，这样不影响已登录的数据。
 
 真机联调时 ADB 可能被 scrcpy-web 占用（默认 5037 看不到设备），改用 `ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 adb ...`。截图、日志和测试库副本留在 `artifacts/tmp/mobile2-terminal-crash/`。
 
@@ -158,9 +158,13 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug --no-daemon
 - 终端“更多”菜单提供“粘贴文字”和“发送图片”：图片压缩为 2048px PNG 上传到远端 `/tmp/jeex-image-<时间戳>.png`，再把路径粘贴给 AI，避免 Codex 读取系统剪贴板图片时因缺少 X11 报错。
 - 终端会话要等 `TerminalView` 完成布局后按真实行列数创建；状态条和只读提示为覆盖层，不改变视口高度，避免 TUI 布局错乱。
 - AI 对话顶栏随滚动动态收起：向新消息方向滚动时折叠会话栏，往回滚动立即展开；程序自身的自动滚动、视口高度变化和收起动画都会短暂屏蔽，避免来回抖动。
+- 终端拖动选择由 `web/src/terminalSelection.ts` 的 `ScrollingSelection` 统一绘制：范围没变化时不重复写选区，输出重绘后会在按住拖动期间强制重画高亮；`trackApplicationClick` 只读取当前文本，不再额外触发一次选区写入，避免拖动时高亮反复闪烁。
+- 选区复现用 Playwright 无头 Chromium 挂载 xterm 与 `ScrollingSelection` 做拖拽测量：`artifacts/tmp/web-selection/harness.ts` 是场景页，`repro.mjs` 逐帧统计选区范围、画布哈希和 select/clear 调用次数，截图同目录。修复前一次拖拽有 49 次选区写入（`trackApplicationClick` 与 `move` 各写一遍），修复后降到 15 次，与不挂组件的纯拖拽一致。改动前的两个文件备份在 `artifacts/tmp/selection-fix/`，release 包真机验证截图和调试重签副本在 `artifacts/tmp/android-release/`。`npm run test:terminal` 里的 tmux 滚轮断言在本轮改动前就已失败（`git stash` 去掉选区改动后复跑确认），与选区改动无关。
 - AI 执行状态由服务端实时读取 CLI 的 resume 记录判定，客户端不缓存会话状态：每次进入对话都重新读取，离开再回来仍显示真实的执行中 / 空闲。Codex 依据 task_started / task_complete / turn_aborted，Claude 依据 stop_reason（end_turn 结束、tool_use 继续）。1MB 尾部窗口里没有边界记录时，服务端向前回扫最多 4MB（冷启动 8MB）找最新边界；窗口内没有消息时先扩大读取，避免长输出把状态或内容挤出窗口。对应测试为 session_ai_turn_state_live_test.go。界面上共三层：头部状态胶囊（执行中 / 待确认 / 空闲，执行中按最后一条用户消息的时间计时）、消息流末尾的输入指示气泡、输入框上方的执行条（含计时和中断）。发送成功到 CLI 记录任务开始之间仍按执行中显示，收到回复或中断后释放。
 - AI 消息按增量同步：发送后保留 since / after 游标，不重置签名，只拉取游标之后的新增行；合并逻辑在 AiTranscriptMerge.kt，覆盖追加、改写替换、乐观气泡折叠，由 AiTranscriptMergeTest 单元测试保证。
 - AI 页先绑定会话再对话：绑定页按主机筛选活跃会话，卡片展示工具徽标、会话标题、主机地址、CLI 名称和目录，点“绑定”后进入对话；已绑定的会话在管理页显示“进入”。绑定记录持久化在 jeex_terminal 的 aiBindings|<serverUrl>|<username>，按 lastUsedAt 排序，再次进入直接打开最近使用，顶栏下拉可切换、可解绑；会话结束后显示“重新绑定 / 解绑”，不再进入空白页。
+- 应用版本与发布标签保持一致：`mobile2/app/build.gradle.kts` 里的 `appVersionName` 跟着 Git 标签走（`v0.3.78` → `0.3.78`），`versionCode` 由版本号推导，保证每次发版都单调递增。设置页的“检查更新”直接读 GitHub 最近 10 条 Release，取最新一条带 APK 资源的稳定版本，与本机版本做语义比较，因此两边版本号必须同步改。
+- 更新器只接受 GitHub Release 里的 APK 资源，下载到 `cacheDir/updates/`，通过 FileProvider 交给系统安装器；首次安装需要用户授权“安装未知应用”，未授权时只提示、不自动跳转。下载按 `Content-Length` 校验长度，截断或错误内容不会进入安装流程。
 - CLI 身份判定只看进程，不看会话名：扫描远端 /proc，tmux 会话用 pane_pid 限定前景进程组；同一 CLI 的 node 包装进程与原生二进制共享进程组，按进程组计数而不是进程数，避免把一条 Codex 当成两个进程而误判为歧义。
 - 会话记录定位顺序：先读前景 CLI 打开的可写文件描述符（用 fdinfo 判断写权限）；Codex 0.174 在两次写入之间会关闭 fd，所以“单前景 CLI + 同目录唯一记录”时回退到最新目录记录。同目录存在多条记录时，用 /proc/<pid> 目录时间戳（即进程启动时间）排除 CLI 启动之前创建的旧记录，再取最新；仍无法唯一确定就报错而不是读取别人的会话。对应测试为 session_ai_process_fallback_test.go。
 - 目录以前景 CLI 进程的 cwd 为准：tmux 恢复后 pane_current_path 可能滞后于真实进程目录，info 与 stream 都额外读 /proc/<pid>/cwd 校正，保证记录按 CLI 实际目录匹配。

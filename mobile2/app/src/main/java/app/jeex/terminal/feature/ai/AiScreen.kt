@@ -129,6 +129,7 @@ import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiMessage
 import app.jeex.terminal.core.model.AiStream
+import app.jeex.terminal.core.model.AiTerminalInteraction
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.net.ApiException
@@ -615,7 +616,14 @@ private fun AiConversation(
     var appliedEffort by remember(sessionId) { mutableStateOf("") }
     var appliedAt by remember(sessionId) { mutableStateOf(0L) }
 
-    val confirmation = rememberAiTerminalConfirmation(api, sessionId, info?.cli.orEmpty(), active) {
+    val confirmation = rememberAiTerminalConfirmation(
+        api = api,
+        sessionId = sessionId,
+        cli = info?.cli.orEmpty(),
+        active = active,
+        wsActive = !wsFallback,
+    ) {
+        wsSocket?.requestInteraction()
         wsSocket?.nudgeSync()
         pollTick++
     }
@@ -752,6 +760,12 @@ private fun AiConversation(
                         info = nextInfo
                         error = null
                         loading = false
+                    }
+                }
+
+                override fun onInteraction(interaction: AiTerminalInteraction) {
+                    scope.launch {
+                        confirmation.applyPush(interaction)
                     }
                 }
 
@@ -1073,7 +1087,7 @@ private fun AiConversation(
             info = info,
             turnState = effectiveTurnState,
             runningSince = runningSince,
-            onConfirmation = if (supportsAiTerminalConfirmation(cli)) { { confirmation.open() } } else null,
+            onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
         )
 
         Box(Modifier.fillMaxWidth().weight(1f)) {

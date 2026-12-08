@@ -157,6 +157,7 @@ export class ScrollingSelection {
   private minimumHeader = Number.POSITIVE_INFINITY;
   private start: SelectionPoint;
   private end: SelectionPoint;
+  private painted?: { column: number; row: number; length: number };
   readonly columns: number;
   readonly rows: number;
 
@@ -252,16 +253,31 @@ export class ScrollingSelection {
     return result.join('\n');
   }
 
-  paint(terminal: Terminal) {
+  paint(terminal: Terminal, force = false) {
     const [start, end] = this.range();
     const first = this.top + this.header;
     const last = this.top + this.screen.length - this.footer - 1;
-    if (end.row < first || start.row > last) { terminal.clearSelection(); return; }
+    if (end.row < first || start.row > last) {
+      if (this.painted) {
+        terminal.clearSelection();
+        this.painted = undefined;
+      }
+      return;
+    }
     const row = Math.max(start.row, first);
     const endRow = Math.min(end.row, last);
     const col = row === start.row ? start.column : 0;
     const endCol = endRow === end.row ? end.column : this.columns;
-    terminal.select(col, terminal.buffer.active.viewportY + row - this.top, (endRow - row) * this.columns + endCol - col);
+    const length = (endRow - row) * this.columns + endCol - col;
+    const bufferRow = terminal.buffer.active.viewportY + row - this.top;
+    const painted = this.painted;
+    if (!force && painted && painted.column === col &&
+        painted.row === bufferRow && painted.length === length) return;
+    // A viewport repaint can drop the highlight while xterm still reports the
+    // same range, so a forced repaint has to reset the layer before reselecting.
+    if (force) terminal.clearSelection();
+    this.painted = { column: col, row: bufferRow, length };
+    terminal.select(col, bufferRow, length);
   }
 }
 
@@ -308,6 +324,12 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     if (!model || !active) return;
     model.move(point());
     model.paint(terminal);
+  }
+  function refresh() {
+    // Only a live drag follows the viewport. Once the button is released the
+    // range must stay on its buffer rows as new output scrolls in.
+    if (!model || !active || !down) return;
+    model.paint(terminal, true);
   }
   function scroll(lines: number, queue = false) {
     if (!lines || !model || !options.canScroll()) return;
@@ -444,6 +466,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
       return true;
     },
     changed,
+    refresh,
     dispose() {
       clear();
       host.removeEventListener('mousedown', start, true);

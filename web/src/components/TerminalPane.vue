@@ -773,7 +773,12 @@ function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false
     pendingWrites = Math.max(0, pendingWrites - 1);
     if (isReplay) pendingReplayWrites = Math.max(0, pendingReplayWrites - 1);
     callback?.();
-    if (!pendingWrites) scrollingSelection?.changed();
+    if (!pendingWrites) {
+      scrollingSelection?.changed();
+      // TUI repaints can clear the highlight canvas without touching the
+      // selection range, which makes a live drag blink. Re-apply it.
+      scrollingSelection?.refresh();
+    }
     updateApplicationButtonHover();
     if (resizeSnapshot) {
       if (resizeFollowingBottom) {
@@ -1995,7 +2000,9 @@ function trackApplicationClick(event: MouseEvent) {
     event.clientX - applicationClickStart.x, event.clientY - applicationClickStart.y,
   ) > 3) applicationClickStart = undefined;
   if (selectingTerminalText && event.buttons === 1) {
-    const selected = captureTerminalSelection(event);
+    // move() already repainted this coordinate; repainting again here doubled
+    // every selection write for the whole drag.
+    const selected = captureTerminalSelection();
     if (selected) dragSelectionText = selected;
   }
 }

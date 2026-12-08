@@ -2,6 +2,7 @@ package app.jeex.terminal.feature.ai
 
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiStream
+import app.jeex.terminal.core.model.AiTerminalInteraction
 import app.jeex.terminal.core.net.JeexApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -32,6 +33,7 @@ class AiConversationSocket(
     interface Listener {
         fun onStream(stream: AiStream)
         fun onStatus(info: AiInfo)
+        fun onInteraction(interaction: AiTerminalInteraction)
         fun onError(code: String, message: String)
         fun onNeedRestore()
         fun onFallbackToPolling()
@@ -81,6 +83,16 @@ class AiConversationSocket(
         val ws = socket
         if (connected && ws != null) {
             ws.send("""{"type":"sync"}""")
+        } else {
+            ensureConnected(force = false)
+        }
+    }
+
+    fun requestInteraction() {
+        if (stopped) return
+        val ws = socket
+        if (connected && ws != null) {
+            ws.send("""{"type":"interaction"}""")
         } else {
             ensureConnected(force = false)
         }
@@ -222,6 +234,11 @@ class AiConversationSocket(
                     sessionDetected = false,
                 )
                 listener.onStatus(info)
+            }
+            "interaction" -> {
+                val interaction = runCatching { json.decodeFromJsonElement<AiTerminalInteraction>(obj) }.getOrNull()
+                    ?: return
+                listener.onInteraction(interaction)
             }
             "error" -> {
                 val code = obj["code"]?.jsonPrimitive?.contentOrNull.orEmpty()

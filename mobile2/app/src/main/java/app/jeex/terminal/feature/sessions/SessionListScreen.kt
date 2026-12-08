@@ -438,7 +438,8 @@ private fun SessionCard(
                             )
                         }
                     }
-                    DropdownMenu(expanded = menu && !busy, onDismissRequest = { menu = false }) {
+                    if (menu && !busy) {
+                        DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
                             text = { Text("打开终端") },
                             leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
@@ -465,6 +466,7 @@ private fun SessionCard(
                             },
                             onClick = { menu = false; onDisconnect() },
                         )
+                    }
                     }
                 }
             }

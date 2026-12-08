@@ -4,7 +4,6 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.Window
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -14,8 +13,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,11 +25,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.feature.files.FilesScreen
 import app.jeex.terminal.feature.files.RemoteEditorScreen
 import app.jeex.terminal.feature.home.HomeScreen
 import app.jeex.terminal.feature.login.LoginScreen
+import app.jeex.terminal.feature.proxy.WebProxyBrowserScreen
+import app.jeex.terminal.feature.security.AppLockConfig
+import app.jeex.terminal.feature.security.AppLockOverlay
+import app.jeex.terminal.feature.security.loadAppLockConfig
+import app.jeex.terminal.feature.security.saveAppLockConfig
 import app.jeex.terminal.feature.terminal.TerminalScreen
 import app.jeex.terminal.ui.theme.AppBackgroundLayer
 import app.jeex.terminal.ui.theme.AppBackgroundState
@@ -42,7 +52,7 @@ import app.jeex.terminal.ui.theme.loadThemePalette
 import app.jeex.terminal.ui.theme.saveThemeMode
 import app.jeex.terminal.ui.theme.saveThemePalette
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -58,9 +68,37 @@ class MainActivity : ComponentActivity() {
         val container = (application as JeexApplication).container
         setContent {
             val context = LocalContext.current
+            val lifecycleOwner = LocalLifecycleOwner.current
             var themeMode by remember { mutableStateOf(loadThemeMode(context)) }
             var themePalette by remember { mutableStateOf(loadThemePalette(context)) }
             var appBackground by remember { mutableStateOf(loadAppBackground(context)) }
+            var appLock by remember { mutableStateOf(loadAppLockConfig(context)) }
+            var locked by remember { mutableStateOf(appLock.enabled) }
+            var backgroundedAt by remember { mutableLongStateOf(0L) }
+
+            DisposableEffect(lifecycleOwner, appLock) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            backgroundedAt = System.currentTimeMillis()
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            val timeout = appLock.relockPolicy.timeoutMs
+                            if (appLock.enabled && timeout >= 0L && backgroundedAt > 0L) {
+                                val elapsed = System.currentTimeMillis() - backgroundedAt
+                                if (elapsed >= timeout) {
+                                    locked = true
+                                }
+                            }
+                            backgroundedAt = 0L
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
             val systemDark = isSystemInDarkTheme()
             val dark = when (themeMode) {
                 ThemeMode.Light -> false
@@ -87,7 +125,20 @@ class MainActivity : ComponentActivity() {
                             },
                             appBackground = appBackground,
                             onAppBackgroundChange = { next -> appBackground = next },
+                            appLock = appLock,
+                            onAppLockChange = { next ->
+                                appLock = next
+                                saveAppLockConfig(context, next)
+                                if (!next.enabled) locked = false
+                            },
                         )
+                        if (locked && appLock.enabled) {
+                            AppLockOverlay(
+                                activity = this@MainActivity,
+                                config = appLock,
+                                onUnlocked = { locked = false },
+                            )
+                        }
                     }
                 }
             }
@@ -110,6 +161,11 @@ private sealed interface Route {
         val sessionId: String?,
         val path: String,
     ) : Route
+
+    data class WebProxy(
+        val title: String,
+        val url: String,
+    ) : Route
 }
 
 @Composable
@@ -123,6 +179,8 @@ private fun JeexApp(
     onThemePaletteChange: (ThemePalette) -> Unit,
     appBackground: AppBackgroundState,
     onAppBackgroundChange: (AppBackgroundState) -> Unit,
+    appLock: AppLockConfig,
+    onAppLockChange: (AppLockConfig) -> Unit,
 ) {
     var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
     val stack = remember { mutableStateListOf<Route>() }
@@ -176,6 +234,9 @@ private fun JeexApp(
                 onOpenFiles = { hostId, hostName, sessionId ->
                     stack.add(Route.Files(hostId = hostId, hostName = hostName, sessionId = sessionId))
                 },
+                onOpenWebProxy = { title, url ->
+                    stack.add(Route.WebProxy(title = title, url = url))
+                },
                 onSignedOut = {
                     stack.clear()
                     signedIn = false
@@ -186,6 +247,8 @@ private fun JeexApp(
                 onThemePaletteChange = onThemePaletteChange,
                 appBackground = appBackground,
                 onAppBackgroundChange = onAppBackgroundChange,
+                appLock = appLock,
+                onAppLockChange = onAppLockChange,
             )
         }
 
@@ -244,6 +307,16 @@ private fun JeexApp(
                     hostName = current.hostName,
                     sessionId = current.sessionId,
                     path = current.path,
+                    onBack = { popTo(stack.size - 1) },
+                )
+            }
+
+            is Route.WebProxy -> {
+                val current = route as Route.WebProxy
+                WebProxyBrowserScreen(
+                    api = container.api,
+                    title = current.title,
+                    url = current.url,
                     onBack = { popTo(stack.size - 1) },
                 )
             }

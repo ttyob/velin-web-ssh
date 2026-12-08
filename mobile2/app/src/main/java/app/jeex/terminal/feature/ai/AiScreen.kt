@@ -591,6 +591,7 @@ private fun AiConversation(
     var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
     var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
+    var liveDraft by remember(sessionId) { mutableStateOf("") }
     var turnState by remember(sessionId) { mutableStateOf("") }
     var error by remember(sessionId) { mutableStateOf<String?>(null) }
     var loading by remember(sessionId) { mutableStateOf(true) }
@@ -644,6 +645,7 @@ private fun AiConversation(
             if (runningSince == 0L) runningSince = System.currentTimeMillis()
         } else {
             runningSince = 0L
+            liveDraft = ""
         }
     }
 
@@ -674,6 +676,7 @@ private fun AiConversation(
         if (signature != stream.signature) signature = stream.signature
         if (record != stream.record) record = stream.record
         if (turnState != stream.turnState) turnState = stream.turnState
+        if (stream.turnState != "running" && liveDraft.isNotEmpty()) liveDraft = ""
         if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
         if (stream.activity != null) {
             activities = stream.activity
@@ -712,6 +715,9 @@ private fun AiConversation(
             if (stream.turnState == "running" || hasNewAssistant || (userEchoed && stream.turnState == "idle")) {
                 pendingSend = false
                 pendingSendIsSlash = false
+            }
+            if (hasNewAssistant && liveDraft.isNotEmpty()) {
+                liveDraft = ""
             }
         } else if (stream.turnState == "running") {
             pendingSend = false
@@ -762,6 +768,12 @@ private fun AiConversation(
                         applyStream(stream)
                         error = null
                         loading = false
+                    }
+                }
+
+                override fun onDraft(text: String) {
+                    scope.launch {
+                        liveDraft = text
                     }
                 }
 
@@ -971,13 +983,25 @@ private fun AiConversation(
         }
     }
 
-    LaunchedEffect(messages.size, effectiveTurnState, forceScrollBottom) {
-        val extra = if (effectiveTurnState == "running") 1 else 0
-        val count = messages.size + extra
+    val liveActivities = remember(activities) {
+        activities.filter { it.messageIDs.isEmpty() }
+    }
+    val hasLiveDraft = effectiveTurnState == "running" && liveDraft.isNotBlank()
+    val liveExtraCount = if (effectiveTurnState == "running") {
+        val actCount = if (liveActivities.isNotEmpty()) 1 else 0
+        val draftCount = if (hasLiveDraft) 1 else 0
+        val typingCount = if (actCount == 0 && draftCount == 0) 1 else 0
+        actCount + draftCount + typingCount
+    } else {
+        0
+    }
+
+    LaunchedEffect(messages.size, effectiveTurnState, liveDraft.length, liveActivities.size, forceScrollBottom) {
+        val count = messages.size + liveExtraCount
         if (count > 0 && (!initialScrollDone || atBottom || forceScrollBottom)) {
             quietUntil[0] = System.currentTimeMillis() + 800L
-            if (!initialScrollDone) {
-                listState.scrollToItem(count - 1)
+            if (!initialScrollDone || hasLiveDraft) {
+                listState.scrollToItem(count - 1, 100_000)
                 initialScrollDone = true
             } else {
                 listState.animateScrollToItem(count - 1)
@@ -1115,20 +1139,20 @@ private fun AiConversation(
                     cli = info?.cli.orEmpty(),
                 )
 
-                messages.isEmpty() && effectiveTurnState == "running" -> ConversationNotice(
+                messages.isEmpty() && effectiveTurnState == "running" && !hasLiveDraft && liveActivities.isEmpty() -> ConversationNotice(
                     title = "正在执行",
                     message = "任务已提交，回复会实时显示在这里。",
                     cli = info?.cli.orEmpty(),
                 )
 
-                messages.isEmpty() && (pendingTranscript || info?.available == true) ->
+                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() && (pendingTranscript || info?.available == true) ->
                     ConversationNotice(
                         title = "对话已就绪",
                         message = "这条会话还没有消息，在下方发送第一条后会自动同步回复。",
                         cli = info?.cli.orEmpty(),
                 )
 
-                messages.isEmpty() -> ConversationNotice(
+                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() -> ConversationNotice(
                     title = "对话已就绪",
                     message = "在终端里启动 Codex 或 Claude Code，消息会自动出现在这里。",
                     cli = info?.cli.orEmpty(),
@@ -1143,9 +1167,6 @@ private fun AiConversation(
                             }
                         }
                         grouped
-                    }
-                    val liveActivities = remember(activities) {
-                        activities.filter { it.messageIDs.isEmpty() }
                     }
                     LazyColumn(
                         state = listState,
@@ -1183,7 +1204,16 @@ private fun AiConversation(
                                         live = true,
                                     )
                                 }
-                            } else {
+                            }
+                            if (hasLiveDraft) {
+                                item(key = "live-draft") {
+                                    LiveDraftBubble(
+                                        text = liveDraft,
+                                        cli = cli,
+                                        senderFallback = senderFallback,
+                                    )
+                                }
+                            } else if (liveActivities.isEmpty()) {
                                 item(key = "typing") { TypingIndicator(cli = cli) }
                             }
                         }
@@ -1191,11 +1221,10 @@ private fun AiConversation(
                 }
             }
 
-            if (!atBottom && messages.isNotEmpty()) {
+            if (!atBottom && (messages.isNotEmpty() || hasLiveDraft)) {
                 Surface(
                     onClick = {
-                        val extra = if (effectiveTurnState == "running") 1 else 0
-                        val target = (messages.size + extra - 1).coerceAtLeast(0)
+                        val target = (messages.size + liveExtraCount - 1).coerceAtLeast(0)
                         quietUntil[0] = System.currentTimeMillis() + 800L
                         scope.launch { listState.animateScrollToItem(target) }
                     },
@@ -1867,56 +1896,6 @@ private fun aiSenderName(cli: String): String = when (cli.lowercase()) {
     else -> "AI"
 }
 
-private sealed interface MarkdownBlock {
-    data class TextBlock(val text: String) : MarkdownBlock
-    data class CodeBlock(val language: String, val code: String) : MarkdownBlock
-}
-
-private fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
-    if (!content.contains("```")) return listOf(MarkdownBlock.TextBlock(content))
-    val result = mutableListOf<MarkdownBlock>()
-    val lines = content.lines()
-    val textBuf = StringBuilder()
-    val codeBuf = StringBuilder()
-    var inCode = false
-    var codeLang = ""
-
-    fun flushText() {
-        val t = textBuf.toString().trim('\n')
-        if (t.isNotBlank()) result += MarkdownBlock.TextBlock(t)
-        textBuf.clear()
-    }
-
-    for (line in lines) {
-        val trimmed = line.trimStart()
-        if (trimmed.startsWith("```")) {
-            if (!inCode) {
-                flushText()
-                inCode = true
-                codeLang = trimmed.removePrefix("```").trim()
-                codeBuf.clear()
-            } else {
-                result += MarkdownBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd('\n'))
-                codeBuf.clear()
-                inCode = false
-                codeLang = ""
-            }
-        } else if (inCode) {
-            if (codeBuf.isNotEmpty()) codeBuf.append('\n')
-            codeBuf.append(line)
-        } else {
-            if (textBuf.isNotEmpty()) textBuf.append('\n')
-            textBuf.append(line)
-        }
-    }
-    if (inCode) {
-        result += MarkdownBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd('\n'))
-    } else {
-        flushText()
-    }
-    return result.ifEmpty { listOf(MarkdownBlock.TextBlock(content)) }
-}
-
 private fun copyToSystemClipboard(context: Context, label: String, text: String, toastText: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -1928,7 +1907,8 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
     val context = LocalContext.current
     val isUser = message.role.equals("user", ignoreCase = true)
     if (isUser) {
-        val rendered = remember(message.content) { renderMarkdown(message.content) }
+        val linkColor = MaterialTheme.colorScheme.primary
+        val rendered = remember(message.content, linkColor) { renderInlineMarkdown(message.content, linkColor) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -2013,87 +1993,227 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             blocks.forEach { block ->
-                                when (block) {
-                                    is MarkdownBlock.TextBlock -> {
-                                        val rendered = remember(block.text) { renderMarkdown(block.text) }
-                                        Text(
-                                            text = rendered,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            lineHeight = 21.sp,
-                                        )
-                                    }
-
-                                    is MarkdownBlock.CodeBlock -> {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                                            border = BorderStroke(
-                                                0.5.dp,
-                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                            ),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Column(Modifier.fillMaxWidth()) {
+                                MarkdownBlockView(
+                                    block = block,
+                                    textColor = MaterialTheme.colorScheme.onSurface,
+                                ) { language, code ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                                        border = BorderStroke(
+                                            0.5.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(
+                                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            ) {
+                                                Text(
+                                                    text = language.ifBlank { "code" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(1f),
+                                                )
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .background(
-                                                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
-                                                        )
-                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        .clickable {
+                                                            copyToSystemClipboard(
+                                                                context,
+                                                                "code",
+                                                                code,
+                                                                "已复制代码",
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                                 ) {
-                                                    Text(
-                                                        text = block.language.ifBlank { "code" },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.weight(1f),
+                                                    Icon(
+                                                        Icons.Rounded.ContentCopy,
+                                                        contentDescription = "复制代码",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(12.dp),
                                                     )
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier
-                                                            .clickable {
-                                                                copyToSystemClipboard(
-                                                                    context,
-                                                                    "code",
-                                                                    block.code,
-                                                                    "已复制代码",
-                                                                )
-                                                            }
-                                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.ContentCopy,
-                                                            contentDescription = "复制代码",
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(12.dp),
-                                                        )
-                                                        Spacer(Modifier.width(3.dp))
-                                                        Text(
-                                                            text = "复制",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.primary,
-                                                        )
-                                                    }
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text(
+                                                        text = "复制",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
                                                 }
-                                                Text(
-                                                    text = block.code,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 18.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .horizontalScroll(rememberScrollState())
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                )
                                             }
+                                            Text(
+                                                text = code,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 12.sp,
+                                                lineHeight = 18.sp,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveDraftBubble(text: String, cli: String, senderFallback: String) {
+    val context = LocalContext.current
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
+    val pulse = rememberInfiniteTransition(label = "draft-cursor")
+    val cursorAlpha by pulse.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 550, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "draft-cursor-alpha",
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Surface(
+            color = aiBrandContainer(cli),
+            shape = CircleShape,
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AiBrandIcon(cli = cli, size = 16.dp)
+            }
+        }
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 4.dp),
+            ) {
+                Text(
+                    text = senderFallback,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(6.dp))
+                PulsingDot(MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "实时输出",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
+                shape = RoundedCornerShape(
+                    topStart = 4.dp,
+                    topEnd = 16.dp,
+                    bottomEnd = 16.dp,
+                    bottomStart = 16.dp,
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    blocks.forEach { block ->
+                        MarkdownBlockView(
+                            block = block,
+                            textColor = MaterialTheme.colorScheme.onSurface,
+                        ) { language, code ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = language.ifBlank { "code" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    copyToSystemClipboard(
+                                                        context,
+                                                        "ai-code",
+                                                        code,
+                                                        "已复制代码",
+                                                    )
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.ContentCopy,
+                                                contentDescription = "复制代码",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = "复制",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = code,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 7.dp, height = 14.dp)
+                            .alpha(cursorAlpha)
+                            .background(
+                                MaterialTheme.colorScheme.primary,
+                                RoundedCornerShape(2.dp),
+                            ),
+                    )
                 }
             }
         }
@@ -2368,44 +2488,4 @@ private fun TypingIndicator(cli: String) {
             }
         }
     }
-}
-
-private val markdownBoldStyle = SpanStyle(fontWeight = FontWeight.SemiBold)
-private val markdownCodeStyle = SpanStyle(
-    fontFamily = FontFamily.Monospace,
-    background = Color(0x1F6F7A8A),
-)
-
-private fun renderMarkdown(text: String): AnnotatedString = buildAnnotatedString {
-    val len = text.length
-    var index = 0
-    var plainStart = 0
-    while (index < len) {
-        val ch = text[index]
-        if (ch == '*' && index + 1 < len && text[index + 1] == '*') {
-            val end = text.indexOf("**", index + 2)
-            if (end > index) {
-                if (plainStart < index) append(text, plainStart, index)
-                pushStyle(markdownBoldStyle)
-                append(text, index + 2, end)
-                pop()
-                index = end + 2
-                plainStart = index
-                continue
-            }
-        } else if (ch == '`') {
-            val end = text.indexOf('`', index + 1)
-            if (end > index) {
-                if (plainStart < index) append(text, plainStart, index)
-                pushStyle(markdownCodeStyle)
-                append(text, index + 1, end)
-                pop()
-                index = end + 1
-                plainStart = index
-                continue
-            }
-        }
-        index++
-    }
-    if (plainStart < len) append(text, plainStart, len)
 }

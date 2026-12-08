@@ -288,11 +288,7 @@ func codexModelChoicesFromCatalog(data []byte) []map[string]any {
 		raw, _ := entry.(map[string]any)
 		var model codexCatalogModel
 		model.unmarshal(raw)
-		if model.Slug == "" || strings.Contains(model.Slug, "/") ||
-			(model.Visibility != "" && model.Visibility != "list") {
-			// Slash-prefixed slugs are aliases owned by other providers. The
-			// Codex CLI answers "model is unavailable" for them unless that
-			// provider is configured, so only offer the bare slugs it accepts.
+		if model.Slug == "" || (model.Visibility != "" && model.Visibility != "list") {
 			continue
 		}
 		efforts := make([]string, 0, len(model.SupportedReasoningLevels))

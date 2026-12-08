@@ -53,11 +53,13 @@ const codexCatalogFixture = `{"models":[
 
 func TestCodexModelChoicesFromCatalog(t *testing.T) {
 	models := codexModelChoicesFromCatalog([]byte(codexCatalogFixture))
-	if len(models) != 2 {
+	if len(models) != 3 {
 		t.Fatalf("models=%d %+v", len(models), models)
 	}
-	if stringValue(models[0]["id"]) != "gpt-5.6-luna" || stringValue(models[1]["id"]) != "gpt-5.6-sol" {
-		t.Fatalf("order=%q,%q", stringValue(models[0]["id"]), stringValue(models[1]["id"]))
+	if stringValue(models[0]["id"]) != "gpt-5.6-luna" ||
+		stringValue(models[1]["id"]) != "gpt-5.6-sol" ||
+		stringValue(models[2]["id"]) != "agy-cli/gemini-4-neon" {
+		t.Fatalf("order=%q,%q,%q", stringValue(models[0]["id"]), stringValue(models[1]["id"]), stringValue(models[2]["id"]))
 	}
 	efforts := stringList(models[1]["efforts"])
 	if len(efforts) != 2 || efforts[0] != "low" || efforts[1] != "high" {

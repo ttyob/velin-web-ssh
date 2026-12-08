@@ -162,3 +162,76 @@ func TestAgyWithoutPresenceLockIsPending(t *testing.T) {
 		t.Fatalf("selected=%q err=%v", selected, err)
 	}
 }
+
+func TestAgyManualCompactReleasesTurnState(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	record := agyTranscriptPath(home, agyTestSession)
+	if err := os.MkdirAll(filepath.Dir(record), 0700); err != nil {
+		t.Fatal(err)
+	}
+	appendLine := func(line string) {
+		f, err := os.OpenFile(record, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	for _, line := range agyTestLines() {
+		appendLine(line)
+	}
+	scope := t.Name()
+	// Warm the cache on an idle turn.
+	if _, _, state, err := readAICLITranscript(context.Background(), client, "agy", "/project", scope, "", nil, record); err != nil || state != aiTurnIdle {
+		t.Fatalf("initial state=%v err=%v", state, err)
+	}
+	// Step 1: /compact submitted -> running while compacting.
+	appendLine(`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T03:45:11Z","content":"<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>"}`)
+	if _, _, state, err := readAICLITranscript(context.Background(), client, "agy", "/project", scope, "", nil, record); err != nil || state != aiTurnRunning {
+		t.Fatalf("during compact state=%v err=%v", state, err)
+	}
+	// Step 2: CHECKPOINT DONE lands in an incremental delta -> must return to idle.
+	appendLine(`{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-08T03:45:12Z","content":"# Resuming from a compaction"}`)
+	if _, _, state, err := readAICLITranscript(context.Background(), client, "agy", "/project", scope, "", nil, record); err != nil || state != aiTurnIdle {
+		t.Fatalf("after compact delta state=%v err=%v", state, err)
+	}
+	// Cold tail read and backward scan (used by controls) must also see idle.
+	if _, _, state, err := readAICLITranscript(context.Background(), client, "agy", "/project", scope+"-cold", "", nil, record); err != nil || state != aiTurnIdle {
+		t.Fatalf("after compact cold state=%v err=%v", state, err)
+	}
+	info, err := os.Stat(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := newestAITurnState(client, record, "agy", info.Size(), 1<<20); state != aiTurnIdle {
+		t.Fatalf("newestAITurnState after compact=%v want idle", state)
+	}
+	// Auto-compaction mid-turn (after GENERIC tool output) must stay running.
+	appendLine(`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nfix bug\n</USER_REQUEST>"}`)
+	appendLine(`{"step_index":5,"source":"MODEL","type":"GENERIC","status":"DONE","content":"tool output"}`)
+	appendLine(`{"step_index":6,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","content":"# Resuming from a compaction"}`)
+	if _, _, state, err := readAICLITranscript(context.Background(), client, "agy", "/project", scope, "", nil, record); err != nil || state != aiTurnRunning {
+		t.Fatalf("mid-turn auto-compact delta state=%v err=%v", state, err)
+	}
+	info, err = os.Stat(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := newestAITurnState(client, record, "agy", info.Size(), 1<<20); state != aiTurnRunning {
+		t.Fatalf("newestAITurnState mid-turn auto-compact=%v want running", state)
+	}
+}
+
+func TestClaudeCompactSummaryDoesNotMarkRunning(t *testing.T) {
+	record := map[string]any{
+		"type":             "user",
+		"isCompactSummary": true,
+		"message":          map[string]any{"content": "This session is being continued from a previous conversation."},
+	}
+	if got := aiTurnStateForRecord(record, "claude"); got != aiTurnUnknown {
+		t.Fatalf("claude compact summary state=%v want unknown", got)
+	}
+}

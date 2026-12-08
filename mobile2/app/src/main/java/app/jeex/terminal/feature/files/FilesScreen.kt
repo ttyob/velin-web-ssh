@@ -1,7 +1,9 @@
 package app.jeex.terminal.feature.files
 
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
@@ -35,6 +38,7 @@ import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
@@ -83,6 +87,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 
+private data class DownloadedFile(
+    val name: String,
+    val size: Long,
+    val uri: Uri,
+)
+
+private fun guessMimeType(context: android.content.Context, uri: Uri, name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    if (ext == "apk") return "application/vnd.android.package-archive"
+    val fromExt = if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
+    if (!fromExt.isNullOrBlank()) return fromExt
+    val fromResolver = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+    if (!fromResolver.isNullOrBlank() && fromResolver != "application/octet-stream") return fromResolver
+    return "*/*"
+}
+
+private enum class FileSort(val label: String) {
+    Name("按名称排序"),
+    Time("按修改时间排序"),
+    Size("按大小排序"),
+}
+
+private data class Breadcrumb(val label: String, val fullPath: String)
+
+private fun buildBreadcrumbs(path: String): List<Breadcrumb> {
+    val normalized = path.trim()
+    if (normalized.isEmpty() || normalized == "/") return listOf(Breadcrumb("/", "/"))
+    val result = mutableListOf(Breadcrumb("/", "/"))
+    var acc = ""
+    normalized.trim('/').split('/').filter { it.isNotEmpty() }.forEach { part ->
+        acc += "/$part"
+        result += Breadcrumb(part, acc)
+    }
+    return result
+}
+
 private val archiveExtensions = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z")
 
 private fun isArchive(name: String): Boolean {
@@ -113,6 +153,9 @@ fun FilesScreen(
     var busy by remember { mutableStateOf(false) }
     var busyLabel by remember { mutableStateOf("") }
     var showHidden by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(FileSort.Name) }
     var actionsFor by remember { mutableStateOf<RemoteEntry?>(null) }
     var renaming by remember { mutableStateOf<RemoteEntry?>(null) }
     var deleting by remember { mutableStateOf<RemoteEntry?>(null) }
@@ -125,11 +168,9 @@ fun FilesScreen(
         error = null
         try {
             val listing = api.sftpList(hostId, target.orEmpty(), sessionId)
-            entries = listing.entries.sortedWith(
-                compareByDescending<RemoteEntry> { it.directory }
-                    .thenBy { it.name.lowercase() },
-            )
+            entries = listing.entries
             path = listing.path.ifBlank { target.orEmpty() }
+            if (!quiet) searchQuery = ""
         } catch (failure: Exception) {
             error = failure.message ?: "无法读取目录"
         } finally {
@@ -145,9 +186,25 @@ fun FilesScreen(
         return if (base.endsWith("/")) base + name else base + "/" + name
     }
 
-    val shown = remember(entries, showHidden) {
-        if (showHidden) entries else entries.filterNot { it.name.startsWith(".") }
+    val shown = remember(entries, showHidden, searchQuery, sortMode) {
+        val q = searchQuery.trim().lowercase()
+        val filtered = entries.filter { entry ->
+            (showHidden || !entry.name.startsWith(".")) &&
+                (q.isEmpty() || entry.name.lowercase().contains(q))
+        }
+        val comparator = when (sortMode) {
+            FileSort.Name -> compareByDescending<RemoteEntry> { it.directory }
+                .thenBy { it.name.lowercase() }
+            FileSort.Time -> compareByDescending<RemoteEntry> { it.directory }
+                .thenByDescending { it.modifiedAt }
+                .thenBy { it.name.lowercase() }
+            FileSort.Size -> compareByDescending<RemoteEntry> { it.directory }
+                .thenByDescending { it.size }
+                .thenBy { it.name.lowercase() }
+        }
+        filtered.sortedWith(comparator)
     }
+    val breadcrumbs = remember(path) { buildBreadcrumbs(path) }
     val parent = parentOf(path)
 
     fun archive(entry: RemoteEntry, action: String) {
@@ -212,6 +269,7 @@ fun FilesScreen(
     // null and left an empty document behind. Stream straight into the SAF
     // target as well, so a failure cannot fake a finished 0 KB download.
     var pendingDownload by remember { mutableStateOf<RemoteEntry?>(null) }
+    var downloadedFile by remember { mutableStateOf<DownloadedFile?>(null) }
     val downloadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri: Uri? ->
@@ -227,7 +285,7 @@ fun FilesScreen(
                 val sink = resolver.openOutputStream(uri)
                     ?: throw IOException("无法写入所选位置")
                 val saved = sink.use { output -> api.sftpDownload(hostId, remote, sessionId, output) }
-                snackbar.showSnackbar("已保存 " + entry.name + " · " + formatSize(saved))
+                downloadedFile = DownloadedFile(entry.name, saved, uri)
             } catch (failure: Exception) {
                 // Drop the shell the picker just created; otherwise a failed
                 // transfer leaves a 0 KB file that looks like a real download.
@@ -273,6 +331,12 @@ fun FilesScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) searchQuery = ""
+                    }) {
+                        Icon(Icons.Rounded.Search, contentDescription = "搜索文件")
+                    }
                     IconButton(onClick = { showHidden = !showHidden }) {
                         Icon(
                             if (showHidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -304,6 +368,17 @@ fun FilesScreen(
                                 },
                             )
                             DropdownMenuItem(
+                                text = {
+                                    val next = FileSort.entries[(sortMode.ordinal + 1) % FileSort.entries.size]
+                                    Text(sortMode.label + " → " + next.label.removePrefix("按").removeSuffix("排序"))
+                                },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null) },
+                                onClick = {
+                                    overflow = false
+                                    sortMode = FileSort.entries[(sortMode.ordinal + 1) % FileSort.entries.size]
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("刷新") },
                                 leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                                 onClick = {
@@ -321,7 +396,26 @@ fun FilesScreen(
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            // Path bar: up one level plus the full remote path.
+            if (searchOpen) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("搜索当前目录文件名…", maxLines = 1) },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
+            // Breadcrumb bar: tap any ancestor segment to jump directly.
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp),
@@ -333,15 +427,41 @@ fun FilesScreen(
                     ) {
                         Icon(Icons.Rounded.ArrowUpward, contentDescription = "上一级")
                     }
-                    Text(
-                        text = path.ifBlank { "/" },
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
+                    Row(
                         modifier = Modifier
                             .weight(1f)
                             .horizontalScroll(rememberScrollState()),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        breadcrumbs.forEachIndexed { index, crumb ->
+                            val isLast = index == breadcrumbs.lastIndex
+                            Text(
+                                text = crumb.label,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isLast) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clickable(enabled = !isLast) {
+                                        scope.launch { load(crumb.fullPath) }
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                            )
+                            if (!isLast && crumb.label != "/") {
+                                Text(
+                                    text = "›",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 1.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -396,6 +516,38 @@ fun FilesScreen(
                 }
             }
         }
+    }
+
+    downloadedFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { downloadedFile = null },
+            title = { Text("下载完成") },
+            text = {
+                Text("已保存「" + file.name + "」（" + formatSize(file.size) + "），是否立即打开？")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        downloadedFile = null
+                        val mime = guessMimeType(context, file.uri, file.name)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(file.uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(intent, "打开 " + file.name))
+                        }.onFailure {
+                            scope.launch { snackbar.showSnackbar("没有找到可打开此文件的应用") }
+                        }
+                    },
+                ) {
+                    Text("打开")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadedFile = null }) { Text("关闭") }
+            },
+        )
     }
 
     actionsFor?.let { entry ->

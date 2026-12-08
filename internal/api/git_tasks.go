@@ -37,6 +37,10 @@ type fetchReuse struct {
 	err      string
 }
 
+func (result fetchReuse) reusable(now time.Time) bool {
+	return result.err == "" && result.state == "remote_confirmed" && now.Sub(result.finished) >= 0 && now.Sub(result.finished) < gitFetchReuseWindow
+}
+
 const (
 	gitTaskQueueCapacity = 64
 	gitTaskUserLimit     = 8
@@ -172,13 +176,10 @@ func (m *gitTaskManager) run(parent context.Context, userID, hostID, repoKey str
 	if input.Action == "fetch" {
 		m.fetchMu.Lock()
 		reused, ok := m.fetchDone[fetchKey]
-		if ok && time.Since(reused.finished) < gitFetchReuseWindow {
+		if ok && reused.reusable(time.Now()) {
 			m.fetchMu.Unlock()
 			finished := time.Now().UTC()
 			status := "succeeded"
-			if reused.err != "" {
-				status = "failed"
-			}
 			_ = m.api.store.UpdateGitTask(userID, hostID, task.ID, status, "复用 20 秒内最近一次的 fetch 结果", reused.output, reused.err, reused.state, nil, &finished, nil)
 			return
 		}
@@ -196,7 +197,11 @@ func (m *gitTaskManager) run(parent context.Context, userID, hostID, repoKey str
 	_ = m.api.store.UpdateGitTask(userID, hostID, task.ID, status, "", output, message, remoteState, nil, &finished, nil)
 	if input.Action == "fetch" {
 		m.fetchMu.Lock()
-		m.fetchDone[fetchKey] = fetchReuse{finished: finished, output: output, state: remoteState, err: message}
+		if err == nil {
+			m.fetchDone[fetchKey] = fetchReuse{finished: finished, output: output, state: remoteState}
+		} else {
+			delete(m.fetchDone, fetchKey)
+		}
 		if len(m.fetchDone) > 256 {
 			for key, value := range m.fetchDone {
 				if time.Since(value.finished) > time.Minute {

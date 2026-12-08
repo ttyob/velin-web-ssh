@@ -1,26 +1,35 @@
 package app.jeex.terminal.feature.sessions
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -30,9 +39,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,8 +53,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.jeex.terminal.core.model.Host
@@ -52,6 +67,12 @@ import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
+import app.jeex.terminal.ui.theme.LocalAppBackground
+import java.time.Duration
+import java.time.Instant
+import java.time.OffsetDateTime
+
+private val ActiveDotColor = Color(0xFF22C55E)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +81,8 @@ fun SessionListScreen(
     onOpenSession: (SessionRecord) -> Unit,
     onOpenFiles: (String, String, String?) -> Unit,
     onSignedOut: () -> Unit,
+    onCreateAiSession: (() -> Unit)? = null,
+    refreshKey: Int = 0,
 ) {
     val viewModel: SessionsViewModel = viewModel(factory = SessionsViewModel.factory(api))
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -72,6 +95,8 @@ fun SessionListScreen(
     var renaming by remember { mutableStateOf<SessionRecord?>(null) }
     var disconnecting by remember { mutableStateOf<SessionRecord?>(null) }
 
+    LaunchedEffect(refreshKey) { if (refreshKey > 0) viewModel.refresh() }
+
     LaunchedEffect(state.signedOut) {
         if (state.signedOut) {
             viewModel.signedOutHandled()
@@ -79,24 +104,49 @@ fun SessionListScreen(
         }
     }
 
+    val hasBg = LocalAppBackground.current.hasImage
+    val containerBg = if (hasBg) Color.Transparent else MaterialTheme.colorScheme.background
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        containerColor = containerBg,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = containerBg,
+                ),
                 title = {
-                    Column {
-                        Text("会话")
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = activeSessions.size.toString() + " 个活跃 · " +
+                            text = "会话",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${activeSessions.size} 个活跃 · " +
                                 viewModel.serverLabel.removePrefix("https://").removePrefix("http://"),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showCreate = true }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "新建会话")
+                    Surface(
+                        onClick = { onCreateAiSession?.invoke() ?: run { showCreate = true } },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 12.dp).size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = "新建会话",
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 },
             )
@@ -118,8 +168,8 @@ fun SessionListScreen(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(activeSessions, key = { it.id }) { session ->
                                 val host = hostsById[session.hostId]
@@ -180,7 +230,7 @@ fun SessionListScreen(
                 TextButton(onClick = {
                     viewModel.terminate(session.id)
                     disconnecting = null
-                }) { Text("断开") }
+                }) { Text("断开", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { disconnecting = null }) { Text("取消") }
@@ -200,55 +250,269 @@ private fun SessionCard(
     onDisconnect: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Card(modifier = Modifier.fillMaxWidth().clickable(enabled = !busy, onClick = onOpen)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val hasBg = LocalAppBackground.current.hasImage
+    val baseCardColor = if (isLight) {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val cardColor = if (hasBg) baseCardColor.copy(alpha = 0.88f) else baseCardColor
+    val hasError = session.lastError.isNotBlank() && session.isActive
+    val isTmux = session.sessionMode == "tmux"
+    val accentColor = if (hasError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val statusDotColor = when {
+        hasError -> MaterialTheme.colorScheme.error
+        session.isActive -> ActiveDotColor
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val metaLine = remember(host?.name, session.remoteUser) {
+        listOfNotNull(
+            host?.name?.ifBlank { null },
+            session.remoteUser.ifBlank { null },
+        ).joinToString(" · ")
+    }
+    val relativeTime = remember(session.updatedAt) { formatRelativeTime(session.updatedAt) }
+
+    Surface(
+        onClick = onOpen,
+        enabled = !busy,
+        shape = RoundedCornerShape(14.dp),
+        color = cardColor,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasError) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .background(
-                        color = if (session.isActive) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant,
-                        shape = CircleShape,
-                    ),
-            )
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(
-                    text = session.name.ifBlank { "未命名会话" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = listOfNotNull(
-                        host?.name?.ifBlank { null },
-                        session.remoteUser.ifBlank { null },
-                        if (session.sessionMode == "tmux") "tmux" else "普通",
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (session.lastError.isNotBlank() && session.isActive) {
-                    Text(
-                        text = session.lastError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 40dp icon badge with status indicator dot
+                Box(modifier = Modifier.size(40.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                color = accentColor.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(12.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(10.dp)
+                            .background(statusDotColor, CircleShape)
+                            .border(1.5.dp, cardColor, CircleShape),
                     )
                 }
-            }
-            Box {
-                IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "更多")
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp, end = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = session.name.ifBlank { "未命名会话" },
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isTmux) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                        ) {
+                            Text(
+                                text = if (isTmux) "tmux" else "普通",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                ),
+                                fontWeight = FontWeight.Medium,
+                                color = if (isTmux) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                        }
+                        if (relativeTime.isNotEmpty()) {
+                            if (metaLine.isNotEmpty()) {
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                )
+                            }
+                            Text(
+                                text = relativeTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("打开终端") }, onClick = { menu = false; onOpen() })
-                    DropdownMenuItem(text = { Text("文件") }, onClick = { menu = false; onFiles() })
-                    DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename() })
-                    DropdownMenuItem(text = { Text("断开") }, onClick = { menu = false; onDisconnect() })
+
+                // Quick actions
+                Surface(
+                    onClick = onFiles,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Folder,
+                            contentDescription = "文件",
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(2.dp))
+
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    if (busy) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        IconButton(
+                            onClick = { menu = true },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "更多",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = menu && !busy, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("打开终端") },
+                            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                            onClick = { menu = false; onOpen() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("文件") },
+                            leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+                            onClick = { menu = false; onFiles() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("重命名") },
+                            leadingIcon = { Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null) },
+                            onClick = { menu = false; onRename() },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("断开", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = { menu = false; onDisconnect() },
+                        )
+                    }
+                }
+            }
+
+            if (hasError) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = session.lastError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+private fun formatRelativeTime(iso: String): String {
+    if (iso.isBlank()) return ""
+    val instant = runCatching { Instant.parse(iso) }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(iso).toInstant() }.getOrNull()
+        ?: return ""
+    val seconds = Duration.between(instant, Instant.now()).seconds
+    if (seconds < 0) return "刚刚"
+    return when {
+        seconds < 60 -> "刚刚"
+        seconds < 3600 -> "${seconds / 60} 分钟前"
+        seconds < 86400 -> "${seconds / 3600} 小时前"
+        seconds < 86400 * 30 -> "${seconds / 86400} 天前"
+        else -> "${seconds / (86400 * 30)} 个月前"
     }
 }
 

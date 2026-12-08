@@ -36,7 +36,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,7 +56,10 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -63,8 +68,12 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Terminal
@@ -100,18 +109,28 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -131,6 +150,8 @@ import app.jeex.terminal.ui.theme.JeexTheme
 import com.termux.terminal.RemoteTerminalSession
 import com.termux.view.TerminalView
 import java.io.ByteArrayOutputStream
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -181,12 +202,15 @@ fun TerminalScreen(
     api: JeexApi,
     session: SessionRecord,
     onBack: () -> Unit,
+    onSwitchSession: ((SessionRecord) -> Unit)? = null,
     onOpenFiles: () -> Unit,
 ) {
     // The terminal page is always dark; keep menus, dialogs and sheets on the
     // same scheme even when the app itself uses the light appearance.
-    JeexTheme(darkTheme = true) {
-        TerminalScreenContent(api, session, onBack, onOpenFiles)
+    key(session.id) {
+        JeexTheme(darkTheme = true) {
+            TerminalScreenContent(api, session, onBack, onSwitchSession, onOpenFiles)
+        }
     }
 }
 
@@ -196,6 +220,7 @@ private fun TerminalScreenContent(
     api: JeexApi,
     session: SessionRecord,
     onBack: () -> Unit,
+    onSwitchSession: ((SessionRecord) -> Unit)? = null,
     onOpenFiles: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -235,9 +260,49 @@ private fun TerminalScreenContent(
     }
     var shortcutsOpen by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
+    var confirmCloseSession by remember { mutableStateOf(false) }
+    var closingSession by remember { mutableStateOf(false) }
     var confirmSend by remember { mutableStateOf<String?>(null) }
     var following by remember { mutableStateOf(true) }
     var uploadingImage by remember { mutableStateOf(false) }
+    var ctrlArmed by remember { mutableStateOf(false) }
+    var lastRestoreAt by remember { mutableStateOf(0L) }
+    var keepScreenOn by remember { mutableStateOf(prefs.getBoolean("terminalKeepScreenOn", false)) }
+    var paletteId by remember { mutableStateOf(prefs.getString("terminalPalette", "jeex") ?: "jeex") }
+    val palette = remember(paletteId) { findTerminalPalette(paletteId) }
+    var paletteOpen by remember { mutableStateOf(false) }
+    var virtualCols by remember { mutableIntStateOf(prefs.getInt("terminalVirtualCols", 100)) }
+    var widthOpen by remember { mutableStateOf(false) }
+    var zoomMultiplier by remember { mutableFloatStateOf(1f) }
+    var canvasPanX by remember { mutableFloatStateOf(0f) }
+    var canvasPanY by remember { mutableFloatStateOf(0f) }
+    var charWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    var serverReportedCols by remember { mutableIntStateOf(0) }
+    var snippetsOpen by remember { mutableStateOf(false) }
+    var snippets by remember { mutableStateOf(loadTerminalSnippets(prefs)) }
+    var linksOpen by remember { mutableStateOf(false) }
+    var detectedLinks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var switcherOpen by remember { mutableStateOf(false) }
+    var cursorRow by remember { mutableIntStateOf(0) }
+    var terminalRows by remember { mutableIntStateOf(24) }
+    var remoteHistorySize by remember { mutableIntStateOf(0) }
+    var remoteAlternateScreen by remember { mutableStateOf(false) }
+    var remoteHistoryPos by remember { mutableIntStateOf(0) }
+    var inRemoteHistory by remember { mutableStateOf(false) }
+    val historyStateRunnable = remember {
+        Runnable { socket?.requestHistoryState() }
+    }
+
+    DisposableEffect(rootView, keepScreenOn) {
+        rootView.keepScreenOn = keepScreenOn
+        onDispose { rootView.keepScreenOn = false }
+    }
+
+    LaunchedEffect(palette, termView) {
+        applyTerminalPalette(palette, termView?.mEmulator)
+        termView?.invalidate()
+    }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -487,11 +552,16 @@ private fun TerminalScreenContent(
                         }
                     }
                     if (shouldSchedule) handler.postDelayed(flushOutput, 16L)
+                    if (session.sessionMode != "normal") {
+                        handler.removeCallbacks(historyStateRunnable)
+                        handler.postDelayed(historyStateRunnable, 600L)
+                    }
                 }
 
                 override fun onReplayStart(cols: Int, rows: Int, alternateScreen: Boolean) {
                     handler.post {
                         flushOutput.run()
+                        if (cols >= 2) serverReportedCols = cols
                         suppressReplay = alternateScreen && (cols != connectCols || rows != connectRows)
                         // Only full-screen apps need their original grid: shell
                         // history stays wrapped for the phone so re-entry looks
@@ -522,6 +592,36 @@ private fun TerminalScreenContent(
 
                 override fun onFinished(state: String?, message: String?) {
                     handler.post { status = message ?: state ?: "会话已结束" }
+                }
+
+                override fun onHistoryState(
+                    historySize: Int,
+                    alternateScreen: Boolean,
+                    mouseCapture: Boolean,
+                ) {
+                    handler.post {
+                        val wasAtEnd = !inRemoteHistory || remoteHistoryPos >= remoteHistorySize
+                        remoteHistorySize = historySize
+                        remoteAlternateScreen = alternateScreen
+                        if (alternateScreen && inRemoteHistory) {
+                            inRemoteHistory = false
+                            remoteHistoryPos = historySize
+                        } else if (wasAtEnd) {
+                            remoteHistoryPos = historySize
+                        } else {
+                            remoteHistoryPos = remoteHistoryPos.coerceAtMost(historySize)
+                        }
+                    }
+                }
+
+                override fun onNeedRestore() {
+                    val now = System.currentTimeMillis()
+                    if (now - lastRestoreAt < 5_000L) return
+                    lastRestoreAt = now
+                    scope.launch {
+                        runCatching { api.restoreSession(session.id) }
+                        socket?.ensureConnected(force = true)
+                    }
                 }
             },
         )
@@ -581,14 +681,17 @@ private fun TerminalScreenContent(
 
     bindings.sendBytes = { data -> socket?.sendInput(data) }
     bindings.resizeTerminal = { cols, rows -> socket?.scheduleResize(cols, rows) }
+    bindings.readCtrlDown = { ctrlArmed }
+    bindings.onCtrlConsumed = { handler.post { ctrlArmed = false } }
+    // Pinch-zoom scales the GPU canvas only—never changes font size or PTY grid,
+    // so full-screen TUIs never receive SIGWINCH or redraw while zooming.
     bindings.zoomTerminal = { scale ->
-        val next = (fontAccum * scale).coerceIn(7f, 30f)
-        fontAccum = next
-        val rounded = next.roundToInt()
-        if (rounded != fontSize) {
-            fontSize = rounded
-            termView?.setTextSize(rounded)
-            prefs.edit().putInt("fontSize", rounded).apply()
+        val next = (zoomMultiplier * scale).coerceIn(1f, 2.5f)
+        zoomMultiplier = next
+        if (next <= 1.01f) {
+            zoomMultiplier = 1f
+            canvasPanX = 0f
+            canvasPanY = 0f
         }
     }
     bindings.onTapped = {
@@ -609,6 +712,8 @@ private fun TerminalScreenContent(
                     // stays on the same lines instead of jumping.
                     val emulator = view.mEmulator
                     if (emulator != null) {
+                        if (emulator.cursorRow != cursorRow) cursorRow = emulator.cursorRow
+                        if (emulator.mRows > 0 && emulator.mRows != terminalRows) terminalRows = emulator.mRows
                         val scrolled = emulator.scrollCounter
                         if (scrolled != 0) {
                             if (view.topRow < 0) view.setTopRow(view.topRow - scrolled)
@@ -628,11 +733,11 @@ private fun TerminalScreenContent(
         }
     }
 
-    LaunchedEffect(termView) {
+    LaunchedEffect(termView, inRemoteHistory) {
         while (true) {
             val view = termView
             if (view != null && !view.isSelectingText) {
-                val atBottom = view.topRow == 0
+                val atBottom = view.topRow == 0 && !inRemoteHistory
                 if (atBottom != following) following = atBottom
             }
             delay(350)
@@ -660,6 +765,12 @@ private fun TerminalScreenContent(
 
     BackHandler {
         when {
+            widthOpen -> widthOpen = false
+            switcherOpen -> switcherOpen = false
+            linksOpen -> linksOpen = false
+            snippetsOpen -> snippetsOpen = false
+            paletteOpen -> paletteOpen = false
+            confirmCloseSession -> confirmCloseSession = false
             confirmSend != null -> confirmSend = null
             shortcutsOpen -> shortcutsOpen = false
             infoOpen -> infoOpen = false
@@ -686,109 +797,115 @@ private fun TerminalScreenContent(
         else -> AccentSoft
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize().imePadding(),
-        containerColor = TerminalBackground,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            if (!immersive) {
-                TerminalTopBar(
-                    title = session.name.ifBlank { "终端" },
-                    status = statusText,
-                    statusColor = statusColor,
-                    controlled = controlled,
-                    onBack = onBack,
-                    onTakeControl = { socket?.requestControl(true) },
-                ) {
-                    Box {
-                        IconButton(onClick = { showMenu = true }) {
-                            Icon(
-                                Icons.Rounded.MoreVert,
-                                contentDescription = "终端菜单",
-                                tint = TerminalText,
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showMenu,
-                            onDismissRequest = { showMenu = false },
-                        ) {
-                            TerminalMenuContent(
-                                controlled = controlled,
-                                uploadingImage = uploadingImage,
-                                immersive = immersive,
-                                onDismiss = { showMenu = false },
-                                onPasteComposer = { pasteIntoComposer() },
-                                onPasteTerminal = {
-                                    if (controlled) bindings.pasteClipboard() else toast("只读预览，先接管")
-                                },
-                                onSendImage = { pickImage.launch("image/*") },
-                                onFiles = onOpenFiles,
-                                onSelectText = { toggleSelectionMode() },
-                                onCopyVisible = { copyVisibleScreen() },
-                                onShortcuts = { shortcutsOpen = true },
-                                onFontIncrease = { changeFontSize(1) },
-                                onFontDecrease = { changeFontSize(-1) },
-                                onReconnect = { reconnect() },
-                                onTakeControl = { socket?.requestControl(true) },
-                                onToggleImmersive = { toggleFullscreen() },
-                                onInfo = { infoOpen = true },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            if (!immersive) {
-                if (composerOpen) {
-                    TerminalComposer(
-                        draftState = draftState,
-                        keys = activePinnedKeys,
-                        onKey = { sendKey(it) },
-                        enterSends = enterSends,
-                        onToggleEnterSends = {
-                            enterSends = !enterSends
-                            prefs.edit().putBoolean("terminalEnterSends", enterSends).apply()
-                        },
-                        onSend = { submitDraft() },
-                        onCollapse = { closeComposer() },
-                        onPaste = { pasteIntoComposer() },
-                        onShortcuts = { shortcutsOpen = true },
-                        onImage = { pickImage.launch("image/*") },
-                        enabled = controlled,
-                        focusRequester = composerFocus,
-                    )
-                } else if (selecting) {
-                    TerminalSelectionBar(
-                        onExit = { termView?.stopTextSelectionMode() },
-                        onCopy = { copySelection() },
-                        onPaste = { pasteSelection() },
-                        charCount = selectionChars,
-                    )
-                } else {
-                    TerminalDock(
-                        keys = activePinnedKeys,
-                        onKey = { sendKey(it) },
-                        onKeyboard = { openComposer() },
-                        onShortcuts = { shortcutsOpen = true },
-                        onSelect = { toggleSelectionMode() },
-                        onFullscreen = { toggleFullscreen() },
-                        keysEnabled = controlled,
-                    )
-                }
-            }
-        },
-    ) { padding ->
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var baseDockHeightPx by remember { mutableIntStateOf(0) }
+    var activeBottomHeightPx by remember { mutableIntStateOf(0) }
+    var viewportHeightPx by remember { mutableIntStateOf(0) }
+    val imeLiftPx = (imeBottomPx - navBottomPx).coerceAtLeast(0)
+    val extraComposerPx = if (!immersive && composerOpen && baseDockHeightPx > 0) {
+        (activeBottomHeightPx - baseDockHeightPx).coerceAtLeast(0)
+    } else {
+        0
+    }
+    // Virtual wide canvas: render at target columns (e.g. 100 cols) and scale
+    // on the GPU to fit the viewport width without reflowing TUI chrome.
+    val effectiveCols = when {
+        !controlled && serverReportedCols >= 40 -> serverReportedCols
+        else -> virtualCols
+    }
+    val cellW = if (charWidthPx > 0f) charWidthPx else with(density) { (fontSize * 0.6f).sp.toPx() }
+    val horizPadPx = with(density) { 8.dp.roundToPx() }
+    val canvasWidthPx = if (effectiveCols > 0 && viewportWidthPx > 0) {
+        maxOf(viewportWidthPx, ceil(effectiveCols * cellW).toInt() + horizPadPx)
+    } else {
+        viewportWidthPx
+    }
+    val baseScale = if (canvasWidthPx > 0 && viewportWidthPx > 0) {
+        (viewportWidthPx.toFloat() / canvasWidthPx.toFloat()).coerceIn(0.25f, 1f)
+    } else {
+        1f
+    }
+    val canvasHeightPx = if (viewportHeightPx > 0) {
+        (viewportHeightPx / baseScale).roundToInt().coerceAtLeast(viewportHeightPx)
+    } else {
+        0
+    }
+    val actualScale = baseScale * zoomMultiplier
+    val maxPanX = if (canvasWidthPx > 0 && viewportWidthPx > 0) {
+        (canvasWidthPx * actualScale - viewportWidthPx).coerceAtLeast(0f)
+    } else {
+        0f
+    }
+    val maxPanY = if (canvasHeightPx > 0 && viewportHeightPx > 0) {
+        (canvasHeightPx * actualScale - viewportHeightPx).coerceAtLeast(0f)
+    } else {
+        0f
+    }
+    val clampedPanX = canvasPanX.coerceIn(-maxPanX, 0f)
+    val clampedPanY = canvasPanY.coerceIn(-maxPanY, 0f)
+    val livePanScale by rememberUpdatedState(actualScale)
+    val liveMaxPanX by rememberUpdatedState(maxPanX)
+    val liveMaxPanY by rememberUpdatedState(maxPanY)
+
+    // Pan the fixed-size terminal upward only enough to keep the active cursor
+    // row visible above the keyboard/composer.
+    val occlusionPx = (imeLiftPx + extraComposerPx).toFloat()
+    val terminalPanY = if (occlusionPx <= 0f || viewportHeightPx <= 0 || canvasHeightPx <= 0) {
+        0f
+    } else {
+        val rows = terminalRows.coerceAtLeast(1)
+        val scaledCanvasH = canvasHeightPx * actualScale
+        val cursorBottomPx = ((cursorRow + 2).coerceAtMost(rows).toFloat() / rows) * scaledCanvasH + clampedPanY
+        val visibleBottomPx = viewportHeightPx - occlusionPx
+        -(cursorBottomPx - visibleBottomPx).coerceIn(0f, occlusionPx)
+    }
+    val topReservedDp = if (immersive) 0.dp else with(density) { topBarHeightPx.toDp() }
+    val bottomReservedDp = if (immersive) 0.dp else with(density) {
+        (if (baseDockHeightPx > 0) baseDockHeightPx else navBottomPx).toDp()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgColor),
+    ) {
+        // Fixed-size terminal viewport clipped below the top bar and scaled/panned on GPU.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TerminalBackground)
-                .padding(padding),
+                .padding(top = topReservedDp, bottom = bottomReservedDp)
+                .onGloballyPositioned { coords ->
+                    if (coords.size.width > 0 && coords.size.width != viewportWidthPx) {
+                        viewportWidthPx = coords.size.width
+                    }
+                    if (coords.size.height > 0 && coords.size.height != viewportHeightPx) {
+                        viewportHeightPx = coords.size.height
+                    }
+                }
+                .clipToBounds(),
         ) {
             key(epoch) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            val targetW = if (canvasWidthPx > 0) canvasWidthPx else constraints.maxWidth
+                            val targetH = if (canvasHeightPx > 0) canvasHeightPx else constraints.maxHeight
+                            val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.place(0, 0)
+                            }
+                        }
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = actualScale
+                            scaleY = actualScale
+                            translationX = clampedPanX
+                            translationY = clampedPanY + terminalPanY
+                        }
                         .then(
                             if (immersive) {
                                 Modifier.statusBarsPadding().navigationBarsPadding()
@@ -803,18 +920,53 @@ private fun TerminalScreenContent(
                         factory = { ctx ->
                             TerminalView(ctx, null).apply {
                                 setTerminalViewClient(bindings)
+                                setOnCanvasPanListener { dx, dy ->
+                                    if (zoomMultiplier <= 1.01f) return@setOnCanvasPanListener false
+                                    val horizDominant = abs(dx) > abs(dy) * 0.75f
+                                    if (!horizDominant) return@setOnCanvasPanListener false
+                                    canvasPanX = (canvasPanX - dx * livePanScale).coerceIn(-liveMaxPanX, 0f)
+                                    if (liveMaxPanY > 0f) {
+                                        canvasPanY = (canvasPanY - dy * livePanScale).coerceIn(-liveMaxPanY, 0f)
+                                    }
+                                    true
+                                }
+                                setOnRemoteScrollListener { rowsDown ->
+                                    val emu = mEmulator ?: return@setOnRemoteScrollListener false
+                                    if (!controlled) return@setOnRemoteScrollListener false
+                                    val transport = socket ?: return@setOnRemoteScrollListener false
+                                    if (remoteAlternateScreen) {
+                                        if (emu.isMouseTrackingActive) return@setOnRemoteScrollListener false
+                                        transport.sendApplicationScroll(
+                                            lines = rowsDown.coerceIn(-3, 3),
+                                            row = (emu.mRows / 3).coerceAtLeast(1),
+                                            column = (emu.mColumns / 2).coerceAtLeast(1),
+                                        )
+                                        return@setOnRemoteScrollListener true
+                                    }
+                                    if (session.sessionMode != "normal" && remoteHistorySize > 0) {
+                                        val localMaxUp = emu.screen.activeTranscriptRows
+                                        val atLocalTop = topRow <= -localMaxUp
+                                        if (inRemoteHistory || (rowsDown < 0 && atLocalTop)) {
+                                            val next = (remoteHistoryPos + rowsDown).coerceIn(0, remoteHistorySize)
+                                            remoteHistoryPos = next
+                                            inRemoteHistory = next < remoteHistorySize
+                                            following = !inRemoteHistory && topRow == 0
+                                            transport.sendHistoryScrollTo(next, remoteHistorySize)
+                                            return@setOnRemoteScrollListener true
+                                        }
+                                    }
+                                    false
+                                }
                                 setTextSelectionActionModeEnabled(false)
                                 setTextSize(fontSize)
                                 setTypeface(terminalTypeface(ctx))
+                                applyTerminalPalette(palette, mEmulator)
+                                if (characterWidth > 0f) charWidthPx = characterWidth
                                 isFocusable = true
                                 isFocusableInTouchMode = true
                                 requestFocus()
                                 termView = this
                                 bindings.view = this
-                                // 14sp on a 1080px phone leaves ~43 columns; a
-                                // full-screen TUI then wraps its own chrome.
-                                // Fit the grid once so Codex / Claude Code get a
-                                // desktop-like width, then honour user zoom.
                                 addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
                                     override fun onLayoutChange(
                                         view: View,
@@ -827,24 +979,13 @@ private fun TerminalScreenContent(
                                         oldRight: Int,
                                         oldBottom: Int,
                                     ) {
-                                        var size = getTerminalSize() ?: return
-                                        // 56 columns keeps Codex / Claude Code from wrapping
-                                        // their own layout while the glyphs stay readable.
-                                        val fitColumns = 56
-                                        if (prefs.getInt("fontFitColumns", 0) != fitColumns) {
-                                            // Columns scale inversely with the font size, so
-                                            // this also grows a size a previous fit left small.
-                                            val fitted = (size[0].toFloat() * fontSize / fitColumns)
-                                                .toInt()
-                                                .coerceIn(8, 20)
-                                            if (fitted != fontSize) {
-                                                fontSize = fitted
-                                                fontAccum = fitted.toFloat()
-                                                setTextSize(fitted)
-                                                prefs.edit().putInt("fontSize", fitted).apply()
-                                                size = getTerminalSize() ?: return
-                                            }
-                                            prefs.edit().putInt("fontFitColumns", fitColumns).apply()
+                                        if (characterWidth > 0f && characterWidth != charWidthPx) {
+                                            charWidthPx = characterWidth
+                                        }
+                                        val size = getTerminalSize() ?: return
+                                        // Wait until virtual wide canvas has been laid out at target columns.
+                                        if (effectiveCols > 0 && size[0] < effectiveCols - 2 && viewportWidthPx > 0) {
+                                            return
                                         }
                                         view.removeOnLayoutChangeListener(this)
                                         connectTerminal(size[0], size[1])
@@ -856,20 +997,51 @@ private fun TerminalScreenContent(
                 }
             }
 
+            if (zoomMultiplier > 1.02f) {
+                Surface(
+                    onClick = {
+                        zoomMultiplier = 1f
+                        canvasPanX = 0f
+                        canvasPanY = 0f
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = BarBackground.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, HairLine),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .graphicsLayer { translationY = terminalPanY }
+                        .padding(start = 12.dp, bottom = 12.dp),
+                ) {
+                    Text(
+                        text = String.format("%.1fx · 复位", zoomMultiplier),
+                        color = AccentSoft,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
             if (!following) {
                 Surface(
                     onClick = {
                         termView?.let { view ->
                             view.setTopRow(0)
                             view.invalidate()
-                            following = true
                         }
+                        if (inRemoteHistory) {
+                            inRemoteHistory = false
+                            remoteHistoryPos = remoteHistorySize
+                            socket?.sendHistoryScrollTo(remoteHistorySize, remoteHistorySize)
+                        }
+                        following = true
                     },
                     shape = RoundedCornerShape(50),
                     color = BarBackground.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, HairLine),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
+                        .graphicsLayer { translationY = terminalPanY }
                         .padding(end = 12.dp, bottom = 12.dp),
                 ) {
                     Row(
@@ -926,7 +1098,22 @@ private fun TerminalScreenContent(
                                 onReconnect = { reconnect() },
                                 onTakeControl = { socket?.requestControl(true) },
                                 onToggleImmersive = { toggleFullscreen() },
+                                keepScreenOn = keepScreenOn,
+                                onToggleKeepScreenOn = {
+                                    keepScreenOn = !keepScreenOn
+                                    prefs.edit().putBoolean("terminalKeepScreenOn", keepScreenOn).apply()
+                                    toast(if (keepScreenOn) "已开启屏幕常亮" else "已关闭屏幕常亮")
+                                },
+                                onSnippets = { snippetsOpen = true },
+                                onLinks = {
+                                    detectedLinks = extractTerminalLinks(termView?.visibleText.orEmpty())
+                                    linksOpen = true
+                                },
+                                onPalette = { paletteOpen = true },
+                                virtualColsLabel = terminalWidthLabel(virtualCols),
+                                onWidthMode = { widthOpen = true },
                                 onInfo = { infoOpen = true },
+                                onCloseSession = { confirmCloseSession = true },
                             )
                         }
                     }
@@ -957,6 +1144,142 @@ private fun TerminalScreenContent(
                             TextButton(onClick = onBack) { Text("返回") }
                         }
                     }
+                }
+            }
+        }
+
+        if (!immersive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0 && coords.size.height != topBarHeightPx) {
+                            topBarHeightPx = coords.size.height
+                        }
+                    },
+            ) {
+                TerminalTopBar(
+                    title = session.name.ifBlank { "终端" },
+                    status = statusText,
+                    statusColor = statusColor,
+                    controlled = controlled,
+                    onBack = onBack,
+                    onSwitchSession = if (onSwitchSession != null) {
+                        { switcherOpen = true }
+                    } else {
+                        null
+                    },
+                    onTakeControl = { socket?.requestControl(true) },
+                ) {
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "终端菜单",
+                                tint = TerminalText,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                        ) {
+                            TerminalMenuContent(
+                                controlled = controlled,
+                                uploadingImage = uploadingImage,
+                                immersive = immersive,
+                                onDismiss = { showMenu = false },
+                                onPasteComposer = { pasteIntoComposer() },
+                                onPasteTerminal = {
+                                    if (controlled) bindings.pasteClipboard() else toast("只读预览，先接管")
+                                },
+                                onSendImage = { pickImage.launch("image/*") },
+                                onFiles = onOpenFiles,
+                                onSelectText = { toggleSelectionMode() },
+                                onCopyVisible = { copyVisibleScreen() },
+                                onShortcuts = { shortcutsOpen = true },
+                                onFontIncrease = { changeFontSize(1) },
+                                onFontDecrease = { changeFontSize(-1) },
+                                onReconnect = { reconnect() },
+                                onTakeControl = { socket?.requestControl(true) },
+                                onToggleImmersive = { toggleFullscreen() },
+                                keepScreenOn = keepScreenOn,
+                                onToggleKeepScreenOn = {
+                                    keepScreenOn = !keepScreenOn
+                                    prefs.edit().putBoolean("terminalKeepScreenOn", keepScreenOn).apply()
+                                    toast(if (keepScreenOn) "已开启屏幕常亮" else "已关闭屏幕常亮")
+                                },
+                                onSnippets = { snippetsOpen = true },
+                                onLinks = {
+                                    detectedLinks = extractTerminalLinks(termView?.visibleText.orEmpty())
+                                    linksOpen = true
+                                },
+                                onPalette = { paletteOpen = true },
+                                virtualColsLabel = terminalWidthLabel(virtualCols),
+                                onWidthMode = { widthOpen = true },
+                                onInfo = { infoOpen = true },
+                                onCloseSession = { confirmCloseSession = true },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .imePadding()
+                    .onGloballyPositioned { coords ->
+                        val h = coords.size.height
+                        if (h > 0) {
+                            if (h != activeBottomHeightPx) activeBottomHeightPx = h
+                            if (!composerOpen && !selecting && h != baseDockHeightPx) {
+                                baseDockHeightPx = h
+                            }
+                        }
+                    },
+            ) {
+                if (composerOpen) {
+                    TerminalComposer(
+                        draftState = draftState,
+                        keys = activePinnedKeys,
+                        onKey = { sendKey(it) },
+                        enterSends = enterSends,
+                        onToggleEnterSends = {
+                            enterSends = !enterSends
+                            prefs.edit().putBoolean("terminalEnterSends", enterSends).apply()
+                        },
+                        onSend = { submitDraft() },
+                        onCollapse = { closeComposer() },
+                        onPaste = { pasteIntoComposer() },
+                        onShortcuts = { shortcutsOpen = true },
+                        onImage = { pickImage.launch("image/*") },
+                        enabled = controlled,
+                        focusRequester = composerFocus,
+                    )
+                } else if (selecting) {
+                    TerminalSelectionBar(
+                        onExit = { termView?.stopTextSelectionMode() },
+                        onCopy = { copySelection() },
+                        onPaste = { pasteSelection() },
+                        charCount = selectionChars,
+                    )
+                } else {
+                    TerminalDock(
+                        keys = activePinnedKeys,
+                        ctrlArmed = ctrlArmed,
+                        onToggleCtrl = { ctrlArmed = !ctrlArmed },
+                        onPaste = {
+                            if (controlled) bindings.pasteClipboard() else toast("只读预览，先接管")
+                        },
+                        onKey = { sendKey(it) },
+                        onKeyboard = { openComposer() },
+                        onShortcuts = { shortcutsOpen = true },
+                        onSelect = { toggleSelectionMode() },
+                        onFullscreen = { toggleFullscreen() },
+                        keysEnabled = controlled,
+                    )
                 }
             }
         }
@@ -999,6 +1322,126 @@ private fun TerminalScreenContent(
         )
     }
 
+    if (confirmCloseSession) {
+        AlertDialog(
+            onDismissRequest = { if (!closingSession) confirmCloseSession = false },
+            title = { Text("关闭会话") },
+            text = {
+                Text(
+                    "将结束「" + session.name.ifBlank { session.id } + "」并终止远端进程，确定继续？",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !closingSession,
+                    onClick = {
+                        closingSession = true
+                        scope.launch {
+                            try {
+                                api.terminateSession(session.id)
+                                socket?.stop()
+                                socket = null
+                                confirmCloseSession = false
+                                onBack()
+                            } catch (failure: Exception) {
+                                toast(failure.message ?: "关闭会话失败")
+                            } finally {
+                                closingSession = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (closingSession) "关闭中…" else "关闭会话", color = DangerText)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !closingSession,
+                    onClick = { confirmCloseSession = false },
+                ) { Text("取消") }
+            },
+        )
+    }
+
+    if (widthOpen) {
+        TerminalWidthSheet(
+            currentCols = virtualCols,
+            onSelect = { cols ->
+                virtualCols = cols
+                zoomMultiplier = 1f
+                canvasPanX = 0f
+                canvasPanY = 0f
+                prefs.edit().putInt("terminalVirtualCols", cols).apply()
+                widthOpen = false
+            },
+            onDismiss = { widthOpen = false },
+        )
+    }
+
+    if (paletteOpen) {
+        TerminalPaletteSheet(
+            currentId = palette.id,
+            onSelect = { next ->
+                paletteId = next.id
+                prefs.edit().putString("terminalPalette", next.id).apply()
+                applyTerminalPalette(next, termView?.mEmulator)
+                termView?.invalidate()
+                paletteOpen = false
+            },
+            onDismiss = { paletteOpen = false },
+        )
+    }
+
+    if (snippetsOpen) {
+        TerminalSnippetsSheet(
+            snippets = snippets,
+            onRun = { command ->
+                snippetsOpen = false
+                if (!controlled) {
+                    toast("只读预览，先点顶栏“接管”")
+                } else {
+                    performSend(command)
+                }
+            },
+            onFill = { command ->
+                snippetsOpen = false
+                openComposer(command)
+            },
+            onAdd = { label, command ->
+                val next = snippets + TerminalSnippet(
+                    id = "s-" + System.currentTimeMillis(),
+                    label = label,
+                    command = command,
+                )
+                snippets = next
+                saveTerminalSnippets(prefs, next)
+            },
+            onDelete = { id ->
+                val next = snippets.filterNot { it.id == id }
+                snippets = next
+                saveTerminalSnippets(prefs, next)
+            },
+            onDismiss = { snippetsOpen = false },
+        )
+    }
+
+    if (linksOpen) {
+        TerminalLinksSheet(
+            links = detectedLinks,
+            onDismiss = { linksOpen = false },
+        )
+    }
+
+    if (switcherOpen && onSwitchSession != null) {
+        TerminalSessionSwitcherSheet(
+            api = api,
+            currentSessionId = session.id,
+            onSelect = onSwitchSession,
+            onDismiss = { switcherOpen = false },
+        )
+    }
+
     if (infoOpen) {
         AlertDialog(
             onDismissRequest = { infoOpen = false },
@@ -1026,6 +1469,7 @@ private fun TerminalTopBar(
     statusColor: Color,
     controlled: Boolean,
     onBack: () -> Unit,
+    onSwitchSession: (() -> Unit)? = null,
     onTakeControl: () -> Unit,
     menu: @Composable () -> Unit,
 ) {
@@ -1050,20 +1494,39 @@ private fun TerminalTopBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 2.dp, end = 4.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (onSwitchSession != null) {
+                                Modifier.clickable(onClick = onSwitchSession)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(
-                        text = title,
-                        color = TerminalText,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = title,
+                            color = TerminalText,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 15.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (onSwitchSession != null) {
+                            Icon(
+                                Icons.Rounded.ExpandMore,
+                                contentDescription = "切换会话",
+                                tint = MutedText,
+                                modifier = Modifier.padding(start = 2.dp).size(16.dp),
+                            )
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(top = 1.dp),
@@ -1101,6 +1564,9 @@ private fun TerminalTopBar(
 @Composable
 private fun TerminalDock(
     keys: List<TerminalKey>,
+    ctrlArmed: Boolean,
+    onToggleCtrl: () -> Unit,
+    onPaste: () -> Unit,
     onKey: (TerminalKey) -> Unit,
     onKeyboard: () -> Unit,
     onShortcuts: () -> Unit,
@@ -1129,9 +1595,15 @@ private fun TerminalDock(
                             .fillMaxSize()
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        KeyButton(
+                            label = "Ctrl",
+                            enabled = keysEnabled,
+                            active = ctrlArmed,
+                            onClick = onToggleCtrl,
+                        )
                         keys.forEach { key ->
                             KeyButton(key.label, enabled = keysEnabled) { onKey(key) }
                         }
@@ -1151,6 +1623,7 @@ private fun TerminalDock(
                             ),
                     )
                 }
+                DockIcon(Icons.Rounded.ContentPaste, "粘贴", onPaste)
                 DockIcon(Icons.Rounded.SelectAll, "选择文本", onSelect)
                 DockIcon(Icons.Rounded.KeyboardCommandKey, "快捷键", onShortcuts)
                 DockIcon(Icons.Rounded.Fullscreen, "全屏", onFullscreen)
@@ -1221,22 +1694,38 @@ private fun DockIcon(
 private fun KeyButton(
     label: String,
     enabled: Boolean = true,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(9.dp)
+    val bg = when {
+        active -> AccentBlue.copy(alpha = 0.25f)
+        enabled -> RaisedBackground
+        else -> RaisedBackground.copy(alpha = 0.45f)
+    }
+    val borderColor = when {
+        active -> AccentBlue
+        enabled -> HairLine
+        else -> HairLine.copy(alpha = 0.5f)
+    }
     Box(
         modifier = Modifier
             .height(36.dp)
             .clip(shape)
-            .background(if (enabled) RaisedBackground else RaisedBackground.copy(alpha = 0.45f))
-            .border(1.dp, HairLine.copy(alpha = if (enabled) 1f else 0.5f), shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .background(bg)
+            .border(1.dp, borderColor, shape)
+            .clickable(enabled = enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = if (enabled) AccentSoft else MutedText.copy(alpha = 0.45f),
+            color = if (active) AccentBlue else if (enabled) AccentSoft else MutedText.copy(alpha = 0.45f),
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
@@ -1465,7 +1954,15 @@ private fun TerminalMenuContent(
     onReconnect: () -> Unit,
     onTakeControl: () -> Unit,
     onToggleImmersive: () -> Unit,
+    keepScreenOn: Boolean,
+    onToggleKeepScreenOn: () -> Unit,
+    onSnippets: () -> Unit,
+    onLinks: () -> Unit,
+    onPalette: () -> Unit,
+    virtualColsLabel: String,
+    onWidthMode: () -> Unit,
     onInfo: () -> Unit,
+    onCloseSession: () -> Unit,
 ) {
     DropdownMenuItem(
         text = { Text("粘贴到输入框") },
@@ -1525,7 +2022,47 @@ private fun TerminalMenuContent(
             onShortcuts()
         },
     )
+    DropdownMenuItem(
+        text = { Text("常用命令") },
+        leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onSnippets()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text("打开屏幕链接") },
+        leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onLinks()
+        },
+    )
     HorizontalDivider()
+    DropdownMenuItem(
+        text = { Text("虚拟屏宽度：$virtualColsLabel") },
+        leadingIcon = { Icon(Icons.Rounded.FitScreen, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onWidthMode()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text("终端配色") },
+        leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onPalette()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text(if (keepScreenOn) "屏幕常亮：已开启" else "屏幕常亮：已关闭") },
+        leadingIcon = { Icon(Icons.Rounded.LightMode, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onToggleKeepScreenOn()
+        },
+    )
     DropdownMenuItem(
         text = { Text("字号 +") },
         leadingIcon = { Icon(Icons.Rounded.TextIncrease, contentDescription = null) },
@@ -1579,6 +2116,17 @@ private fun TerminalMenuContent(
         onClick = {
             onDismiss()
             onInfo()
+        },
+    )
+    HorizontalDivider()
+    DropdownMenuItem(
+        text = { Text("关闭会话", color = DangerText) },
+        leadingIcon = {
+            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = DangerText)
+        },
+        onClick = {
+            onDismiss()
+            onCloseSession()
         },
     )
 }
@@ -1656,23 +2204,23 @@ private fun InfoLine(label: String, value: String) {
 private var cachedTerminalTypeface: Typeface? = null
 private val terminalTypefaceLock = Any()
 
-// DejaVu covers box drawing and most terminal symbols; the Symbols 2 fallback
-// provides braille spinners and the black triangles Claude Code uses for its
-// status line. CJK and emoji still come from the system fallback chain.
+// JetBrains Mono gives crisp, modern legibility on mobile high-DPI screens;
+// Symbols 2 covers braille spinners and Claude Code status triangles. CJK and
+// emoji continue to use the system fallback chain.
 private fun terminalTypeface(context: Context): Typeface {
     cachedTerminalTypeface?.let { return it }
     return synchronized(terminalTypefaceLock) {
         cachedTerminalTypeface?.let { return it }
         val assets = context.applicationContext.assets
         val mono = runCatching {
-            Typeface.createFromAsset(assets, "fonts/DejaVuSansMono.ttf")
+            Typeface.createFromAsset(assets, "fonts/JetBrainsMono-Regular.ttf")
         }.getOrDefault(Typeface.MONOSPACE)
         val built = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             mono
         } else {
             runCatching {
                 val base = TypefaceFamily.Builder(
-                    TypefaceFont.Builder(assets, "fonts/DejaVuSansMono.ttf").build(),
+                    TypefaceFont.Builder(assets, "fonts/JetBrainsMono-Regular.ttf").build(),
                 ).build()
                 val symbols = TypefaceFamily.Builder(
                     TypefaceFont.Builder(assets, "fonts/NotoSansSymbols2-Regular.ttf").build(),

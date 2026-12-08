@@ -1,15 +1,15 @@
 package app.jeex.terminal.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-// Neutral graphite surfaces with a soft blue accent. Earlier builds used a
-// green-tinted palette that read as murky on OLED panels.
-private val LightScheme = lightColorScheme(
+// --- Graphite (Default) ---
+private val GraphiteLight = lightColorScheme(
     primary = Color(0xFF2F5FD0),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFDCE6FF),
@@ -41,7 +41,7 @@ private val LightScheme = lightColorScheme(
     surfaceContainerHighest = Color(0xFFDCE1EB),
 )
 
-private val DarkScheme = darkColorScheme(
+private val GraphiteDark = darkColorScheme(
     primary = Color(0xFF6EA8FE),
     onPrimary = Color(0xFF07142E),
     primaryContainer = Color(0xFF1E3A6B),
@@ -73,13 +73,365 @@ private val DarkScheme = darkColorScheme(
     surfaceContainerHighest = Color(0xFF242935),
 )
 
+// --- Sakura (Programmer Anime Pastel Pink) ---
+private val SakuraLight = lightColorScheme(
+    primary = Color(0xFFE0528A),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFD9E7),
+    onPrimaryContainer = Color(0xFF3F001D),
+    secondary = Color(0xFF9C5BB8),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF3E0FF),
+    onSecondaryContainer = Color(0xFF2E0F40),
+    tertiary = Color(0xFFE87A64),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFE1D9),
+    onTertiaryContainer = Color(0xFF3E1208),
+    error = Color(0xFFC62848),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDCE2),
+    onErrorContainer = Color(0xFF420816),
+    background = Color(0xFFFFF5F8),
+    onBackground = Color(0xFF2D1924),
+    surface = Color(0xFFFFF5F8),
+    onSurface = Color(0xFF2D1924),
+    surfaceVariant = Color(0xFFF7E0EA),
+    onSurfaceVariant = Color(0xFF6E4B5D),
+    outline = Color(0xFFB38298),
+    outlineVariant = Color(0xFFF0C6D8),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFECF2),
+    surfaceContainer = Color(0xFFFDE2EC),
+    surfaceContainerHigh = Color(0xFFF8D6E4),
+    surfaceContainerHighest = Color(0xFFF3CADA),
+)
+
+private val SakuraDark = darkColorScheme(
+    primary = Color(0xFFFF85B5),
+    onPrimary = Color(0xFF430A23),
+    primaryContainer = Color(0xFF662242),
+    onPrimaryContainer = Color(0xFFFFD8E7),
+    secondary = Color(0xFFD5A6F5),
+    onSecondary = Color(0xFF2C1240),
+    secondaryContainer = Color(0xFF472760),
+    onSecondaryContainer = Color(0xFFF1DCFF),
+    tertiary = Color(0xFFFFB09C),
+    onTertiary = Color(0xFF3D170E),
+    tertiaryContainer = Color(0xFF5D2A1F),
+    onTertiaryContainer = Color(0xFFFFDED6),
+    error = Color(0xFFFF8A9B),
+    onError = Color(0xFF420816),
+    errorContainer = Color(0xFF641828),
+    onErrorContainer = Color(0xFFFFD9DF),
+    background = Color(0xFF161016),
+    onBackground = Color(0xFFF7E6EE),
+    surface = Color(0xFF161016),
+    onSurface = Color(0xFFF7E6EE),
+    surfaceVariant = Color(0xFF352432),
+    onSurfaceVariant = Color(0xFFC9A8BA),
+    outline = Color(0xFF8F6B7E),
+    outlineVariant = Color(0xFF432D3F),
+    surfaceContainerLowest = Color(0xFF100B10),
+    surfaceContainerLow = Color(0xFF1E151E),
+    surfaceContainer = Color(0xFF251A25),
+    surfaceContainerHigh = Color(0xFF2E202E),
+    surfaceContainerHighest = Color(0xFF382738),
+)
+
+// --- Tokyo Night (Cyber Neon) ---
+private val TokyoNightLight = lightColorScheme(
+    primary = Color(0xFF3D59A1),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDCE4FF),
+    onPrimaryContainer = Color(0xFF0B1C47),
+    secondary = Color(0xFF7847BD),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFEEE1FF),
+    onSecondaryContainer = Color(0xFF260D4D),
+    tertiary = Color(0xFF007B83),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFC9F2F5),
+    onTertiaryContainer = Color(0xFF002629),
+    error = Color(0xFFC53B53),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDCE1),
+    onErrorContainer = Color(0xFF410B16),
+    background = Color(0xFFF4F5FC),
+    onBackground = Color(0xFF1A1D2E),
+    surface = Color(0xFFF4F5FC),
+    onSurface = Color(0xFF1A1D2E),
+    surfaceVariant = Color(0xFFE0E4F5),
+    onSurfaceVariant = Color(0xFF4A5070),
+    outline = Color(0xFF7B82A6),
+    outlineVariant = Color(0xFFCBD1E8),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFECEFF9),
+    surfaceContainer = Color(0xFFE5E9F6),
+    surfaceContainerHigh = Color(0xFFDCE1F2),
+    surfaceContainerHighest = Color(0xFFD3D9EC),
+)
+
+private val TokyoNightDark = darkColorScheme(
+    primary = Color(0xFF7AA2F7),
+    onPrimary = Color(0xFF0B1836),
+    primaryContainer = Color(0xFF243561),
+    onPrimaryContainer = Color(0xFFDBE5FF),
+    secondary = Color(0xFFBB9AF7),
+    onSecondary = Color(0xFF231145),
+    secondaryContainer = Color(0xFF3B2863),
+    onSecondaryContainer = Color(0xFFEDE2FF),
+    tertiary = Color(0xFF7DCFFF),
+    onTertiary = Color(0xFF062536),
+    tertiaryContainer = Color(0xFF163D54),
+    onTertiaryContainer = Color(0xFFD5F1FF),
+    error = Color(0xFFF7768E),
+    onError = Color(0xFF3E0815),
+    errorContainer = Color(0xFF5D1928),
+    onErrorContainer = Color(0xFFFFD9DF),
+    background = Color(0xFF16161E),
+    onBackground = Color(0xFFC0CAF5),
+    surface = Color(0xFF16161E),
+    onSurface = Color(0xFFC0CAF5),
+    surfaceVariant = Color(0xFF292E42),
+    onSurfaceVariant = Color(0xFF9AA5CE),
+    outline = Color(0xFF565F89),
+    outlineVariant = Color(0xFF30364D),
+    surfaceContainerLowest = Color(0xFF111117),
+    surfaceContainerLow = Color(0xFF1A1B26),
+    surfaceContainer = Color(0xFF1F2335),
+    surfaceContainerHigh = Color(0xFF252A3F),
+    surfaceContainerHighest = Color(0xFF2C324B),
+)
+
+// --- Emerald (Hacker Matrix) ---
+private val EmeraldLight = lightColorScheme(
+    primary = Color(0xFF0F8A5F),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFC8F5E1),
+    onPrimaryContainer = Color(0xFF002919),
+    secondary = Color(0xFF3B665A),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD4ECE4),
+    onSecondaryContainer = Color(0xFF0D2821),
+    tertiary = Color(0xFF1B7B99),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFCDEEF8),
+    onTertiaryContainer = Color(0xFF042632),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
+    background = Color(0xFFF4F9F6),
+    onBackground = Color(0xFF14211C),
+    surface = Color(0xFFF4F9F6),
+    onSurface = Color(0xFF14211C),
+    surfaceVariant = Color(0xFFDDEBE4),
+    onSurfaceVariant = Color(0xFF3E564C),
+    outline = Color(0xFF6E877C),
+    outlineVariant = Color(0xFFC2D8CE),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFEBF4EF),
+    surfaceContainer = Color(0xFFE3EFE8),
+    surfaceContainerHigh = Color(0xFFD9E8DF),
+    surfaceContainerHighest = Color(0xFFCFE0D6),
+)
+
+private val EmeraldDark = darkColorScheme(
+    primary = Color(0xFF34D399),
+    onPrimary = Color(0xFF03291B),
+    primaryContainer = Color(0xFF0F4A35),
+    onPrimaryContainer = Color(0xFFBBF7DF),
+    secondary = Color(0xFF8ABFA9),
+    onSecondary = Color(0xFF0C261D),
+    secondaryContainer = Color(0xFF1E3D32),
+    onSecondaryContainer = Color(0xFFD2EFE3),
+    tertiary = Color(0xFF67E8F9),
+    onTertiary = Color(0xFF04262E),
+    tertiaryContainer = Color(0xFF103E49),
+    onTertiaryContainer = Color(0xFFCFFAFE),
+    error = Color(0xFFFF8A80),
+    onError = Color(0xFF3A0906),
+    errorContainer = Color(0xFF5C1A16),
+    onErrorContainer = Color(0xFFFFDAD5),
+    background = Color(0xFF0A110E),
+    onBackground = Color(0xFFDFEFE8),
+    surface = Color(0xFF0A110E),
+    onSurface = Color(0xFFDFEFE8),
+    surfaceVariant = Color(0xFF1F2F28),
+    onSurfaceVariant = Color(0xFF93B3A5),
+    outline = Color(0xFF5A7A6C),
+    outlineVariant = Color(0xFF23362E),
+    surfaceContainerLowest = Color(0xFF060B09),
+    surfaceContainerLow = Color(0xFF101915),
+    surfaceContainer = Color(0xFF15201B),
+    surfaceContainerHigh = Color(0xFF1B2923),
+    surfaceContainerHighest = Color(0xFF22332B),
+)
+
+// --- Amber (Retro Coffee / Warm) ---
+private val AmberLight = lightColorScheme(
+    primary = Color(0xFFC26A1B),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFE0C2),
+    onPrimaryContainer = Color(0xFF3B1A00),
+    secondary = Color(0xFF7A5A42),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF3E2D4),
+    onSecondaryContainer = Color(0xFF2B1B0F),
+    tertiary = Color(0xFF9E5668),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFDCE4),
+    onTertiaryContainer = Color(0xFF380F1B),
+    error = Color(0xFFBA2B2B),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFADCD9),
+    onErrorContainer = Color(0xFF410B0B),
+    background = Color(0xFFFBF7F2),
+    onBackground = Color(0xFF241B14),
+    surface = Color(0xFFFBF7F2),
+    onSurface = Color(0xFF241B14),
+    surfaceVariant = Color(0xFFEFE4D8),
+    onSurfaceVariant = Color(0xFF5E4E41),
+    outline = Color(0xFF8F7D6E),
+    outlineVariant = Color(0xFFDECFC0),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF6EFE6),
+    surfaceContainer = Color(0xFFF0E6DA),
+    surfaceContainerHigh = Color(0xFFE8DCCD),
+    surfaceContainerHighest = Color(0xFFDFD2C1),
+)
+
+private val AmberDark = darkColorScheme(
+    primary = Color(0xFFF5B041),
+    onPrimary = Color(0xFF331B00),
+    primaryContainer = Color(0xFF59350A),
+    onPrimaryContainer = Color(0xFFFFE2BA),
+    secondary = Color(0xFFD6B59C),
+    onSecondary = Color(0xFF2C1B0E),
+    secondaryContainer = Color(0xFF453122),
+    onSecondaryContainer = Color(0xFFF4E1D2),
+    tertiary = Color(0xFFE5989B),
+    onTertiary = Color(0xFF361216),
+    tertiaryContainer = Color(0xFF54252A),
+    onTertiaryContainer = Color(0xFFFFDADE),
+    error = Color(0xFFFF8A80),
+    onError = Color(0xFF3A0906),
+    errorContainer = Color(0xFF5C1A16),
+    onErrorContainer = Color(0xFFFFDAD5),
+    background = Color(0xFF14110E),
+    onBackground = Color(0xFFF0E6DC),
+    surface = Color(0xFF14110E),
+    onSurface = Color(0xFFF0E6DC),
+    surfaceVariant = Color(0xFF322922),
+    onSurfaceVariant = Color(0xFFBBA897),
+    outline = Color(0xFF847262),
+    outlineVariant = Color(0xFF3B3027),
+    surfaceContainerLowest = Color(0xFF0E0B09),
+    surfaceContainerLow = Color(0xFF1C1713),
+    surfaceContainer = Color(0xFF231D18),
+    surfaceContainerHigh = Color(0xFF2B241E),
+    surfaceContainerHighest = Color(0xFF342B24),
+)
+
+// --- Nord (Arctic Glacier) ---
+private val NordLight = lightColorScheme(
+    primary = Color(0xFF436D99),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD5E6F7),
+    onPrimaryContainer = Color(0xFF0B2239),
+    secondary = Color(0xFF4C808F),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD3ECF2),
+    onSecondaryContainer = Color(0xFF09262E),
+    tertiary = Color(0xFF8A5E8A),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFF2DFF2),
+    onTertiaryContainer = Color(0xFF2E122E),
+    error = Color(0xFFBF404B),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFADCE0),
+    onErrorContainer = Color(0xFF3D0C12),
+    background = Color(0xFFF3F6FA),
+    onBackground = Color(0xFF1D2430),
+    surface = Color(0xFFF3F6FA),
+    onSurface = Color(0xFF1D2430),
+    surfaceVariant = Color(0xFFDFE6F0),
+    onSurfaceVariant = Color(0xFF4B586E),
+    outline = Color(0xFF7C8AA1),
+    outlineVariant = Color(0xFFC8D3E3),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFECF1F7),
+    surfaceContainer = Color(0xFFE4EBF3),
+    surfaceContainerHigh = Color(0xFFDBE4EE),
+    surfaceContainerHighest = Color(0xFFD2DCE8),
+)
+
+private val NordDark = darkColorScheme(
+    primary = Color(0xFF88C0D0),
+    onPrimary = Color(0xFF0B252E),
+    primaryContainer = Color(0xFF264654),
+    onPrimaryContainer = Color(0xFFD5F1F9),
+    secondary = Color(0xFF81A1C1),
+    onSecondary = Color(0xFF0E2034),
+    secondaryContainer = Color(0xFF293C52),
+    onSecondaryContainer = Color(0xFFD8E7F7),
+    tertiary = Color(0xFFB48EAD),
+    onTertiary = Color(0xFF2D172B),
+    tertiaryContainer = Color(0xFF462B43),
+    onTertiaryContainer = Color(0xFFF3DFF0),
+    error = Color(0xFFEB7A83),
+    onError = Color(0xFF3C0C12),
+    errorContainer = Color(0xFF5B1D24),
+    onErrorContainer = Color(0xFFFFDADD),
+    background = Color(0xFF1B2029),
+    onBackground = Color(0xFFE5E9F0),
+    surface = Color(0xFF1B2029),
+    onSurface = Color(0xFFE5E9F0),
+    surfaceVariant = Color(0xFF2E3645),
+    onSurfaceVariant = Color(0xFFAAB5C7),
+    outline = Color(0xFF6B778D),
+    outlineVariant = Color(0xFF343E4F),
+    surfaceContainerLowest = Color(0xFF141820),
+    surfaceContainerLow = Color(0xFF212733),
+    surfaceContainer = Color(0xFF272E3C),
+    surfaceContainerHigh = Color(0xFF2E3646),
+    surfaceContainerHighest = Color(0xFF363F52),
+)
+
+data class PalettePreview(
+    val background: Color,
+    val card: Color,
+    val primary: Color,
+    val secondary: Color,
+)
+
+fun palettePreview(palette: ThemePalette, darkTheme: Boolean): PalettePreview {
+    val scheme = schemeFor(palette, darkTheme)
+    return PalettePreview(
+        background = scheme.background,
+        card = if (darkTheme) scheme.surfaceContainerLow else scheme.surfaceContainerLowest,
+        primary = scheme.primary,
+        secondary = scheme.secondary,
+    )
+}
+
+fun schemeFor(palette: ThemePalette, darkTheme: Boolean): ColorScheme = when (palette) {
+    ThemePalette.Graphite -> if (darkTheme) GraphiteDark else GraphiteLight
+    ThemePalette.Sakura -> if (darkTheme) SakuraDark else SakuraLight
+    ThemePalette.TokyoNight -> if (darkTheme) TokyoNightDark else TokyoNightLight
+    ThemePalette.Emerald -> if (darkTheme) EmeraldDark else EmeraldLight
+    ThemePalette.Amber -> if (darkTheme) AmberDark else AmberLight
+    ThemePalette.Nord -> if (darkTheme) NordDark else NordLight
+}
+
 @Composable
 fun JeexTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    palette: ThemePalette = ThemePalette.Graphite,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkScheme else LightScheme,
+        colorScheme = schemeFor(palette, darkTheme),
         content = content,
     )
 }

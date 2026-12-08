@@ -87,6 +87,38 @@ data class AiInfo(
 )
 
 @Serializable
+data class AiLaunchTool(
+    val id: String = "",
+    val label: String = "",
+    val available: Boolean = false,
+    val path: String = "",
+)
+
+@Serializable
+data class AiLaunchTools(val tools: List<AiLaunchTool> = emptyList())
+
+@Serializable
+data class AiLaunchRequest(val cli: String, val directory: String)
+
+@Serializable
+data class AiTerminalPending(val kind: String = "", val title: String = "")
+
+@Serializable
+data class AiTerminalInteraction(
+    val requestID: String = "",
+    val fingerprint: String = "",
+    val expiresAt: String = "",
+    val cli: String = "",
+    val text: String = "",
+    val awaitingInput: Boolean = false,
+    val pending: AiTerminalPending? = null,
+    val actions: List<String> = emptyList(),
+)
+
+@Serializable
+data class AiTerminalReply(val requestID: String, val fingerprint: String, val action: String)
+
+@Serializable
 data class AiMessage(
     val id: String = "",
     val role: String = "",

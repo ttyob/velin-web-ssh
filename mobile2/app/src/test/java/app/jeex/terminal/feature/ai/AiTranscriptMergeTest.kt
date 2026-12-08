@@ -7,6 +7,13 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class AiTranscriptMergeTest {
+    @Test
+    fun terminalConfirmationTakesPriorityOverRunningAndPendingSend() {
+        assertEquals("awaiting_input", effectiveAiTurnState("running", true, true, true))
+        assertEquals("awaiting_input", effectiveAiTurnState("awaiting_input", true, false, true))
+        assertEquals("running", effectiveAiTurnState("running", false, false, true))
+        assertEquals("idle", effectiveAiTurnState("idle", false, false, true))
+    }
     private fun message(id: String, role: String, content: String) =
         AiMessage(id = id, role = role, content = content)
 

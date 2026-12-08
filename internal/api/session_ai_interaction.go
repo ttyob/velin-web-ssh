@@ -103,12 +103,15 @@ func (a *API) sessionAIInteraction(w http.ResponseWriter, r *http.Request) {
 	if screen.Capture != nil {
 		text = terminalPlainText(*screen.Capture)
 	} else {
-		text = terminalPlainText(sessionbridge.RenderText(screen.Raw, screen.Cols, screen.Rows, 160))
+		// Only inspect the visible viewport, not old prompts in scrollback.
+		text = terminalPlainText(sessionbridge.RenderText(screen.Raw, screen.Cols, screen.Rows, max(2, screen.Rows)))
 	}
 	text, bounded := boundAIConversationText(text, 160)
+	pending := detectTerminalConfirmation(cli, text)
 	writeJSON(w, 200, map[string]any{
 		"requestID": id, "fingerprint": observation.Fingerprint, "expiresAt": expires,
-		"kind": "terminal", "structured": false, "pending": nil,
+		"kind": "terminal", "structured": false, "pending": pending,
+		"awaitingInput": pending != nil,
 		"cli": cli, "label": label, "text": text, "options": []any{},
 		"actions": []string{"up", "down", "left", "right", "tab", "space", "enter", "escape", "1", "2", "3", "4", "5", "6", "7", "8", "9", "text"},
 		"screen":  map[string]any{"text": text, "rows": screen.Rows, "cols": screen.Cols, "source": screen.Source, "truncated": screen.Truncated || bounded},

@@ -20,14 +20,15 @@ import (
 )
 
 type cachedAITranscript struct {
-	path     string
-	size     int64
-	consumed int64
-	modified int64
-	checked  time.Time
-	resolved time.Time
-	messages []aiTranscriptMessage
-	state    aiTurnState
+	path       string
+	size       int64
+	consumed   int64
+	modified   int64
+	checked    time.Time
+	resolved   time.Time
+	messages   []aiTranscriptMessage
+	state      aiTurnState
+	compacting bool
 }
 
 var aiTranscriptCache sync.Map
@@ -203,7 +204,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		cached := cachedAITranscript{
 			path: selected.path, size: tail.size, consumed: tail.consumed,
 			modified: tail.modified, checked: time.Now(), resolved: time.Now(),
-			messages: tail.messages, state: tail.state,
+			messages: tail.messages, state: tail.state, compacting: tail.compacting,
 		}
 		aiTranscriptCache.Store(cacheKey, cached)
 		return tail.messages, selected.path, tail.state, nil
@@ -653,7 +654,7 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 		return cached, nil
 	}
 	if cached.consumed > 0 && size > cached.consumed && size-cached.size <= aiTranscriptDeltaBytes {
-		delta, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli)
+		delta, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli, cached.compacting)
 		if readErr == nil {
 			merged := make([]aiTranscriptMessage, 0, len(cached.messages)+len(delta.messages))
 			merged = append(merged, cached.messages...)
@@ -662,6 +663,7 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 				merged = merged[len(merged)-aiTranscriptLimitLines:]
 			}
 			cached.messages, cached.size, cached.consumed = merged, size, delta.consumed
+			cached.compacting = delta.compacting
 			if delta.state != aiTurnUnknown {
 				cached.state = delta.state
 			}
@@ -674,6 +676,7 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 		return cached, readErr
 	}
 	cached.messages, cached.size, cached.consumed = tail.messages, tail.size, tail.consumed
+	cached.compacting = tail.compacting
 	cached.modified, cached.checked = tail.modified, time.Now()
 	// A tail window without any boundary record must not erase the last state
 	// the client was told about; only a real boundary closes a turn.
@@ -687,11 +690,12 @@ func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cached
 // aiTranscriptRead is one bounded read of a resume file: the visible messages,
 // the byte offset consumed, and the newest turn boundary seen in the window.
 type aiTranscriptRead struct {
-	messages []aiTranscriptMessage
-	consumed int64
-	size     int64
-	modified int64
-	state    aiTurnState
+	messages   []aiTranscriptMessage
+	consumed   int64
+	size       int64
+	modified   int64
+	state      aiTurnState
+	compacting bool
 }
 
 // readAITranscriptTail reads the newest part of a transcript. Resume files grow
@@ -751,6 +755,7 @@ func newestAITurnState(client *sftp.Client, name, cli string, size, limit int64)
 	defer file.Close()
 	const chunk = 256 << 10
 	end, scanned := size, int64(0)
+	sawDoneCheckpoint := false
 	for end > 0 && scanned < limit {
 		start := end - chunk
 		if start < 0 {
@@ -777,6 +782,18 @@ func newestAITurnState(client *sftp.Client, name, cli string, size, limit int64)
 			if json.Unmarshal(lines[index], &parsed) != nil {
 				continue
 			}
+			if cli == "agy" {
+				if stringValue(parsed["type"]) == "CHECKPOINT" {
+					if stringValue(parsed["status"]) == "RUNNING" {
+						return aiTurnRunning
+					}
+					sawDoneCheckpoint = true
+					continue
+				}
+				if sawDoneCheckpoint && agyIsCompactCommand(parsed) {
+					return aiTurnIdle
+				}
+			}
 			if state := aiTurnStateForRecord(parsed, cli); state != aiTurnUnknown {
 				return state
 			}
@@ -789,8 +806,9 @@ func newestAITurnState(client *sftp.Client, name, cli string, size, limit int64)
 // readAITranscriptWindow parses complete JSONL records in [start, end) and
 // returns the offset just past the last complete record, so a later read can
 // resume from an exact line boundary.
-func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, cli string) (aiTranscriptRead, error) {
-	read := aiTranscriptRead{consumed: start}
+func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, cli string, initialCompacting ...bool) (aiTranscriptRead, error) {
+	compacting := len(initialCompacting) > 0 && initialCompacting[0]
+	read := aiTranscriptRead{consumed: start, compacting: compacting}
 	file, err := client.Open(name)
 	if err != nil {
 		return read, err
@@ -809,7 +827,9 @@ func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, 
 			var parsed map[string]any
 			if json.Unmarshal(record, &parsed) == nil {
 				read.messages = append(read.messages, parseAITranscriptRecord(parsed, cli)...)
-				if state := aiTurnStateForRecord(parsed, cli); state != aiTurnUnknown {
+				var state aiTurnState
+				state, compacting = aiTurnStep(parsed, cli, compacting)
+				if state != aiTurnUnknown {
 					read.state = state
 				}
 			}
@@ -818,6 +838,7 @@ func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, 
 			break
 		}
 	}
+	read.compacting = compacting
 	return read, nil
 }
 
@@ -1128,6 +1149,39 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 	return []aiTranscriptMessage{{ID: "claude:" + stringValue(record["uuid"]), Role: role, Content: text, Timestamp: stringValue(record["timestamp"]), Model: stringValue(message["model"]), Tokens: tokens}}
 }
 
+func agyIsCompactCommand(record map[string]any) bool {
+	if stringValue(record["type"]) != "USER_INPUT" {
+		return false
+	}
+	text := strings.TrimSpace(agyUserText(stringValue(record["content"])))
+	return text == "/compact" || strings.HasPrefix(text, "/compact ")
+}
+
+// aiTurnStep advances the turn boundary across consecutive records. Antigravity
+// closes a manual /compact with a CHECKPOINT record (no PLANNER_RESPONSE),
+// while an automatic mid-turn CHECKPOINT leaves the open turn running.
+func aiTurnStep(record map[string]any, cli string, compacting bool) (aiTurnState, bool) {
+	if cli != "agy" {
+		return aiTurnStateForRecord(record, cli), false
+	}
+	switch stringValue(record["type"]) {
+	case "USER_INPUT":
+		return aiTurnRunning, agyIsCompactCommand(record)
+	case "CHECKPOINT":
+		if stringValue(record["status"]) == "RUNNING" {
+			return aiTurnRunning, compacting
+		}
+		if compacting {
+			return aiTurnIdle, false
+		}
+		return aiTurnUnknown, false
+	case "PLANNER_RESPONSE", "GENERIC":
+		return aiTurnStateForRecord(record, cli), false
+	default:
+		return aiTurnUnknown, compacting
+	}
+}
+
 // aiTurnStateForRecord reports the newest turn boundary a single resume record
 // wrote. Codex logs explicit task_started/task_complete events; Claude only
 // closes a turn on an assistant message whose stop_reason is end_turn, while
@@ -1148,6 +1202,11 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 		case "GENERIC":
 			// Tool execution and its output belong to the open turn.
 			return aiTurnRunning
+		case "CHECKPOINT":
+			if stringValue(record["status"]) == "RUNNING" {
+				return aiTurnRunning
+			}
+			return aiTurnUnknown
 		}
 		return aiTurnUnknown
 	}
@@ -1171,6 +1230,9 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 		return aiTurnUnknown
 	}
 	if flag, _ := record["isMeta"].(bool); flag {
+		return aiTurnUnknown
+	}
+	if flag, _ := record["isCompactSummary"].(bool); flag {
 		return aiTurnUnknown
 	}
 	switch stringValue(record["type"]) {

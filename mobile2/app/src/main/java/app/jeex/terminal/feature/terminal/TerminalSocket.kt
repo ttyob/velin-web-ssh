@@ -40,6 +40,8 @@ class TerminalSocket(
         fun onStatus(text: String)
         fun onControlled(granted: Boolean)
         fun onFinished(status: String?, message: String?)
+        fun onHistoryState(historySize: Int, alternateScreen: Boolean, mouseCapture: Boolean) {}
+        fun onNeedRestore() {}
     }
 
     private val json = Json {
@@ -129,6 +131,34 @@ class TerminalSocket(
         send(payload.toString())
     }
 
+    fun requestHistoryState() {
+        val payload = buildJsonObject {
+            put("type", "history_state")
+        }
+        send(payload.toString())
+    }
+
+    fun sendApplicationScroll(lines: Int, row: Int, column: Int) {
+        val clamped = lines.coerceIn(-3, 3)
+        if (clamped == 0) return
+        val payload = buildJsonObject {
+            put("type", "scroll_application")
+            put("lines", clamped)
+            put("row", row.coerceIn(1, 500))
+            put("column", column.coerceIn(1, 1000))
+        }
+        send(payload.toString())
+    }
+
+    fun sendHistoryScrollTo(position: Int, end: Int) {
+        val payload = buildJsonObject {
+            put("type", "scroll_history_to")
+            put("position", position.coerceAtLeast(0))
+            put("historySize", end.coerceAtLeast(0))
+        }
+        send(payload.toString())
+    }
+
     /** Debounced so a pinch-zoom does not flood the SSH PTY with resizes. */
     fun scheduleResize(columns: Int, lineCount: Int) {
         if (columns < 2 || lineCount < 2) return
@@ -211,7 +241,12 @@ class TerminalSocket(
                 connected = false
                 connecting = false
                 Log.w("JeexTerminal", "terminal socket failed", t)
-                listener.onStatus("连接中断，正在重连…")
+                if (response?.code == 409) {
+                    listener.onStatus("正在恢复会话…")
+                    listener.onNeedRestore()
+                } else {
+                    listener.onStatus("连接中断，正在重连…")
+                }
                 scheduleReconnect()
             }
 
@@ -273,6 +308,11 @@ class TerminalSocket(
                 attempt = 0
                 listener.onControlled(controlled)
                 listener.onStatus(if (controlled) "已连接" else "只读预览")
+                listener.onHistoryState(
+                    historySize = obj.int("historySize"),
+                    alternateScreen = obj.bool("alternateScreen"),
+                    mouseCapture = obj.bool("mouseCapture"),
+                )
                 if (!resuming) {
                     val serverCols = obj.int("cols")
                     val serverRows = obj.int("rows")
@@ -336,6 +376,13 @@ class TerminalSocket(
             }
             "finished", "closed" -> {
                 listener.onFinished(obj.string("status"), obj.string("message"))
+            }
+            "history_state" -> {
+                listener.onHistoryState(
+                    historySize = obj.int("historySize"),
+                    alternateScreen = obj.bool("alternateScreen"),
+                    mouseCapture = obj.bool("mouseCapture"),
+                )
             }
             "geometry" -> {
                 val serverCols = obj.int("cols")

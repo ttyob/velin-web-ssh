@@ -13,6 +13,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -29,10 +30,17 @@ import app.jeex.terminal.feature.files.RemoteEditorScreen
 import app.jeex.terminal.feature.home.HomeScreen
 import app.jeex.terminal.feature.login.LoginScreen
 import app.jeex.terminal.feature.terminal.TerminalScreen
+import app.jeex.terminal.ui.theme.AppBackgroundLayer
+import app.jeex.terminal.ui.theme.AppBackgroundState
 import app.jeex.terminal.ui.theme.JeexTheme
+import app.jeex.terminal.ui.theme.LocalAppBackground
 import app.jeex.terminal.ui.theme.ThemeMode
+import app.jeex.terminal.ui.theme.ThemePalette
+import app.jeex.terminal.ui.theme.loadAppBackground
 import app.jeex.terminal.ui.theme.loadThemeMode
+import app.jeex.terminal.ui.theme.loadThemePalette
 import app.jeex.terminal.ui.theme.saveThemeMode
+import app.jeex.terminal.ui.theme.saveThemePalette
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,23 +59,37 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             var themeMode by remember { mutableStateOf(loadThemeMode(context)) }
+            var themePalette by remember { mutableStateOf(loadThemePalette(context)) }
+            var appBackground by remember { mutableStateOf(loadAppBackground(context)) }
             val systemDark = isSystemInDarkTheme()
             val dark = when (themeMode) {
                 ThemeMode.Light -> false
                 ThemeMode.Dark -> true
                 ThemeMode.System -> systemDark
             }
-            JeexTheme(darkTheme = dark) {
-                JeexApp(
-                    container = container,
-                    window = window,
-                    dark = dark,
-                    themeMode = themeMode,
-                    onThemeModeChange = { mode ->
-                        themeMode = mode
-                        saveThemeMode(context, mode)
-                    },
-                )
+            JeexTheme(darkTheme = dark, palette = themePalette) {
+                CompositionLocalProvider(LocalAppBackground provides appBackground) {
+                    Box(Modifier.fillMaxSize()) {
+                        AppBackgroundLayer(state = appBackground)
+                        JeexApp(
+                            container = container,
+                            window = window,
+                            dark = dark,
+                            themeMode = themeMode,
+                            onThemeModeChange = { mode ->
+                                themeMode = mode
+                                saveThemeMode(context, mode)
+                            },
+                            themePalette = themePalette,
+                            onThemePaletteChange = { palette ->
+                                themePalette = palette
+                                saveThemePalette(context, palette)
+                            },
+                            appBackground = appBackground,
+                            onAppBackgroundChange = { next -> appBackground = next },
+                        )
+                    }
+                }
             }
         }
     }
@@ -97,6 +119,10 @@ private fun JeexApp(
     dark: Boolean,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    themePalette: ThemePalette,
+    onThemePaletteChange: (ThemePalette) -> Unit,
+    appBackground: AppBackgroundState,
+    onAppBackgroundChange: (AppBackgroundState) -> Unit,
 ) {
     var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
     val stack = remember { mutableStateListOf<Route>() }
@@ -156,6 +182,10 @@ private fun JeexApp(
                 },
                 themeMode = themeMode,
                 onThemeModeChange = onThemeModeChange,
+                themePalette = themePalette,
+                onThemePaletteChange = onThemePaletteChange,
+                appBackground = appBackground,
+                onAppBackgroundChange = onAppBackgroundChange,
             )
         }
 
@@ -166,6 +196,11 @@ private fun JeexApp(
                 api = container.api,
                 session = (route as Route.Terminal).session,
                 onBack = { popTo(stack.size - 1) },
+                onSwitchSession = { next ->
+                    if (stack.isNotEmpty()) {
+                        stack[stack.lastIndex] = Route.Terminal(next)
+                    }
+                },
                 onOpenFiles = {
                     val current = (route as Route.Terminal).session
                     stack.add(

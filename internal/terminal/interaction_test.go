@@ -41,11 +41,30 @@ func interactionFixture() (*Session, *bridgeWriter, func(context.Context) (Inter
 	s.broadcastOutput([]byte("\x1b[?2004h"))
 	observe := func(context.Context) (InteractionObservation, error) {
 		cursor := s.interactionCursor()
-		screen := BridgeSnapshot{StreamID: cursor.StreamID, Offset: cursor.Offset}
+		raw, _ := s.buffer.Bytes()
+		screen := BridgeSnapshot{StreamID: cursor.StreamID, Offset: cursor.Offset, Raw: raw, Rows: cursor.Rows, Cols: cursor.Cols}
 		return InteractionObservation{Screen: screen, Foreground: []string{"claude"},
 			Fingerprint: interactionFingerprint(screen, []string{"claude"}, cursor)}, nil
 	}
 	return s, writer, observe
+}
+
+func TestInteractionAllowsIdenticalRepaintButRejectsSelectionChange(t *testing.T) {
+	s, writer, observe := interactionFixture()
+	s.broadcastOutput([]byte("\x1b[H\x1b[2J\x1b[7mAllow\x1b[0m\r\nDeny"))
+	initial, _ := observe(context.Background())
+	s.broadcastOutput([]byte("\x1b[H\x1b[2J\x1b[7mAllow\x1b[0m\r\nDeny"))
+	if _, err := s.writeInteraction(context.Background(), initial.Fingerprint, "enter", "", observe); err != nil {
+		t.Fatalf("identical repaint rejected: %v", err)
+	}
+	if writer.String() != "\r" {
+		t.Fatalf("unexpected keys: %q", writer.String())
+	}
+	current, _ := observe(context.Background())
+	s.broadcastOutput([]byte("\x1b[H\x1b[2JAllow\r\n\x1b[7mDeny\x1b[0m"))
+	if _, err := s.writeInteraction(context.Background(), current.Fingerprint, "enter", "", observe); !errors.Is(err, ErrInteractionStale) {
+		t.Fatalf("changed highlight accepted: %v", err)
+	}
 }
 
 func TestInteractionFingerprintRejectsOutputInputAndReconnection(t *testing.T) {

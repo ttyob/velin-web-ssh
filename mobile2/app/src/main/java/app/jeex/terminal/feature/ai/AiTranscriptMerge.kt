@@ -5,6 +5,13 @@ import app.jeex.terminal.core.model.AiStream
 
 internal const val LOCAL_AI_MESSAGE_PREFIX = "local:"
 
+internal fun effectiveAiTurnState(turnState: String, pendingSend: Boolean, waiting: Boolean, hasMessages: Boolean): String = when {
+    waiting || turnState == "awaiting_input" -> "awaiting_input"
+    turnState == "running" || pendingSend -> "running"
+    hasMessages -> "idle"
+    else -> ""
+}
+
 internal data class AiTranscriptMerge(
     val messages: List<AiMessage> = emptyList(),
     val lastTranscriptId: String = "",

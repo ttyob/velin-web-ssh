@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	vt "github.com/charmbracelet/x/vt"
 )
 
 var (
@@ -47,13 +49,36 @@ func (s *Session) interactionCursor() interactionCursor {
 }
 
 func interactionFingerprint(screen BridgeSnapshot, foreground []string, cursor interactionCursor) string {
+	// Repainting the same TUI frame changes byte offsets and output timestamps,
+	// but not the choice the person saw. Keep styles: reverse video may be the
+	// only indication of which approval option is selected.
+	cursor.Offset, cursor.Output = 0, time.Time{}
 	data, _ := json.Marshal(struct {
-		Screen     BridgeSnapshot
+		Screen     string
 		Foreground []string
 		Cursor     interactionCursor
-	}{screen, foreground, cursor})
+	}{interactionDisplay(screen), foreground, cursor})
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
+}
+
+func interactionDisplay(screen BridgeSnapshot) string {
+	if screen.Capture != nil {
+		return *screen.Capture
+	}
+	emulator := vt.NewEmulator(max(2, min(1000, screen.Cols)), max(2, min(500, screen.Rows)))
+	_ = emulator.InputPipe().(io.Closer).Close()
+	defer emulator.Close()
+	_, _ = emulator.Write(screen.Raw)
+	position := emulator.CursorPosition()
+	value, _ := json.Marshal([]any{emulator.Render(), position, emulator.CursorHidden()})
+	return string(value)
+}
+
+func sameInteractionInput(before, after interactionCursor) bool {
+	before.Offset, after.Offset = 0, 0
+	before.Output, after.Output = time.Time{}, time.Time{}
+	return before == after
 }
 
 func (s *Session) ObserveInteraction(ctx context.Context) (InteractionObservation, error) {
@@ -70,8 +95,18 @@ func (s *Session) ObserveInteraction(ctx context.Context) (InteractionObservatio
 		return InteractionObservation{}, err
 	}
 	after := s.interactionCursor()
-	if before != after {
+	if !sameInteractionInput(before, after) {
 		return InteractionObservation{}, ErrInteractionStale
+	}
+	if before.Offset != after.Offset {
+		// An output arrived while reading. Accept it only if re-observation
+		// produces exactly the same visible frame, including selection styling.
+		latest, snapshotErr := s.BridgeScreenSnapshot(ctx)
+		if snapshotErr != nil || !sameInteractionInput(after, s.interactionCursor()) || interactionDisplay(screen) != interactionDisplay(latest) {
+			return InteractionObservation{}, ErrInteractionStale
+		}
+		screen = latest
+		after = s.interactionCursor()
 	}
 	return InteractionObservation{screen, foreground, interactionFingerprint(screen, foreground, after)}, nil
 }
@@ -140,7 +175,7 @@ func (s *Session) writeInteraction(ctx context.Context, fingerprint, action, tex
 			done <- result{err: err}
 			return
 		}
-		if observation.Fingerprint != fingerprint || before != s.interactionCursor() {
+		if observation.Fingerprint != fingerprint || !sameInteractionInput(before, s.interactionCursor()) {
 			done <- result{err: ErrInteractionStale}
 			return
 		}

@@ -2,13 +2,31 @@
 
 [返回首页](../README.md)
 
-手机 App 已有独立 Flutter 第一版与 Android 调试构建，真机验收待完成：[构建与使用](../mobile/README.md) · [需求与技术设计](mobile-app-requirements.md) · [开发任务与验收计划](mobile-app-development-plan.md)。
+Android 客户端位于 `mobile2/`（原生 Kotlin / Jetpack Compose）：[需求与规格](../mobile2/REQUIREMENTS.md)。
 
 需要 Go 1.27.3、Node.js 18.20.4 或更高版本，以及 npm。
 
 ## 临时数据
 
 联调、复现、构建和真机验收产生的临时数据一律保存在项目目录内，不得写入 `/tmp`、`/var/tmp` 或项目外的其他路径。数据库副本、测试实例数据、日志、截图、录屏、安装包和导出文件统一放在 `artifacts/tmp/<任务名>/`；`artifacts/` 已被 `.gitignore` 忽略，不会进入提交。任务结束后可按需清理，但清理前必须确认不再有进程使用这些文件。
+
+## Git 提交与连接错误
+
+“提交”仅创建本地提交；“提交并推送”依次执行 commit 和普通 push，不以前置 fetch 阻断提交，远端领先时由 Git 的 non-fast-forward 检查拒绝推送。只有“提交并同步”保留远程检查和 pull；已创建提交后的推送失败必须提示无需重复提交。分支落后不禁用本地提交按钮。
+
+Git 任务的 20 秒 fetch 复用仅限成功且远端状态已确认的结果，失败结果不缓存，重试必须重新执行。SSH 的 `kex_exchange_identification`、banner 交换失败和连接重置优先归类为网络连接错误，不能被 Git 通用输出中的“访问权限”误判为认证失败。并发限制只是可能原因，未经服务端日志确认不能认定为 `MaxStartups`。回归覆盖在 `internal/api/git_tasks_test.go`、`web/scripts/git-commit-workflow.mjs` 和 `web/scripts/unit.mjs`。
+
+## 安卓主机列表
+
+安卓主机页使用最小 76dp 的双行列表，主机名和 `用户@地址:端口` 各一行，长文本省略；IPv6 地址加方括号。左侧图标区分 SSH/RDP/VNC，右侧显示协议、48dp 文件快捷入口和更多菜单；连接中以同尺寸进度位替换更多按钮，避免行高和列宽跳动。整行点击打开现有连接选项，更多菜单支持复制完整连接地址。分组只在顶部筛选栏展示，不再逐项重复，tmux/普通模式保留在连接选项中。真机截图和构建日志放在 `artifacts/tmp/compact-host-list/`。
+
+## 安卓创建 AI 会话
+
+会话列表右上角 `+` 和 AI 页顶栏 `+` 打开创建向导：选择 SSH 主机、展开远端目录树并选定工作目录（支持在所选目录下新建子目录）、选择已检测可执行的 Agent、填写会话名（默认主机名）。主机凭据和 SFTP 继续复用现有接口，不修改主机的默认目录。创建 tmux 会话后等待 attached，再在 shell 内切换到选定目录并启动 Agent，确认前台 CLI 后自动保存账号隔离的 AI 绑定并打开对话。失败保留已创建的会话，可打开终端处理登录或首次启动提示；启动请求结果不确定时仅检查状态，避免重复创建或重发命令。
+
+`GET /api/hosts/{id}/ai-tools` 检查 claude/codex 的 PATH 和 `$HOME/.local/bin` 可执行文件，反重力按指定路径 `/root/.local/bin/agy` 检测；不会执行工具来探测版本。`POST /api/sessions/{id}/ai-conversation/start` 接收 `{cli, directory}`，核对会话归属、前台为 shell、目录存在及工具可执行，再发送带转义的启动命令：Claude 为 `IS_SANDBOX=1 claude --dangerously-skip-permissions`，Codex 为 `codex --dangerously-bypass-approvals-and-sandbox`，反重力为 `TERM=xterm-256color /root/.local/bin/agy --dangerously-skip-permissions`。claude/codex 使用检测到的绝对路径。已运行同一 CLI 时只确认状态，不再次发送启动命令。
+
+验收数据统一放在 `artifacts/tmp/ai-session-create/`。隔离后端实例使用独立数据库副本和部署 ID，实际验证三种工具的启动、所选工作目录和重复请求行为，测试结束关闭测试会话和实例。新接口需要与安卓 APK 一同更新服务端。
 
 ## 本地运行
 
@@ -148,7 +166,9 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleDebug --no-daemon
 - 目录以前景 CLI 进程的 cwd 为准：tmux 恢复后 pane_current_path 可能滞后于真实进程目录，info 与 stream 都额外读 /proc/<pid>/cwd 校正，保证记录按 CLI 实际目录匹配。
 - CLI 在运行但当前目录还没有 resume 记录时（比如刚启动、还没发第一条），服务端返回 200 的空会话并标记 pending=true，客户端显示“对话已就绪，发送第一条后自动同步”，输入框保持可用；首条消息写入后记录自动出现，不再用“无法唯一定位记录”挡住用户。
 - 进入对话时若终端未连接（后端重启等），客户端自动调用 restore 恢复连接，冷却 20 秒，避免多次重试打爆接口。
-- agy（Antigravity CLI）可识别、可绑定，消息已经从 transcript.jsonl 接入；权限审批尚未接入界面，见文末“审批状态”。
+- agy（Antigravity CLI）消息从 transcript.jsonl 接入；agy / Codex / Claude Code 的终端确认通过 `/api/sessions/{id}/ai-conversation/interaction` 独立读取实时可见画面。已识别的命令、工具、URL、目录信任确认会返回 `awaitingInput=true` 和 `pending.kind=terminal_confirmation`，但仍为 `structured=false`，不冒充 ACP 原生审批请求。检测需要明确的提示标题、允许/拒绝选项和回车确认提示同时存在，兼容 Codex 的命令/编辑确认以及 Claude 的 Quick safety check，只检查当前视口，避免历史提示或普通回复误触发。
+- 安卓 AI 对话活动期间每 2 秒检查这三个 CLI 的终端确认状态，优先显示“待确认”并自动打开原始终端画面弹窗；方向键、回车和 Esc 逐键发送到原会话，选择变化后重新读取，不自动批准或重发。顶栏保留“终端确认”图标作为未知提示格式的手动入口，也能直接打开终端。等待确认时暂停普通消息输入和模型切换。离开页面停止检查，再次进入重新获取当前画面；收起同一提示不会立即反复弹窗。
+- 确认回传继续使用既有单次 requestID、30 秒有效期和画面 fingerprint 校验，防止跨用户、跨会话、过期和重复响应。指纹保留会话、前台程序、几何尺寸、输入时间和当前带样式画面（反色可能表示选中项），不再把重复重绘产生的字节偏移/输出时间当成新的确认内容；观察过程中有输出时再比较一次画面。选项、输入或连接变化仍拒绝旧按键；断网或结果不确定时不自动重试按键。回归覆盖三个 CLI 的确认提示、清屏后旧提示消失、等待确认优先于本地 pendingSend，以及原有交互身份校验。真实 CLI 验收包含 agy 目录信任的方向键/回车及重复请求拒绝、Codex 对 `/bin/true` 的提权审批提示识别、Claude 目录信任提示的拒绝回传；联调记录在 `artifacts/tmp/agy-confirmation/`。本机 `next-3.4` tmux 会使两个既有 capture-pane 集成测试崩溃，完整测试日志保留；排除这两个环境故障后的 API、terminal 和 sessionbridge 测试通过。
 - Antigravity（agy）会话读取：不看 JSONL 文件名（每个会话都叫 transcript.jsonl），而是读运行中 agy 进程持有的 `~/.gemini/antigravity-cli/presence/<sessionId>.lock`（flock 写锁 + fdinfo 写权限）作为会话身份，再读 `brain/<sessionId>/.system_generated/logs/transcript.jsonl`。只取 USER_INPUT（剥掉 `<USER_REQUEST>` 外壳）与 PLANNER_RESPONSE；GENERIC 工具输出和 thinking 不进消息流。执行状态：USER_INPUT 与带 tool_calls 的 PLANNER_RESPONSE 视为执行中，工具输出记录（GENERIC）保持执行中，不带 tool_calls 的 PLANNER_RESPONSE 视为结束。刚启动、还没有 presence 锁的 agy 按 pending 处理（空会话可输入），首条消息写入后自动出现。对应测试为 session_ai_agy_test.go。
 - 已知环境问题：192.168.0.28 上的 tmux 是 `next-3.4`，对 agy 这类 TUI 调 `capture-pane` 会让 tmux 服务端 SIGABRT；后端已用 tmuxCaptureSupported 把 `next-` 构建判为不可采集，应用自身不会触发，但手工在 tmux 里 capture 仍会崩。
 - 终端页排版（对齐旧版 Flutter 客户端的交互骨架）：顶部为两行语义的常驻栏——返回键、会话名、带状态点的连接 / 只读 / 执行状态，右侧“接管”和“终端菜单”；无操作时不再插入会改变视口高度的状态条。底部为 56dp 操作条：左侧“输入”键打开独立输入面板，中间是可横向滚动的固定快捷键条（默认 Esc / Tab / Ctrl+C / ↑ / ↓ / ← / →，右缘渐隐提示可滑动，点“快捷键”图标可增删，偏好存 `jeex_terminal` 的 `terminalShortcuts`），右侧依次是选择文本、全屏。输入面板单独占一条：快捷键行 + 收起键 + 输入框（`+` 菜单在框内，含粘贴、回车发送 / 换行、快捷键、发送图片）+ 独立发送键；回车发送偏好存 `terminalEnterSends`。多行内容在远端未启用 bracketed paste 时先二次确认。

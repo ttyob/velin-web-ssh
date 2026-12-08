@@ -23,6 +23,27 @@ func storeFixture(t *testing.T) *store.Store {
 	return database
 }
 
+func TestFetchReuseOnlyConfirmedSuccess(t *testing.T) {
+	now := time.Now()
+	for _, test := range []struct {
+		name   string
+		result fetchReuse
+		want   bool
+	}{
+		{"recent success", fetchReuse{finished: now.Add(-time.Second), state: "remote_confirmed"}, true},
+		{"handshake failure", fetchReuse{finished: now, state: "remote_confirmed", err: "kex_exchange_identification: read: Connection reset by peer"}, false},
+		{"unknown state", fetchReuse{finished: now, state: "unknown"}, false},
+		{"expired", fetchReuse{finished: now.Add(-gitFetchReuseWindow), state: "remote_confirmed"}, false},
+		{"future timestamp", fetchReuse{finished: now.Add(time.Second), state: "remote_confirmed"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.result.reusable(now); got != test.want {
+				t.Fatalf("reusable=%v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestParseGitNameStatus(t *testing.T) {
 	input := "M\x00src/main.go\x00R087\x00old/name.go\x00new/name.go\x00C100\x00copy-a.go\x00copy-b.go\x00A\x00added.txt\x00"
 	entries := parseGitNameStatus(input)
@@ -53,7 +74,7 @@ func TestGitTaskCommands(t *testing.T) {
 		{"merge no editor", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature"}, []string{"merge --no-edit -- 'feature'", "GIT_EDITOR=true"}, nil},
 		{"merge no fast forward", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "no-ff"}, []string{"merge --no-ff --no-edit -- 'feature'"}, nil},
 		{"merge fast forward only", gitTaskInput{Repository: "/repo", Action: "merge", Branch: "feature", MergeMode: "ff-only"}, []string{"merge --ff-only --no-edit -- 'feature'"}, nil},
-			{"pull permits merge", gitTaskInput{Repository: "/repo", Action: "pull"}, []string{"git -C '/repo' pull --no-rebase --no-edit"}, []string{"--ff-only"}},
+		{"pull permits merge", gitTaskInput{Repository: "/repo", Action: "pull"}, []string{"git -C '/repo' pull --no-rebase --no-edit"}, []string{"--ff-only"}},
 		{"create branch from current", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "feature/new"}, []string{"switch -c 'feature/new' -- 'HEAD'"}, nil},
 		{"create branch from source", gitTaskInput{Repository: "/repo", Action: "create-branch", Branch: "hotfix/new", From: "release/1.2"}, []string{"switch -c 'hotfix/new' -- 'release/1.2'"}, nil},
 		{"rename local branch", gitTaskInput{Repository: "/repo", Action: "rename-branch", Branch: "feature/old", NewBranch: "feature/new"}, []string{"branch -m 'feature/old' 'feature/new'"}, nil},
@@ -62,8 +83,8 @@ func TestGitTaskCommands(t *testing.T) {
 		{"safe branch deletion", gitTaskInput{Repository: "/repo", Action: "delete-branch", Branch: "feature/topic"}, []string{"branch -d -- 'feature/topic'"}, []string{"branch -D"}},
 		{"forced branch deletion", gitTaskInput{Repository: "/repo", Action: "delete-branch", Branch: "feature/topic", Force: true}, []string{"branch -D -- 'feature/topic'"}, nil},
 		{"remote branch deletion", gitTaskInput{Repository: "/repo", Action: "push", Remote: "origin", Branch: "topic", Delete: true}, []string{"push 'origin' --delete 'topic'"}, []string{"--set-upstream"}},
-			{"stash includes untracked", gitTaskInput{Repository: "/repo", Action: "stash", Message: "pull before update"}, []string{"stash push --include-untracked -m 'pull before update'"}, nil},
-			{"stash pop is controlled", gitTaskInput{Repository: "/repo", Action: "stash-pop"}, []string{"git -C '/repo' stash pop"}, []string{"stash@{1}"}},
+		{"stash includes untracked", gitTaskInput{Repository: "/repo", Action: "stash", Message: "pull before update"}, []string{"stash push --include-untracked -m 'pull before update'"}, nil},
+		{"stash pop is controlled", gitTaskInput{Repository: "/repo", Action: "stash-pop"}, []string{"git -C '/repo' stash pop"}, []string{"stash@{1}"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			command, err := manager.command(test.input)

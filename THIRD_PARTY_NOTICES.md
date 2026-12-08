@@ -55,3 +55,18 @@ the upstream TERMUX_LICENSE.md; the surrounding Termux application code is
 GPLv3 and is not used here.
 
 - <https://www.apache.org/licenses/LICENSE-2.0>
+
+---
+
+# Bundled Android fonts
+
+The Android client under mobile2/ bundles two fonts so terminal text and
+symbols render consistently instead of depending on what each device ships:
+
+- JetBrains Mono Regular, <https://github.com/JetBrains/JetBrainsMono>
+- Noto Sans Symbols 2 Regular, <https://github.com/notofonts/noto-fonts>
+
+Both families are distributed under the SIL Open Font License, Version 1.1.
+The bundled files are unmodified copies of the upstream releases.
+
+- <https://openfontlicense.org>

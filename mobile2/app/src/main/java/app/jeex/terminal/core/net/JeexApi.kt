@@ -240,6 +240,22 @@ class JeexApi(val auth: AuthStore) {
     suspend fun aiInfo(sessionId: String): AiInfo =
         decode(raw("/api/sessions/$sessionId/ai-conversation", "GET"))
 
+    suspend fun aiInteraction(sessionId: String): app.jeex.terminal.core.model.AiTerminalInteraction =
+        decode(raw("/api/sessions/$sessionId/ai-conversation/interaction", "GET"))
+
+    suspend fun aiInteractionReply(sessionId: String, snapshot: app.jeex.terminal.core.model.AiTerminalInteraction, action: String) {
+        raw("/api/sessions/$sessionId/ai-conversation/interaction", "POST",
+            encode(app.jeex.terminal.core.model.AiTerminalReply(snapshot.requestID, snapshot.fingerprint, action)))
+    }
+
+    suspend fun aiLaunchTools(hostId: String): List<app.jeex.terminal.core.model.AiLaunchTool> =
+        decode<app.jeex.terminal.core.model.AiLaunchTools>(raw("/api/hosts/$hostId/ai-tools", "GET")).tools
+
+    suspend fun aiLaunch(sessionId: String, cli: String, directory: String) {
+        raw("/api/sessions/$sessionId/ai-conversation/start", "POST",
+            encode(app.jeex.terminal.core.model.AiLaunchRequest(cli, directory)))
+    }
+
     suspend fun aiTranscript(
         sessionId: String,
         since: String = "",

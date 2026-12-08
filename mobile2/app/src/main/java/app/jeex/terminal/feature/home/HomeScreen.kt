@@ -37,15 +37,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.feature.ai.AiScreen
+import app.jeex.terminal.feature.ai.AiBinding
+import app.jeex.terminal.feature.ai.AiBindingStore
+import app.jeex.terminal.feature.ai.AiSessionCreateScreen
+import app.jeex.terminal.ui.ErrorBlock
+import app.jeex.terminal.ui.LoadingBlock
+import kotlinx.coroutines.CancellationException
 import app.jeex.terminal.feature.hosts.HostsScreen
 import app.jeex.terminal.feature.sessions.SessionListScreen
 import app.jeex.terminal.feature.settings.SettingsScreen
+import app.jeex.terminal.ui.theme.AppBackgroundState
+import app.jeex.terminal.ui.theme.LocalAppBackground
 import app.jeex.terminal.ui.theme.ThemeMode
+import app.jeex.terminal.ui.theme.ThemePalette
 
 private enum class HomeTab(val label: String, val icon: ImageVector) {
     Sessions("会话", Icons.Rounded.Chat),
@@ -64,23 +75,47 @@ fun HomeScreen(
     onSignedOut: () -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    themePalette: ThemePalette,
+    onThemePaletteChange: (ThemePalette) -> Unit,
+    appBackground: AppBackgroundState,
+    onAppBackgroundChange: (AppBackgroundState) -> Unit,
 ) {
     var selected by rememberSaveable { mutableStateOf(HomeTab.Sessions.name) }
     val tab = HomeTab.entries.firstOrNull { it.name == selected } ?: HomeTab.Sessions
     val conversation = tab == HomeTab.Ai
     val visited = remember { mutableStateListOf(tab) }
+    val context = LocalContext.current
+    var creating by remember { mutableStateOf(false) }
+    var createHosts by remember { mutableStateOf<List<Host>?>(null) }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var createRefresh by remember { mutableStateOf(0) }
+    var sessionRefresh by remember { mutableStateOf(0) }
+    var openAiSession by remember { mutableStateOf<SessionRecord?>(null) }
+    LaunchedEffect(creating, createRefresh) {
+        if (creating) {
+            createHosts = null
+            createError = null
+            try { createHosts = api.hosts() }
+            catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                createError = failure.message ?: "读取主机失败"
+            }
+        }
+    }
     LaunchedEffect(tab) {
         if (tab !in visited) visited.add(tab)
     }
 
     // The AI conversation is a full-screen surface: system back returns to the
     // session list instead of leaving the app.
-    BackHandler(enabled = visible && conversation) { selected = HomeTab.Sessions.name }
+    BackHandler(enabled = visible && conversation && !creating) { selected = HomeTab.Sessions.name }
+    BackHandler(enabled = creating) { creating = false; sessionRefresh++ }
 
+    val hasBackgroundImage = LocalAppBackground.current.hasImage
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(if (hasBackgroundImage) Color.Transparent else MaterialTheme.colorScheme.background)
             .navigationBarsPadding(),
     ) {
         // Keep every tab clear of the floating bar instead of drawing under it.
@@ -88,7 +123,7 @@ fun HomeScreen(
         // avoiding full tree recreation and redundant reloads on tab switch.
         Box(Modifier.fillMaxSize().padding(bottom = if (conversation) 0.dp else 84.dp)) {
             visited.forEach { entry ->
-                val active = tab == entry
+                val active = tab == entry && !creating
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -107,12 +142,17 @@ fun HomeScreen(
                             onOpenSession = onOpenSession,
                             onOpenFiles = onOpenFiles,
                             onSignedOut = onSignedOut,
+                            onCreateAiSession = { creating = true },
+                            refreshKey = sessionRefresh,
                         )
 
                         HomeTab.Ai -> AiScreen(
                             api = api,
                             active = visible && active,
+                            onOpenTerminal = onOpenSession,
                             onBack = { selected = HomeTab.Sessions.name },
+                            openSession = openAiSession,
+                            onCreateSession = { creating = true },
                         )
 
                         HomeTab.Hosts -> HostsScreen(
@@ -127,13 +167,17 @@ fun HomeScreen(
                             onSignedOut = onSignedOut,
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
+                            themePalette = themePalette,
+                            onThemePaletteChange = onThemePaletteChange,
+                            appBackground = appBackground,
+                            onAppBackgroundChange = onAppBackgroundChange,
                         )
                     }
                 }
             }
         }
 
-        if (!conversation) {
+        if (!conversation && !creating) {
             FloatingTabBar(
                 tab = tab,
                 onSelect = { selected = it.name },
@@ -141,6 +185,33 @@ fun HomeScreen(
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             )
+        }
+        if (creating) {
+            Surface(Modifier.fillMaxSize()) {
+                when {
+                    createError != null -> ErrorBlock(createError.orEmpty()) { createRefresh++ }
+                    createHosts == null -> LoadingBlock("正在读取主机")
+                    else -> AiSessionCreateScreen(
+                        api = api,
+                        hosts = createHosts.orEmpty(),
+                        onBack = { creating = false; sessionRefresh++ },
+                        onOpenTerminal = { session -> creating = false; sessionRefresh++; onOpenSession(session) },
+                        onCreated = { session, host, info ->
+                            val now = System.currentTimeMillis()
+                            AiBindingStore(context, api.json, api.auth).upsert(AiBinding(
+                                sessionId = session.id, hostId = host.id,
+                                hostName = host.name.ifBlank { host.address }, title = session.name,
+                                cli = info.cli, label = info.label, directory = info.directory,
+                                boundAt = now, lastUsedAt = now,
+                            ))
+                            openAiSession = session
+                            sessionRefresh++
+                            creating = false
+                            selected = HomeTab.Ai.name
+                        },
+                    )
+                }
+            }
         }
     }
 }

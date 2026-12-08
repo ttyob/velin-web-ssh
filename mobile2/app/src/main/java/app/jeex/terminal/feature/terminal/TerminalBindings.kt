@@ -31,6 +31,8 @@ class TerminalBindings(private val context: Context) :
     var onTapped: () -> Unit = {}
     var onScreenUpdate: () -> Unit = {}
     var onCopyModeChanged: (Boolean) -> Unit = {}
+    var readCtrlDown: () -> Boolean = { false }
+    var onCtrlConsumed: () -> Unit = {}
 
     private val clipboard: ClipboardManager?
         get() = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -139,7 +141,11 @@ class TerminalBindings(private val context: Context) :
 
     override fun onLongPress(event: MotionEvent?): Boolean = false
 
-    override fun readControlKey(): Boolean = false
+    override fun readControlKey(): Boolean {
+        val active = readCtrlDown()
+        if (active) onCtrlConsumed()
+        return active
+    }
 
     override fun readAltKey(): Boolean = false
 

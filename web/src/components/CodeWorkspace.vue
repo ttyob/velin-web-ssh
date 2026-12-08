@@ -959,7 +959,7 @@ async function commit(action: CommitAction = "commit") {
   const success = action === "push" ? "提交已创建并推送" : action === "sync" ? "提交已创建并同步" : "提交已创建";
   let pulledLatest = false;
   await gitOperation(`commit-${action}`, async () => {
-    if (gitStatus.value?.tracking) {
+    if (action === "sync" && gitStatus.value?.tracking) {
       gitProgress.value = "正在检查远程是否有更新…";
       const remote = gitStatus.value.tracking.split("/", 1)[0];
       await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程是否有更新…");
@@ -1004,12 +1004,12 @@ const commitPrimaryLabel = computed(() => {
   return "提交中…";
 });
 const commitPrimaryHint = computed(() => {
-  if (gitStatus.value?.behind) return "本地分支落后 " + gitStatus.value.behind + " 个提交，提交前会先提示拉取最新代码";
+  if (gitStatus.value?.behind && commitPrimaryAction.value !== "commit") return "本地分支落后 " + gitStatus.value.behind + " 个提交，推送前需要合并远端更新";
   const scope = commitScope.value === 'staged' ? "提交 " + stagedChanges.value.length + " 个已暂存文件" : "暂存全部 " + changes.value.length + " 个更改并提交";
   if (!gitStatus.value?.tracking) return scope + (commitPrimaryAction.value === "commit" ? "；当前分支没有上游，可在下拉中选择“提交并推送”发布分支" : "，并自动发布到远程分支");
   return scope + (commitPrimaryAction.value === "push" ? "，完成后推送到上游" : commitPrimaryAction.value === "sync" ? "，完成后先拉取再推送" : "，仅创建提交");
 });
-const commitActionsDisabled = computed(() => !commitCandidates.value.length || !commitMessage.value.trim() || !!conflicts.value.length || !!gitBusy.value || !!fullGitBusy.value || !!fileMutationBusy.value || gitLoading.value || (gitStatus.value?.behind || 0) > 0);
+const commitActionsDisabled = computed(() => !commitCandidates.value.length || !commitMessage.value.trim() || !!conflicts.value.length || !!gitBusy.value || !!fullGitBusy.value || !!fileMutationBusy.value || gitLoading.value);
 function syncRemoteName() {
   const names = workspaceRemotes.value.map(remote => remote.name);
   return names.includes("origin") ? "origin" : names[0] || "origin";

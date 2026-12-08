@@ -140,6 +140,9 @@ public final class TerminalView extends View {
                     // which we do not do for touch input, only mouse in onTouchEvent().
                     sendMouseEventCode(e, TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, true);
                 } else {
+                    if (mCanvasPanListener != null && mCanvasPanListener.onPan(distanceX, distanceY)) {
+                        return true;
+                    }
                     scrolledWithFinger = true;
                     distanceY += mScrollRemainder;
                     int deltaRows = (int) (distanceY / mRenderer.mFontLineSpacing);
@@ -522,8 +525,38 @@ public final class TerminalView extends View {
         mEmulator.sendMouseEvent(button, x, y, pressed);
     }
 
+    /** Optional hook allowing the host to pan a zoomed virtual-wide canvas. */
+    public interface OnCanvasPanListener {
+        boolean onPan(float distanceX, float distanceY);
+    }
+
+    private OnCanvasPanListener mCanvasPanListener;
+
+    public void setOnCanvasPanListener(OnCanvasPanListener listener) {
+        mCanvasPanListener = listener;
+    }
+
+    public float getCharacterWidth() {
+        return mRenderer == null ? 0f : mRenderer.mFontWidth;
+    }
+
+    /** Optional hook allowing the host to route vertical scrolls to tmux or full-screen TUIs. */
+    public interface OnRemoteScrollListener {
+        boolean onScroll(int rowsDown);
+    }
+
+    private OnRemoteScrollListener mRemoteScrollListener;
+
+    public void setOnRemoteScrollListener(OnRemoteScrollListener listener) {
+        mRemoteScrollListener = listener;
+    }
+
     /** Perform a scroll, either from dragging the screen or by scrolling a mouse wheel. */
     void doScroll(MotionEvent event, int rowsDown) {
+        if (rowsDown == 0) return;
+        if (mRemoteScrollListener != null && mRemoteScrollListener.onScroll(rowsDown)) {
+            return;
+        }
         boolean up = rowsDown < 0;
         int amount = Math.abs(rowsDown);
         for (int i = 0; i < amount; i++) {

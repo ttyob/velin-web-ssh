@@ -25,8 +25,4 @@ dist/fnos/
 /velin
 /build/bin/
 /desktop/wailsjs/
-mobile/app/.config/
-mobile/app/.flutter
 .well-known/acme-challenge/
-mobile/app/assets/terminal/
-mobile/terminal/node_modules/

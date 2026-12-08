@@ -1,7 +1,18 @@
 package app.jeex.terminal.feature.ai
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -43,19 +54,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -76,7 +90,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,7 +110,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -128,6 +143,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 
 // Keeps the chosen conversation across tab switches; the screen itself is
@@ -138,7 +154,14 @@ private val aiSendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.imme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
+fun AiScreen(
+    api: JeexApi,
+    active: Boolean = true,
+    onOpenTerminal: ((SessionRecord) -> Unit)? = null,
+    onBack: () -> Unit,
+    openSession: SessionRecord? = null,
+    onCreateSession: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
     var bindings by remember { mutableStateOf(store.load()) }
@@ -155,6 +178,16 @@ fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
     var chromeVisible by remember { mutableStateOf(true) }
     var inForeground by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(openSession?.id) {
+        openSession?.let { session ->
+            bindings = store.load()
+            sessions = sessions.filterNot { it.id == session.id } + session
+            currentId = session.id
+            showBind = false
+            refreshKey++
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -243,6 +276,7 @@ fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
                         boundCount = bindings.size,
                         onBack = onBack,
                         onRefresh = { refreshKey++ },
+                        onCreate = onCreateSession,
                     )
                 } else {
                     AnimatedVisibility(
@@ -265,8 +299,12 @@ fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
                                 switchOpen = false
                                 showBind = true
                             },
+                            onOpenTerminal = selected?.let { sess ->
+                                onOpenTerminal?.let { opener -> { opener(sess) } }
+                            },
                             onRefresh = { refreshKey++ },
                             onBack = onBack,
+                            onCreate = onCreateSession,
                         )
                     }
                 }
@@ -331,6 +369,7 @@ fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
                     active = active && inForeground,
                     chromeVisible = chromeVisible,
                     onChromeVisibilityChange = { chromeVisible = it },
+                    onOpenTerminal = onOpenTerminal?.let { open -> { open(selected) } },
                 )
             }
         }
@@ -339,7 +378,7 @@ fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BindingTopBar(boundCount: Int, onBack: () -> Unit, onRefresh: () -> Unit) {
+private fun BindingTopBar(boundCount: Int, onBack: () -> Unit, onRefresh: () -> Unit, onCreate: (() -> Unit)? = null) {
     TopAppBar(
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
@@ -364,6 +403,9 @@ private fun BindingTopBar(boundCount: Int, onBack: () -> Unit, onRefresh: () -> 
             }
         },
         actions = {
+            onCreate?.let { create -> IconButton(onClick = create) {
+                Icon(Icons.Rounded.Add, contentDescription = "新建 AI 会话")
+            } }
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "刷新会话")
             }
@@ -382,8 +424,10 @@ private fun ConversationTopBar(
     onSwitchOpen: (Boolean) -> Unit,
     onSelect: (String) -> Unit,
     onManage: () -> Unit,
+    onOpenTerminal: (() -> Unit)? = null,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    onCreate: (() -> Unit)? = null,
 ) {
     TopAppBar(
         windowInsets = WindowInsets(0, 0, 0, 0),
@@ -407,6 +451,9 @@ private fun ConversationTopBar(
             }
         },
         actions = {
+            onCreate?.let { create -> IconButton(onClick = create) {
+                Icon(Icons.Rounded.Add, contentDescription = "新建 AI 会话")
+            } }
             Box {
                 IconButton(
                     onClick = { onSwitchOpen(true) },
@@ -461,6 +508,11 @@ private fun ConversationTopBar(
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         onClick = onManage,
                     )
+                }
+            }
+            if (onOpenTerminal != null) {
+                IconButton(onClick = onOpenTerminal) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = "打开终端")
                 }
             }
             IconButton(onClick = onRefresh) {
@@ -521,15 +573,13 @@ private fun AiConversation(
     active: Boolean,
     chromeVisible: Boolean,
     onChromeVisibilityChange: (Boolean) -> Unit,
+    onOpenTerminal: (() -> Unit)? = null,
 ) {
     val sessionId = session.id
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
-    val enterPrefs = remember {
-        context.getSharedPreferences("jeex_terminal", Context.MODE_PRIVATE)
-    }
 
     var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
@@ -540,19 +590,19 @@ private fun AiConversation(
     var signature by remember(sessionId) { mutableStateOf("") }
     var after by remember(sessionId) { mutableStateOf("") }
     var record by remember(sessionId) { mutableStateOf("") }
-    var enterSends by remember(sessionId) {
-        mutableStateOf(enterPrefs.getBoolean("aiEnterSends", true))
-    }
     var pollTick by remember(sessionId) { mutableStateOf(0) }
     var lastSentAt by remember(sessionId) { mutableStateOf(0L) }
     var localSeq by remember(sessionId) { mutableStateOf(0) }
     var runningSince by remember(sessionId) { mutableStateOf(0L) }
     var pendingSend by remember(sessionId) { mutableStateOf(false) }
+    var pendingSendIsSlash by remember(sessionId) { mutableStateOf(false) }
     // A running CLI writes its resume record with the first prompt, so a bound
     // conversation without a record yet is empty rather than unavailable.
     var pendingTranscript by remember(sessionId) { mutableStateOf(false) }
     var lastRestoreAt by remember(sessionId) { mutableStateOf(0L) }
     var restoreTries by remember(sessionId) { mutableStateOf(0) }
+    var wsFallback by remember(sessionId) { mutableStateOf(false) }
+    var wsSocket by remember(sessionId) { mutableStateOf<AiConversationSocket?>(null) }
     var controls by remember(sessionId) { mutableStateOf<AiControls?>(null) }
     var controlsOpen by remember(sessionId) { mutableStateOf(false) }
     var controlsLoading by remember(sessionId) { mutableStateOf(false) }
@@ -565,14 +615,14 @@ private fun AiConversation(
     var appliedEffort by remember(sessionId) { mutableStateOf("") }
     var appliedAt by remember(sessionId) { mutableStateOf(0L) }
 
+    val confirmation = rememberAiTerminalConfirmation(api, sessionId, info?.cli.orEmpty(), active) {
+        wsSocket?.nudgeSync()
+        pollTick++
+    }
+
     // A delivered message whose turn start the CLI has not logged yet is still
     // an active turn; without it the composer would look idle right after send.
-    val effectiveTurnState = when {
-        turnState == "running" || pendingSend -> "running"
-        turnState == "awaiting_input" -> "awaiting_input"
-        messages.isNotEmpty() -> "idle"
-        else -> ""
-    }
+    val effectiveTurnState = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty())
 
     LaunchedEffect(effectiveTurnState) {
         if (effectiveTurnState == "running") {
@@ -582,9 +632,30 @@ private fun AiConversation(
         }
     }
 
+    LaunchedEffect(pendingSend, pendingSendIsSlash, lastSentAt) {
+        if (pendingSend && pendingSendIsSlash && lastSentAt > 0L) {
+            delay(3_500L)
+            if (pendingSend && pendingSendIsSlash && turnState != "running") {
+                pendingSend = false
+                pendingSendIsSlash = false
+            }
+        }
+    }
+
     suspend fun applyStream(stream: AiStream) {
-        // The server reports the CLI's live turn boundary on every poll, so the
-        // badge follows Codex / Claude even when no message changed.
+        // The server reports the CLI's live turn boundary on every push, so the
+        // badge follows Codex / Claude / Antigravity even when no message changed.
+        if (stream.cli.isNotEmpty() && (info?.available != true || info?.cli != stream.cli)) {
+            info = AiInfo(
+                available = true,
+                cli = stream.cli,
+                label = stream.label,
+                directory = stream.directory,
+                inputAvailable = true,
+                supportsFiles = true,
+                sessionDetected = true,
+            )
+        }
         if (signature != stream.signature) signature = stream.signature
         if (record != stream.record) record = stream.record
         if (turnState != stream.turnState) turnState = stream.turnState
@@ -600,7 +671,7 @@ private fun AiConversation(
         }
         if (stream.changed) {
             val currentMessages = messages
-            val (merged, hasNewAssistant) = withContext(Dispatchers.Default) {
+            val (merged, hasNewAssistant, userEchoed) = withContext(Dispatchers.Default) {
                 val previousAssistant = if (pendingSend) {
                     currentMessages
                         .filter { it.role.equals("assistant", ignoreCase = true) }
@@ -608,31 +679,125 @@ private fun AiConversation(
                 } else {
                     emptySet()
                 }
+                val hadPendingLocal = pendingSend && currentMessages.any { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
                 val result = mergeAiTranscript(currentMessages, stream)
                 val replied = pendingSend && result.messages.any {
                     it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
                 }
-                result to replied
+                val echoed = hadPendingLocal && result.messages.none { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+                Triple(result, replied, echoed)
             }
             messages = merged.messages
             if (merged.lastTranscriptId.isNotEmpty() && after != merged.lastTranscriptId) {
                 after = merged.lastTranscriptId
             }
-            if (stream.turnState == "running" || hasNewAssistant) {
+            if (stream.turnState == "running" || hasNewAssistant || (userEchoed && stream.turnState == "idle")) {
                 pendingSend = false
+                pendingSendIsSlash = false
             }
         } else if (stream.turnState == "running") {
             pendingSend = false
+            pendingSendIsSlash = false
         }
+        if (pendingSend && pendingSendIsSlash && stream.turnState == "idle" &&
+            lastSentAt > 0L && System.currentTimeMillis() - lastSentAt >= 3_000L
+        ) {
+            pendingSend = false
+            pendingSendIsSlash = false
+        }
+        wsSocket?.updateCursors(signature, after, record)
     }
 
     ObserveNetworkRecovery(enabled = active) {
         error = null
-        pollTick++
+        if (!wsFallback) {
+            wsSocket?.ensureConnected(force = true)
+        } else {
+            pollTick++
+        }
     }
 
-    LaunchedEffect(sessionId, pollTick, active) {
-        if (!active) return@LaunchedEffect
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, sessionId, active, wsFallback) {
+        if (!active || wsFallback) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                wsSocket?.ensureConnected(force = false)
+                wsSocket?.nudgeSync()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(sessionId, active, wsFallback) {
+        if (!active || wsFallback) {
+            wsSocket = null
+            return@DisposableEffect onDispose {}
+        }
+        val socket = AiConversationSocket(
+            api = api,
+            sessionId = sessionId,
+            listener = object : AiConversationSocket.Listener {
+                override fun onStream(stream: AiStream) {
+                    scope.launch {
+                        applyStream(stream)
+                        error = null
+                        loading = false
+                    }
+                }
+
+                override fun onStatus(nextInfo: AiInfo) {
+                    scope.launch {
+                        info = nextInfo
+                        error = null
+                        loading = false
+                    }
+                }
+
+                override fun onError(code: String, message: String) {
+                    scope.launch {
+                        if (message.isNotBlank()) error = message
+                        loading = false
+                    }
+                }
+
+                override fun onNeedRestore() {
+                    scope.launch {
+                        if (System.currentTimeMillis() - lastRestoreAt > 5_000) {
+                            lastRestoreAt = System.currentTimeMillis()
+                            restoreTries += 1
+                            runCatching {
+                                api.restoreSession(sessionId)
+                                error = null
+                                wsSocket?.ensureConnected(force = true)
+                            }.onFailure { failure ->
+                                error = failure.message ?: "恢复终端会话失败"
+                            }
+                        }
+                        loading = false
+                    }
+                }
+
+                override fun onFallbackToPolling() {
+                    scope.launch {
+                        wsFallback = true
+                    }
+                }
+            },
+        )
+        wsSocket = socket
+        socket.start(since = signature, after = after, record = record)
+        onDispose {
+            socket.stop()
+            if (wsSocket === socket) wsSocket = null
+        }
+    }
+
+    // Legacy HTTP polling fallback used only if the server does not expose
+    // /ws/sessions/{id}/ai-conversation.
+    LaunchedEffect(sessionId, pollTick, active, wsFallback) {
+        if (!active || !wsFallback) return@LaunchedEffect
         error = null
         while (isActive) {
             try {
@@ -737,6 +902,7 @@ private fun AiConversation(
                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "已请求压缩上下文", Toast.LENGTH_SHORT).show()
+                    wsSocket?.nudgeSync()
                 }
                 controlsError = null
             } catch (failure: Exception) {
@@ -767,12 +933,32 @@ private fun AiConversation(
     // first visible row by itself; programmatic scrolling does the same. Both
     // must stay out of the gesture detector.
     val quietUntil = remember { longArrayOf(0L) }
+    var initialScrollDone by remember(sessionId) { mutableStateOf(false) }
+    var forceScrollBottom by remember(sessionId) { mutableStateOf(false) }
+    val atBottom by remember(listState) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val total = layout.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 2
+            }
+        }
+    }
 
-    LaunchedEffect(messages.size, effectiveTurnState) {
+    LaunchedEffect(messages.size, effectiveTurnState, forceScrollBottom) {
         val extra = if (effectiveTurnState == "running") 1 else 0
-        if (messages.isNotEmpty() || extra > 0) {
+        val count = messages.size + extra
+        if (count > 0 && (!initialScrollDone || atBottom || forceScrollBottom)) {
             quietUntil[0] = System.currentTimeMillis() + 800L
-            listState.animateScrollToItem(messages.size + extra - 1)
+            if (!initialScrollDone) {
+                listState.scrollToItem(count - 1)
+                initialScrollDone = true
+            } else {
+                listState.animateScrollToItem(count - 1)
+            }
+            forceScrollBottom = false
         }
     }
 
@@ -822,10 +1008,10 @@ private fun AiConversation(
         }
     }
 
-    val inputEnabled = info?.available == true && info?.inputAvailable != false
+    val inputEnabled = info?.available == true && info?.inputAvailable != false && !confirmation.waiting
     val unavailable = when {
         info?.available == false && info?.cli == "agy" ->
-            "无法确认 Antigravity 的会话记录；审批选择请在终端页完成"
+            "无法确认 Antigravity 的会话记录"
         info?.available == false ->
             info?.reason?.takeIf { it.isNotBlank() } ?: "当前会话没有可用的 AI 对话"
         messages.isEmpty() && error != null -> error
@@ -840,6 +1026,8 @@ private fun AiConversation(
         val localId = LOCAL_AI_MESSAGE_PREFIX + localSeq
         messages = messages + AiMessage(id = localId, role = "user", content = text)
         pendingSend = true
+        pendingSendIsSlash = text.startsWith("/")
+        forceScrollBottom = true
         // The request outlives this screen so leaving mid-send never loses the
         // message; the next entry re-reads the transcript from the server.
         aiSendScope.launch {
@@ -848,10 +1036,15 @@ private fun AiConversation(
                 // Keep the cursors: the next poll asks only for what the CLI
                 // appended instead of downloading the whole history again.
                 lastSentAt = System.currentTimeMillis()
-                pollTick++
+                if (!wsFallback) {
+                    wsSocket?.nudgeSync()
+                } else {
+                    pollTick++
+                }
             } catch (failure: Exception) {
                 error = failure.message
                 pendingSend = false
+                pendingSendIsSlash = false
                 messages = messages.filterNot { it.id == localId }
                 onRestoreDraft(text)
             } finally {
@@ -880,6 +1073,7 @@ private fun AiConversation(
             info = info,
             turnState = effectiveTurnState,
             runningSince = runningSince,
+            onConfirmation = if (supportsAiTerminalConfirmation(cli)) { { confirmation.open() } } else null,
         )
 
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -934,6 +1128,45 @@ private fun AiConversation(
                     }
                 }
             }
+
+            if (!atBottom && messages.isNotEmpty()) {
+                Surface(
+                    onClick = {
+                        val extra = if (effectiveTurnState == "running") 1 else 0
+                        val target = (messages.size + extra - 1).coerceAtLeast(0)
+                        quietUntil[0] = System.currentTimeMillis() + 800L
+                        scope.launch { listState.animateScrollToItem(target) }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 14.dp, bottom = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ArrowDownward,
+                            contentDescription = "回到底部",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "回到底部",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
         }
 
         if (error != null && messages.isNotEmpty()) {
@@ -955,9 +1188,11 @@ private fun AiConversation(
             scope.launch {
                 try {
                     api.aiInterrupt(sessionId)
-                    // The cancel request releases the local guard; the next poll
+                    // The cancel request releases the local guard; the next push
                     // confirms the CLI's own boundary.
                     pendingSend = false
+                    pendingSendIsSlash = false
+                    wsSocket?.nudgeSync()
                 } catch (failure: Exception) {
                     error = failure.message
                 }
@@ -965,16 +1200,14 @@ private fun AiConversation(
         }
 
         Composer(
+            api = api,
+            hostId = session.hostId,
             sessionId = sessionId,
             enabled = inputEnabled,
             running = effectiveTurnState == "running",
             sending = sending,
-            enterSends = enterSends,
-            onToggleEnterSends = {
-                enterSends = !enterSends
-                enterPrefs.edit().putBoolean("aiEnterSends", enterSends).apply()
-            },
             placeholder = when {
+                confirmation.waiting -> "等待终端确认"
                 !inputEnabled -> "当前会话不可输入"
                 effectiveTurnState == "running" -> "先写下一条需求…"
                 else -> "输入需求…"
@@ -987,12 +1220,14 @@ private fun AiConversation(
         )
     }
 
+    if (active) AiTerminalConfirmationDialog(confirmation, onOpenTerminal)
+
     if (controlsOpen) {
         AiControlsSheet(
             controls = controls,
             loading = controlsLoading,
             error = controlsError,
-            running = effectiveTurnState == "running",
+            running = effectiveTurnState == "running" || confirmation.waiting,
             busy = controlBusy,
             onDismiss = { controlsOpen = false },
             onReload = { reloadControls() },
@@ -1025,6 +1260,7 @@ private fun ConversationHeader(
     info: AiInfo?,
     turnState: String,
     runningSince: Long,
+    onConfirmation: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -1061,6 +1297,11 @@ private fun ConversationHeader(
             }
         }
         TurnBadge(turnState = turnState, runningSince = runningSince)
+        onConfirmation?.let { open ->
+            IconButton(onClick = open) {
+                Icon(Icons.Rounded.Terminal, contentDescription = "终端确认", modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 
@@ -1095,14 +1336,21 @@ private fun ConversationNotice(title: String, message: String, cli: String) {
     }
 }
 
+private data class UploadedAttachment(
+    val id: String,
+    val label: String,
+    val remotePath: String,
+    val isImage: Boolean,
+)
+
 @Composable
 private fun Composer(
+    api: JeexApi,
+    hostId: String,
     sessionId: String,
     enabled: Boolean,
     running: Boolean,
     sending: Boolean,
-    enterSends: Boolean,
-    onToggleEnterSends: () -> Unit,
     placeholder: String,
     controls: AiControls?,
     fallbackModel: String,
@@ -1110,16 +1358,105 @@ private fun Composer(
     onStop: () -> Unit,
     onSend: (String, (String) -> Unit) -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var value by remember(sessionId) { mutableStateOf("") }
+    val attachments = remember(sessionId) { mutableStateListOf<UploadedAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
+    var uploading by remember(sessionId) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
 
-    fun pasteText() {
-        val text = clipboard.getText()?.text
-        if (text.isNullOrBlank()) return
-        value = if (value.isBlank()) text else value.trimEnd() + "\n" + text
+    fun addAttachment(label: String, remotePath: String, isImage: Boolean) {
+        attachments.add(
+            UploadedAttachment(
+                id = remotePath + "#" + System.nanoTime(),
+                label = label,
+                remotePath = remotePath,
+                isImage = isImage,
+            ),
+        )
+    }
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploading = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it)
+                    } ?: throw IllegalStateException("无法读取图片")
+                    val maxSide = 2048
+                    val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+                    val scaled = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width * scale).toInt().coerceAtLeast(1),
+                            (bitmap.height * scale).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else {
+                        bitmap
+                    }
+                    try {
+                        ByteArrayOutputStream().use { out ->
+                            scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            out.toByteArray()
+                        }
+                    } finally {
+                        if (scaled !== bitmap) scaled.recycle()
+                        bitmap.recycle()
+                    }
+                }
+                if (bytes.size > 25 * 1024 * 1024) {
+                    throw IllegalStateException("图片超过 25 MB，请先裁剪")
+                }
+                val ts = System.currentTimeMillis()
+                val remotePath = "/tmp/jeex-image-$ts.png"
+                api.sftpUpload(hostId, remotePath, bytes, sessionId)
+                addAttachment("图片 " + (attachments.count { it.isImage } + 1) + ".png", remotePath, true)
+                Toast.makeText(context, "图片已上传", Toast.LENGTH_SHORT).show()
+            } catch (failure: Exception) {
+                Toast.makeText(
+                    context,
+                    failure.message ?: "图片上传失败",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    val pickAttachment = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploading = true
+            try {
+                val displayName = queryAttachmentName(context, uri)
+                val safeName = sanitizeAttachmentName(displayName)
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("无法读取附件")
+                }
+                if (bytes.size > 25 * 1024 * 1024) {
+                    throw IllegalStateException("附件超过 25 MB")
+                }
+                val remotePath = "/tmp/jeex-file-" + System.currentTimeMillis() + "-" + safeName
+                api.sftpUpload(hostId, remotePath, bytes, sessionId)
+                addAttachment(displayName, remotePath, false)
+                Toast.makeText(context, "已上传 " + displayName, Toast.LENGTH_SHORT).show()
+            } catch (failure: Exception) {
+                Toast.makeText(
+                    context,
+                    failure.message ?: "附件上传失败",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                uploading = false
+            }
+        }
     }
 
     fun submit() {
@@ -1131,12 +1468,23 @@ private fun Composer(
             notice = "当前任务仍在执行，草稿已保留"
             return
         }
-        if (value.isBlank() || sending) return
-        val pending = value
+        if ((value.isBlank() && attachments.isEmpty()) || sending || uploading) return
+        val draftText = value.trim()
+        val pendingFiles = attachments.toList()
+        val fileLines = pendingFiles.joinToString("\n") { item ->
+            if (item.remotePath.any { it.isWhitespace() }) "\"${item.remotePath}\"" else item.remotePath
+        }
+        val payload = when {
+            draftText.isEmpty() -> fileLines
+            fileLines.isEmpty() -> draftText
+            else -> "$draftText\n$fileLines"
+        }
         value = ""
+        attachments.clear()
         notice = null
-        onSend(pending) { failedText ->
-            if (value.isBlank()) value = failedText
+        onSend(payload) { _ ->
+            if (value.isBlank()) value = draftText
+            if (attachments.isEmpty()) attachments.addAll(pendingFiles)
         }
         // Sending must not steal focus: the keyboard stays up for the next turn.
         focusRequester.requestFocus()
@@ -1165,6 +1513,60 @@ private fun Composer(
             ),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (attachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        attachments.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                ),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                ) {
+                                    Icon(
+                                        if (item.isImage) Icons.Rounded.Image else Icons.Rounded.AttachFile,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp),
+                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .padding(start = 4.dp)
+                                            .size(20.dp)
+                                            .clickable { attachments.remove(item) },
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "移除附件",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 val inputStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface,
                     lineHeight = 22.sp,
@@ -1186,7 +1588,7 @@ private fun Composer(
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     maxLines = 5,
                     keyboardOptions = KeyboardOptions(
-                        imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
+                        imeAction = ImeAction.Send,
                     ),
                     keyboardActions = KeyboardActions(onSend = { submit() }),
                     decorationBox = { innerTextField ->
@@ -1216,18 +1618,26 @@ private fun Composer(
                 ) {
                     Box {
                         Surface(
-                            onClick = { attachOpen = true },
+                            onClick = { if (!uploading) attachOpen = true },
+                            enabled = enabled && !uploading,
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
                             modifier = Modifier.size(34.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "附件与输入设置",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp),
-                                )
+                                if (uploading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "上传图片或附件",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                             }
                         }
                         DropdownMenu(
@@ -1235,34 +1645,23 @@ private fun Composer(
                             onDismissRequest = { attachOpen = false },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("粘贴文字") },
+                                text = { Text("上传图片") },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.ContentPaste, contentDescription = null)
+                                    Icon(Icons.Rounded.Image, contentDescription = null)
                                 },
                                 onClick = {
                                     attachOpen = false
-                                    pasteText()
+                                    pickImage.launch("image/*")
                                 },
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (enterSends) {
-                                            "Enter 发送 · 点击改为换行"
-                                        } else {
-                                            "Enter 换行 · 点击改为发送"
-                                        },
-                                    )
-                                },
+                                text = { Text("上传附件") },
                                 leadingIcon = {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardReturn,
-                                        contentDescription = null,
-                                    )
+                                    Icon(Icons.Rounded.AttachFile, contentDescription = null)
                                 },
                                 onClick = {
                                     attachOpen = false
-                                    onToggleEnterSends()
+                                    pickAttachment.launch(arrayOf("*/*"))
                                 },
                             )
                         }
@@ -1295,7 +1694,7 @@ private fun Composer(
                             )
                         }
                     } else {
-                        val canSend = enabled && !sending && value.isNotBlank()
+                        val canSend = enabled && !sending && !uploading && (value.isNotBlank() || attachments.isNotEmpty())
                         FilledIconButton(
                             onClick = { submit() },
                             enabled = canSend,
@@ -1378,6 +1777,27 @@ private fun ComposerModelChip(
     }
 }
 
+private fun queryAttachmentName(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)?.trim().orEmpty()
+                        if (name.isNotEmpty()) return name
+                    }
+                }
+            }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "attachment.bin"
+}
+
+private fun sanitizeAttachmentName(name: String): String {
+    val cleaned = name.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_')
+    return cleaned.takeIf { it.isNotEmpty() }?.take(80) ?: "attachment.bin"
+}
+
 private fun aiSenderName(cli: String): String = when (cli.lowercase()) {
     "codex" -> "Codex"
     "claude" -> "Claude"
@@ -1385,11 +1805,68 @@ private fun aiSenderName(cli: String): String = when (cli.lowercase()) {
     else -> "AI"
 }
 
+private sealed interface MarkdownBlock {
+    data class TextBlock(val text: String) : MarkdownBlock
+    data class CodeBlock(val language: String, val code: String) : MarkdownBlock
+}
+
+private fun parseMarkdownBlocks(content: String): List<MarkdownBlock> {
+    if (!content.contains("```")) return listOf(MarkdownBlock.TextBlock(content))
+    val result = mutableListOf<MarkdownBlock>()
+    val lines = content.lines()
+    val textBuf = StringBuilder()
+    val codeBuf = StringBuilder()
+    var inCode = false
+    var codeLang = ""
+
+    fun flushText() {
+        val t = textBuf.toString().trim('\n')
+        if (t.isNotBlank()) result += MarkdownBlock.TextBlock(t)
+        textBuf.clear()
+    }
+
+    for (line in lines) {
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("```")) {
+            if (!inCode) {
+                flushText()
+                inCode = true
+                codeLang = trimmed.removePrefix("```").trim()
+                codeBuf.clear()
+            } else {
+                result += MarkdownBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd('\n'))
+                codeBuf.clear()
+                inCode = false
+                codeLang = ""
+            }
+        } else if (inCode) {
+            if (codeBuf.isNotEmpty()) codeBuf.append('\n')
+            codeBuf.append(line)
+        } else {
+            if (textBuf.isNotEmpty()) textBuf.append('\n')
+            textBuf.append(line)
+        }
+    }
+    if (inCode) {
+        result += MarkdownBlock.CodeBlock(codeLang, codeBuf.toString().trimEnd('\n'))
+    } else {
+        flushText()
+    }
+    return result.ifEmpty { listOf(MarkdownBlock.TextBlock(content)) }
+}
+
+private fun copyToSystemClipboard(context: Context, label: String, text: String, toastText: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
+}
+
 @Composable
 private fun MessageBubble(message: AiMessage, cli: String, senderFallback: String) {
+    val context = LocalContext.current
     val isUser = message.role.equals("user", ignoreCase = true)
-    val rendered = remember(message.content) { renderMarkdown(message.content) }
     if (isUser) {
+        val rendered = remember(message.content) { renderMarkdown(message.content) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -1413,6 +1890,7 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
             }
         }
     } else {
+        val blocks = remember(message.content) { parseMarkdownBlocks(message.content) }
         val displaySender = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
         }
@@ -1427,12 +1905,32 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                 }
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(
-                    text = displaySender,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 4.dp),
+                ) {
+                    Text(
+                        text = displaySender,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable {
+                                copyToSystemClipboard(context, "ai-reply", message.content, "已复制回复")
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            contentDescription = "复制回复",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
                     shape = RoundedCornerShape(
@@ -1448,12 +1946,91 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     SelectionContainer {
-                        Text(
-                            text = rendered,
-                            style = MaterialTheme.typography.bodyMedium,
-                            lineHeight = 21.sp,
+                        Column(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            blocks.forEach { block ->
+                                when (block) {
+                                    is MarkdownBlock.TextBlock -> {
+                                        val rendered = remember(block.text) { renderMarkdown(block.text) }
+                                        Text(
+                                            text = rendered,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            lineHeight = 21.sp,
+                                        )
+                                    }
+
+                                    is MarkdownBlock.CodeBlock -> {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                                            border = BorderStroke(
+                                                0.5.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            ),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(
+                                                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
+                                                        )
+                                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                ) {
+                                                    Text(
+                                                        text = block.language.ifBlank { "code" },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .clickable {
+                                                                copyToSystemClipboard(
+                                                                    context,
+                                                                    "code",
+                                                                    block.code,
+                                                                    "已复制代码",
+                                                                )
+                                                            }
+                                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.ContentCopy,
+                                                            contentDescription = "复制代码",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(12.dp),
+                                                        )
+                                                        Spacer(Modifier.width(3.dp))
+                                                        Text(
+                                                            text = "复制",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = block.code,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 18.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState())
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

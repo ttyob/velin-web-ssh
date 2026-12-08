@@ -63,7 +63,10 @@ fun SessionListScreen(
 ) {
     val viewModel: SessionsViewModel = viewModel(factory = SessionsViewModel.factory(api))
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val activeSessions = state.sessions.filter { it.isActive }.sortedByDescending { it.updatedAt }
+    val activeSessions = remember(state.sessions) {
+        state.sessions.filter { it.isActive }.sortedByDescending { it.updatedAt }
+    }
+    val hostsById = remember(state.hosts) { state.hosts.associateBy { it.id } }
 
     var showCreate by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SessionRecord?>(null) }
@@ -119,7 +122,7 @@ fun SessionListScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(activeSessions, key = { it.id }) { session ->
-                                val host = state.hosts.firstOrNull { it.id == session.hostId }
+                                val host = hostsById[session.hostId]
                                 SessionCard(
                                     session = session,
                                     host = host,

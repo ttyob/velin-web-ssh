@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
@@ -144,7 +145,9 @@ fun FilesScreen(
         return if (base.endsWith("/")) base + name else base + "/" + name
     }
 
-    val shown = if (showHidden) entries else entries.filterNot { it.name.startsWith(".") }
+    val shown = remember(entries, showHidden) {
+        if (showHidden) entries else entries.filterNot { it.name.startsWith(".") }
+    }
     val parent = parentOf(path)
 
     fun archive(entry: RemoteEntry, action: String) {
@@ -309,6 +312,9 @@ fun FilesScreen(
                                 },
                             )
                         }
+                    }
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭")
                     }
                 },
             )

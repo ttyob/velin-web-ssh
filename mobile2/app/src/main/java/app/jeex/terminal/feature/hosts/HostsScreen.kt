@@ -91,9 +91,13 @@ fun HostsScreen(
     LaunchedEffect(Unit) { load(initial = true) }
 
     var group by remember { mutableStateOf("") }
-    val groups = hosts.mapNotNull { it.groupName.trim().ifBlank { null } }.distinct()
+    val groups = remember(hosts) {
+        hosts.mapNotNull { it.groupName.trim().ifBlank { null } }.distinct()
+    }
     if (group.isNotEmpty() && group !in groups) group = ""
-    val shown = if (group.isEmpty()) hosts else hosts.filter { it.groupName == group }
+    val shown = remember(hosts, group) {
+        if (group.isEmpty()) hosts else hosts.filter { it.groupName == group }
+    }
 
     fun createSession(host: Host, mode: String) {
         if (busyHost != null) return

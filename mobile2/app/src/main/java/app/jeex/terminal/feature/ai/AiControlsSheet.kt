@@ -1,12 +1,11 @@
 package app.jeex.terminal.feature.ai
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,26 +15,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DonutLarge
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,9 +44,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.jeex.terminal.core.model.AiControls
@@ -196,7 +195,7 @@ private fun effortChoices(controls: AiControls): List<String> {
  * is forwarded to the server, which writes the matching slash command into the
  * terminal so the live process (not a copy) changes.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AiControlsSheet(
     controls: AiControls?,
@@ -216,37 +215,64 @@ internal fun AiControlsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        dragHandle = { BottomSheetDefaults.DragHandle() },
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                width = 36.dp,
+                height = 4.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 22.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("模型与推理", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = controls?.label?.takeIf { it.isNotBlank() } ?: "当前会话",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            ) {
+                Text(
+                    text = "模型与推理",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val badge = controls?.label?.takeIf { it.isNotBlank() }
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
-                if (busy.isNotEmpty()) {
+                Spacer(Modifier.weight(1f))
+                if (busy.isNotEmpty() || loading) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.padding(8.dp).size(16.dp),
                         strokeWidth = 2.dp,
                     )
                 } else {
-                    TextButton(onClick = onReload, enabled = !loading) {
+                    IconButton(
+                        onClick = onReload,
+                        modifier = Modifier.size(34.dp),
+                    ) {
                         Icon(
                             Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            contentDescription = "刷新",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("刷新")
                     }
                 }
             }
@@ -254,27 +280,27 @@ internal fun AiControlsSheet(
             if (running) {
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 ) {
                     Text(
-                        text = "任务正在执行，结束后才能切换模型或压缩上下文",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "任务执行中，结束后可切换模型或压缩上下文",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
             }
 
             when {
                 controls == null && loading -> Box(
-                    modifier = Modifier.fillMaxWidth().height(180.dp),
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(strokeWidth = 2.5.dp)
                 }
 
-                controls == null -> Column(Modifier.padding(top = 24.dp, bottom = 12.dp)) {
+                controls == null -> Column(Modifier.padding(top = 18.dp, bottom = 8.dp, start = 4.dp)) {
                     Text(
                         text = error?.takeIf { it.isNotBlank() } ?: "当前终端没有可切换的 AI 会话",
                         style = MaterialTheme.typography.bodyMedium,
@@ -287,55 +313,84 @@ internal fun AiControlsSheet(
 
                 else -> {
                     val thumbsEnabled = !running && busy.isEmpty()
-                    Spacer(Modifier.height(6.dp))
-                    SectionTitle(Icons.Rounded.Memory, "模型")
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 226.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+
+                    // Model card group
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            0.5.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(controls.models, key = { it.id }) { model ->
-                            ModelRow(
-                                model = model,
-                                selected = model.id == controls.model,
-                                enabled = thumbsEnabled,
-                                onClick = { onModel(model.id) },
+                        if (controls.models.isEmpty()) {
+                            Text(
+                                text = "未读取到模型列表，可直接在终端使用 /model",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp),
                             )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                            ) {
+                                itemsIndexed(controls.models, key = { _, it -> it.id }) { index, model ->
+                                    ModelRow(
+                                        model = model,
+                                        selected = model.id == controls.model,
+                                        enabled = thumbsEnabled,
+                                        onClick = { onModel(model.id) },
+                                    )
+                                    if (index < controls.models.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    if (controls.models.isEmpty()) {
-                        Text(
-                            text = "没有读取到模型列表，可直接在终端里使用 /model",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                    // Single-row segmented reasoning effort picker
+                    val choices = remember(controls.model, controls.models, controls.efforts) {
+                        effortChoices(controls)
+                    }
+                    if (choices.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "推理强度",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (controls.effort.isNotBlank()) {
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    text = aiEffortLabel(controls.effort),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        EffortSegmentedBar(
+                            choices = choices,
+                            selected = controls.effort,
+                            enabled = thumbsEnabled && controls.effortSupported,
+                            onSelect = onEffort,
                         )
                     }
 
-                    HorizontalDivider(Modifier.padding(vertical = 14.dp))
-                    SectionTitle(Icons.Rounded.Speed, "推理强度")
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        effortChoices(controls).forEach { level ->
-                            FilterChip(
-                                selected = controls.effort == level,
-                                onClick = { onEffort(level) },
-                                enabled = thumbsEnabled && controls.effortSupported,
-                                label = { Text(aiEffortLabel(level)) },
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (controls.effort.isBlank()) {
-                            "强度越高，思考越久；当前强度会在下一条消息生效"
-                        } else {
-                            "当前 " + aiEffortLabel(controls.effort) + "，强度越高思考越久"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    HorizontalDivider(Modifier.padding(vertical = 14.dp))
+                    // Compact single-card context usage & compact button
+                    Spacer(Modifier.height(14.dp))
                     ContextSection(
                         controls = controls,
                         enabled = thumbsEnabled,
@@ -343,12 +398,12 @@ internal fun AiControlsSheet(
                         onCompact = { confirmCompact = true },
                     )
 
-                    if (error != null && error.isNotBlank()) {
+                    if (!error.isNullOrBlank()) {
                         Text(
                             text = error,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 12.dp),
+                            modifier = Modifier.padding(top = 10.dp, start = 4.dp),
                         )
                     }
                 }
@@ -381,19 +436,55 @@ internal fun AiControlsSheet(
 }
 
 @Composable
-private fun SectionTitle(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    text: String,
+private fun EffortSegmentedBar(
+    choices: List<String>,
+    selected: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(text, style = MaterialTheme.typography.titleSmall)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            choices.forEach { level ->
+                val isSelected = selected == level
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        )
+                        .clickable(enabled = enabled) { onSelect(level) }
+                        .padding(vertical = 8.dp),
+                ) {
+                    Text(
+                        text = aiEffortLabel(level),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -405,63 +496,64 @@ private fun ModelRow(
     onClick: () -> Unit,
 ) {
     val background = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
     } else {
         Color.Transparent
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
             .background(background)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-            if (selected) {
-                Icon(
-                    Icons.Rounded.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
                 text = aiModelNiceName(model.id, model.name),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (model.id != model.name && model.id.isNotBlank()) {
-                Text(
-                    text = model.id,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
             if (model.detail.isNotBlank()) {
                 Text(
                     text = model.detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
                 )
             }
         }
-        val window = if (model.contextWindow > 0) model.contextWindow else 0
+        val window = if (model.contextWindow > 0) model.contextWindow else 0L
         if (window > 0) {
             Text(
                 text = formatTokens(window),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.width(10.dp))
+        }
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            if (selected) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -476,67 +568,104 @@ private fun ContextSection(
     val window = controls.window.takeIf { it > 0 }
         ?: controls.models.firstOrNull { it.id == controls.model }?.contextWindow
         ?: 0L
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            Icons.Rounded.DonutLarge,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text("上下文", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-        if (window > 0) {
-            val percent = controls.used * 100.0 / window
-            Text(
-                text = formatTokens(controls.used) + " / " + formatTokens(window) +
-                    "  ·  " + if (percent < 10) "%.1f%%".format(percent) else percent.roundToInt().toString() + "%",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-    if (window > 0) {
-        val fraction = (controls.used.toFloat() / window).coerceIn(0f, 1f)
-        LinearProgressIndicator(
-            progress = { fraction },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp)
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
-            color = when {
-                fraction >= 0.9f -> MaterialTheme.colorScheme.error
-                fraction >= 0.7f -> MaterialTheme.colorScheme.tertiary
-                else -> MaterialTheme.colorScheme.primary
-            },
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-            drawStopIndicator = {},
-        )
-    } else {
-        Text(
-            text = "发送第一条消息后开始统计上下文",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = "总结较早对话，释放窗口空间",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-        )
-        OutlinedButton(
-            onClick = onCompact,
-            enabled = enabled && controls.compactSupported && !busy,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
         ) {
-            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("压缩")
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.DonutLarge,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "上下文",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (window > 0) {
+                            val percent = controls.used * 100.0 / window
+                            formatTokens(controls.used) + " / " + formatTokens(window) + " · " +
+                                if (percent < 10) "%.1f%%".format(percent) else percent.roundToInt().toString() + "%"
+                        } else {
+                            "暂无统计"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (window > 0) {
+                    val fraction = (controls.used.toFloat() / window).coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 7.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = when {
+                            fraction >= 0.9f -> MaterialTheme.colorScheme.error
+                            fraction >= 0.7f -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        drawStopIndicator = {},
+                    )
+                }
+            }
+            val canCompact = enabled && controls.compactSupported && !busy
+            Surface(
+                onClick = onCompact,
+                enabled = canCompact,
+                shape = RoundedCornerShape(50),
+                color = if (canCompact) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Archive,
+                        contentDescription = null,
+                        tint = if (canCompact) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = if (busy) "压缩中" else "压缩",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (canCompact) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        },
+                    )
+                }
+            }
         }
     }
 }

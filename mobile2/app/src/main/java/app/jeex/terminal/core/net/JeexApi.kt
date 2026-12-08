@@ -184,6 +184,9 @@ class JeexApi(val auth: AuthStore) {
     private inline fun <reified T> encode(value: T): RequestBody =
         json.encodeToString(kotlinx.serialization.serializer<T>(), value).toRequestBody(jsonMedia)
 
+    private suspend inline fun <reified T> decode(text: String): T =
+        withContext(Dispatchers.Default) { json.decodeFromString<T>(text) }
+
     private fun emptyBody(): RequestBody = "{}".toRequestBody(jsonMedia)
 
     fun openWebSocket(path: String, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
@@ -205,10 +208,10 @@ class JeexApi(val auth: AuthStore) {
         val text = raw("/api/auth/login", "POST", encode(payload))
         auth.loggedIn = true
         auth.lastUsername = username
-        return json.decodeFromString<AuthResponse>(text).user
+        return decode<AuthResponse>(text).user
     }
 
-    suspend fun me(): User = json.decodeFromString(raw("/api/auth/me", "GET"))
+    suspend fun me(): User = decode(raw("/api/auth/me", "GET"))
 
     suspend fun logout() {
         runCatching { raw("/api/auth/logout", "POST", emptyBody()) }
@@ -216,15 +219,15 @@ class JeexApi(val auth: AuthStore) {
         auth.clearSession()
     }
 
-    suspend fun hosts(): List<Host> = json.decodeFromString(raw("/api/hosts", "GET"))
+    suspend fun hosts(): List<Host> = decode(raw("/api/hosts", "GET"))
 
-    suspend fun sessions(): List<SessionRecord> = json.decodeFromString(raw("/api/sessions", "GET"))
+    suspend fun sessions(): List<SessionRecord> = decode(raw("/api/sessions", "GET"))
 
     suspend fun createSession(request: CreateSessionRequest): SessionRecord =
-        json.decodeFromString(raw("/api/sessions", "POST", encode(request)))
+        decode(raw("/api/sessions", "POST", encode(request)))
 
     suspend fun renameSession(id: String, name: String): SessionRecord =
-        json.decodeFromString(raw("/api/sessions/$id", "PATCH", encode(RenameSessionRequest(name))))
+        decode(raw("/api/sessions/$id", "PATCH", encode(RenameSessionRequest(name))))
 
     suspend fun terminateSession(id: String) {
         raw("/api/sessions/$id", "DELETE")
@@ -235,7 +238,7 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun aiInfo(sessionId: String): AiInfo =
-        json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation", "GET"))
+        decode(raw("/api/sessions/$sessionId/ai-conversation", "GET"))
 
     suspend fun aiTranscript(
         sessionId: String,
@@ -251,7 +254,7 @@ class JeexApi(val auth: AuthStore) {
             if (activitySince.isNotBlank()) add("activitySince=" + encodeQuery(activitySince))
         }
         val suffix = if (query.isEmpty()) "" else "?" + query.joinToString("&")
-        return json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation/stream$suffix", "GET"))
+        return decode(raw("/api/sessions/$sessionId/ai-conversation/stream$suffix", "GET"))
     }
 
     suspend fun aiSend(sessionId: String, text: String) {
@@ -263,14 +266,14 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun aiControls(sessionId: String): AiControls =
-        json.decodeFromString(raw("/api/sessions/$sessionId/ai-conversation/controls", "GET"))
+        decode(raw("/api/sessions/$sessionId/ai-conversation/controls", "GET"))
 
     suspend fun aiControl(
         sessionId: String,
         action: String,
         model: String = "",
         effort: String = "",
-    ): AiControlResult = json.decodeFromString(
+    ): AiControlResult = decode(
         raw(
             "/api/sessions/$sessionId/ai-conversation/control",
             "POST",
@@ -288,14 +291,14 @@ class JeexApi(val auth: AuthStore) {
 
     suspend fun sftpList(hostId: String, path: String, sessionId: String? = null): RemoteListing {
         val encoded = encodeQuery(path)
-        return json.decodeFromString(
+        return decode(
             raw("/api/sftp/$hostId/list?path=$encoded" + sessionSuffix(sessionId), "GET"),
         )
     }
 
     suspend fun sftpReadText(hostId: String, path: String, sessionId: String? = null): RemoteTextFile {
         val query = "?path=" + encodeQuery(path) + sessionSuffix(sessionId)
-        return json.decodeFromString(raw("/api/sftp/$hostId/text$query", "GET"))
+        return decode(raw("/api/sftp/$hostId/text$query", "GET"))
     }
 
     suspend fun sftpWriteText(
@@ -318,7 +321,7 @@ class JeexApi(val auth: AuthStore) {
         }
         if (code == 401) auth.loggedIn = false
         if (code !in 200..299) throw decodeError(code, text)
-        return json.decodeFromString(text)
+        return decode(text)
     }
 
     suspend fun sftpArchive(
@@ -331,7 +334,7 @@ class JeexApi(val auth: AuthStore) {
         val name = if (action == "compress") path.substringAfterLast('/') + ".tar.gz" else ""
         val request = ArchiveRequest(action, directory, listOf(path), name, "tar.gz")
         val text = raw("/api/sftp/$hostId/archive" + optSession(sessionId), "POST", encode(request))
-        return json.decodeFromString<ArchiveTaskEnvelope>(text).task
+        return decode<ArchiveTaskEnvelope>(text).task
     }
 
     suspend fun sftpArchiveTask(
@@ -340,7 +343,7 @@ class JeexApi(val auth: AuthStore) {
         sessionId: String? = null,
     ): ArchiveTask {
         val text = raw("/api/sftp/$hostId/archive/$taskId" + optSession(sessionId), "GET")
-        return json.decodeFromString<ArchiveTaskEnvelope>(text).task
+        return decode<ArchiveTaskEnvelope>(text).task
     }
 
     suspend fun sftpMkdir(hostId: String, path: String, sessionId: String? = null) {

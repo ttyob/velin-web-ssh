@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,14 +37,16 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -50,7 +54,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material.icons.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +74,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,12 +83,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.jeex.terminal.core.net.ObserveNetworkRecovery
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -118,6 +127,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 // Keeps the chosen conversation across tab switches; the screen itself is
@@ -128,7 +138,7 @@ private val aiSendScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.imme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiScreen(api: JeexApi, onBack: () -> Unit) {
+fun AiScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
     var bindings by remember { mutableStateOf(store.load()) }
@@ -143,7 +153,35 @@ fun AiScreen(api: JeexApi, onBack: () -> Unit) {
     var switchOpen by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     var chromeVisible by remember { mutableStateOf(true) }
+    var inForeground by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        var wasBackgrounded = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    wasBackgrounded = true
+                    inForeground = false
+                }
+                Lifecycle.Event.ON_START -> {
+                    inForeground = true
+                    if (wasBackgrounded) {
+                        wasBackgrounded = false
+                        if (sessions.isEmpty() || error != null) refreshKey++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    ObserveNetworkRecovery(enabled = active && inForeground) {
+        if (sessions.isEmpty() || error != null) refreshKey++
+    }
 
     LaunchedEffect(refreshKey) {
         loading = true
@@ -177,10 +215,14 @@ fun AiScreen(api: JeexApi, onBack: () -> Unit) {
     }
     LaunchedEffect(currentId) { chromeVisible = true }
 
-    val current = bindings.firstOrNull { it.sessionId == currentId }
-        ?: bindings.maxByOrNull { it.lastUsedAt }
-    val selected = current?.let { binding -> sessions.firstOrNull { it.id == binding.sessionId } }
-    val activeIds = sessions.mapTo(HashSet()) { it.id }
+    val current = remember(bindings, currentId) {
+        bindings.firstOrNull { it.sessionId == currentId }
+            ?: bindings.maxByOrNull { it.lastUsedAt }
+    }
+    val selected = remember(current, sessions) {
+        current?.let { binding -> sessions.firstOrNull { it.id == binding.sessionId } }
+    }
+    val activeIds = remember(sessions) { sessions.mapTo(HashSet()) { it.id } }
 
     fun unbind(sessionId: String) {
         val remaining = store.remove(sessionId)
@@ -286,6 +328,7 @@ fun AiScreen(api: JeexApi, onBack: () -> Unit) {
                 else -> AiConversation(
                     api = api,
                     session = selected,
+                    active = active && inForeground,
                     chromeVisible = chromeVisible,
                     onChromeVisibilityChange = { chromeVisible = it },
                 )
@@ -475,6 +518,7 @@ private fun StaleBindingNotice(
 private fun AiConversation(
     api: JeexApi,
     session: SessionRecord,
+    active: Boolean,
     chromeVisible: Boolean,
     onChromeVisibilityChange: (Boolean) -> Unit,
 ) {
@@ -483,7 +527,6 @@ private fun AiConversation(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
-    val clipboard = LocalClipboardManager.current
     val enterPrefs = remember {
         context.getSharedPreferences("jeex_terminal", Context.MODE_PRIVATE)
     }
@@ -493,7 +536,6 @@ private fun AiConversation(
     var turnState by remember(sessionId) { mutableStateOf("") }
     var error by remember(sessionId) { mutableStateOf<String?>(null) }
     var loading by remember(sessionId) { mutableStateOf(true) }
-    var input by remember(sessionId) { mutableStateOf("") }
     var sending by remember(sessionId) { mutableStateOf(false) }
     var signature by remember(sessionId) { mutableStateOf("") }
     var after by remember(sessionId) { mutableStateOf("") }
@@ -540,13 +582,13 @@ private fun AiConversation(
         }
     }
 
-    fun applyStream(stream: AiStream) {
+    suspend fun applyStream(stream: AiStream) {
         // The server reports the CLI's live turn boundary on every poll, so the
         // badge follows Codex / Claude even when no message changed.
-        signature = stream.signature
-        record = stream.record
-        turnState = stream.turnState
-        pendingTranscript = stream.pending
+        if (signature != stream.signature) signature = stream.signature
+        if (record != stream.record) record = stream.record
+        if (turnState != stream.turnState) turnState = stream.turnState
+        if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
         if (stream.turnState == "running" && runningSince == 0L) {
             // Re-entry mid-turn: count from the prompt that opened the turn
             // instead of from this screen opening.
@@ -556,24 +598,42 @@ private fun AiConversation(
                 ?.let { parseAiTimestamp(it) }
                 ?: System.currentTimeMillis()
         }
-        val previousAssistant = messages
-            .filter { it.role.equals("assistant", ignoreCase = true) }
-            .mapTo(HashSet()) { it.id }
-        val merged = mergeAiTranscript(messages, stream)
-        messages = merged.messages
-        if (merged.lastTranscriptId.isNotEmpty()) after = merged.lastTranscriptId
-        if (stream.turnState == "running") {
-            pendingSend = false
-        } else if (pendingSend && merged.messages.any {
-                it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
+        if (stream.changed) {
+            val currentMessages = messages
+            val (merged, hasNewAssistant) = withContext(Dispatchers.Default) {
+                val previousAssistant = if (pendingSend) {
+                    currentMessages
+                        .filter { it.role.equals("assistant", ignoreCase = true) }
+                        .mapTo(HashSet()) { it.id }
+                } else {
+                    emptySet()
+                }
+                val result = mergeAiTranscript(currentMessages, stream)
+                val replied = pendingSend && result.messages.any {
+                    it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
+                }
+                result to replied
             }
-        ) {
-            // A reply proves the turn ran even when the CLI logs no boundary.
+            messages = merged.messages
+            if (merged.lastTranscriptId.isNotEmpty() && after != merged.lastTranscriptId) {
+                after = merged.lastTranscriptId
+            }
+            if (stream.turnState == "running" || hasNewAssistant) {
+                pendingSend = false
+            }
+        } else if (stream.turnState == "running") {
             pendingSend = false
         }
     }
 
-    LaunchedEffect(sessionId, pollTick) {
+    ObserveNetworkRecovery(enabled = active) {
+        error = null
+        pollTick++
+    }
+
+    LaunchedEffect(sessionId, pollTick, active) {
+        if (!active) return@LaunchedEffect
+        error = null
         while (isActive) {
             try {
                 // Re-detect only while the terminal has no recognised CLI: a
@@ -594,7 +654,7 @@ private fun AiConversation(
             } catch (failure: ApiException) {
                 error = failure.message
                 if (failure.code == "session_not_attached" &&
-                    System.currentTimeMillis() - lastRestoreAt > 20_000
+                    System.currentTimeMillis() - lastRestoreAt > 5_000
                 ) {
                     // Entering the conversation must read the CLI's live state,
                     // which needs the terminal attached again after a restart.
@@ -772,10 +832,9 @@ private fun AiConversation(
         else -> null
     }
 
-    fun send() {
-        val text = input.trim()
+    fun send(rawText: String, onRestoreDraft: (String) -> Unit) {
+        val text = rawText.trim()
         if (text.isEmpty() || !inputEnabled || sending) return
-        input = ""
         sending = true
         localSeq += 1
         val localId = LOCAL_AI_MESSAGE_PREFIX + localSeq
@@ -794,17 +853,24 @@ private fun AiConversation(
                 error = failure.message
                 pendingSend = false
                 messages = messages.filterNot { it.id == localId }
-                if (input.isBlank()) input = text
+                onRestoreDraft(text)
             } finally {
                 sending = false
             }
         }
     }
 
-    fun pasteText() {
-        val text = clipboard.getText()?.text
-        if (text.isNullOrBlank()) return
-        input = if (input.isBlank()) text else input.trimEnd() + "\n" + text
+    val cli = info?.cli.orEmpty()
+    val senderFallback = remember(controls?.model, controls?.models, cli) {
+        aiModelDisplayName(
+            controls?.model.orEmpty(),
+            controls?.models.orEmpty(),
+        ).ifBlank { aiSenderName(cli) }
+    }
+    val fallbackModel = remember(messages) {
+        messages.lastOrNull {
+            it.role.equals("assistant", ignoreCase = true) && it.model.isNotBlank()
+        }?.model.orEmpty()
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
@@ -859,15 +925,12 @@ private fun AiConversation(
                     itemsIndexed(messages, key = { _, message -> message.id }) { _, message ->
                         MessageBubble(
                             message = message,
-                            cli = info?.cli.orEmpty(),
-                            senderFallback = aiModelDisplayName(
-                                controls?.model.orEmpty(),
-                                controls?.models.orEmpty(),
-                            ).ifBlank { aiSenderName(info?.cli.orEmpty()) },
+                            cli = cli,
+                            senderFallback = senderFallback,
                         )
                     }
                     if (effectiveTurnState == "running") {
-                        item(key = "typing") { TypingIndicator(cli = info?.cli.orEmpty()) }
+                        item(key = "typing") { TypingIndicator(cli = cli) }
                     }
                 }
             }
@@ -902,8 +965,7 @@ private fun AiConversation(
         }
 
         Composer(
-            value = input,
-            onValueChange = { input = it },
+            sessionId = sessionId,
             enabled = inputEnabled,
             running = effectiveTurnState == "running",
             sending = sending,
@@ -912,19 +974,16 @@ private fun AiConversation(
                 enterSends = !enterSends
                 enterPrefs.edit().putBoolean("aiEnterSends", enterSends).apply()
             },
-            onPasteText = { pasteText() },
             placeholder = when {
                 !inputEnabled -> "当前会话不可输入"
                 effectiveTurnState == "running" -> "先写下一条需求…"
                 else -> "输入需求…"
             },
             controls = controls,
-            fallbackModel = messages.lastOrNull {
-                it.role.equals("assistant", ignoreCase = true) && it.model.isNotBlank()
-            }?.model.orEmpty(),
+            fallbackModel = fallbackModel,
             onOpenControls = { controlsOpen = true },
             onStop = { interrupt() },
-            onSend = { send() },
+            onSend = { text, restore -> send(text, restore) },
         )
     }
 
@@ -1038,24 +1097,30 @@ private fun ConversationNotice(title: String, message: String, cli: String) {
 
 @Composable
 private fun Composer(
-    value: String,
-    onValueChange: (String) -> Unit,
+    sessionId: String,
     enabled: Boolean,
     running: Boolean,
     sending: Boolean,
     enterSends: Boolean,
     onToggleEnterSends: () -> Unit,
-    onPasteText: () -> Unit,
     placeholder: String,
     controls: AiControls?,
     fallbackModel: String,
     onOpenControls: () -> Unit,
     onStop: () -> Unit,
-    onSend: () -> Unit,
+    onSend: (String, (String) -> Unit) -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     val focusRequester = remember { FocusRequester() }
+    var value by remember(sessionId) { mutableStateOf("") }
     var attachOpen by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    fun pasteText() {
+        val text = clipboard.getText()?.text
+        if (text.isNullOrBlank()) return
+        value = if (value.isBlank()) text else value.trimEnd() + "\n" + text
+    }
 
     fun submit() {
         if (!enabled) {
@@ -1067,8 +1132,12 @@ private fun Composer(
             return
         }
         if (value.isBlank() || sending) return
+        val pending = value
+        value = ""
         notice = null
-        onSend()
+        onSend(pending) { failedText ->
+            if (value.isBlank()) value = failedText
+        }
         // Sending must not steal focus: the keyboard stays up for the next turn.
         focusRequester.requestFocus()
     }
@@ -1076,141 +1145,182 @@ private fun Composer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
         notice?.let { message ->
             Text(
                 text = message,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+                modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
             )
         }
-        // The capsule itself is the only surface: no tinted band behind it.
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 14.dp,
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 2.dp,
             border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                0.5.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
             ),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box {
-                    IconButton(
-                        onClick = { attachOpen = true },
-                        modifier = Modifier.size(42.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Add,
-                            contentDescription = "附件与输入设置",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = attachOpen,
-                        onDismissRequest = { attachOpen = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("粘贴文字") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.ContentPaste, contentDescription = null)
-                            },
-                            onClick = {
-                                attachOpen = false
-                                onPasteText()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (enterSends) {
-                                        "Enter 发送 · 点击改为换行"
-                                    } else {
-                                        "Enter 换行 · 点击改为发送"
-                                    },
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.KeyboardReturn, contentDescription = null)
-                            },
-                            onClick = {
-                                attachOpen = false
-                                onToggleEnterSends()
-                            },
-                        )
-                    }
-                }
-
-                OutlinedTextField(
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val inputStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 22.sp,
+                )
+                BasicTextField(
                     value = value,
                     onValueChange = {
                         notice = null
-                        onValueChange(it)
+                        value = it
                     },
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 42.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+                        .focusRequester(focusRequester),
                     enabled = true,
                     readOnly = !enabled,
-                    placeholder = {
-                        Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
+                    textStyle = inputStyle,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     maxLines = 5,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(20.dp),
                     keyboardOptions = KeyboardOptions(
                         imeAction = if (enterSends) ImeAction.Send else ImeAction.Default,
                     ),
                     keyboardActions = KeyboardActions(onSend = { submit() }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        disabledBorderColor = Color.Transparent,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                    ),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (value.isEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    style = inputStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
 
-                ComposerModelChip(
-                    controls = controls,
-                    fallbackModel = fallbackModel,
-                    onClick = onOpenControls,
-                )
-
-                if (running) {
-                    FilledIconButton(
-                        onClick = onStop,
-                        modifier = Modifier.size(44.dp),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) {
-                        Icon(Icons.Filled.Stop, contentDescription = "停止当前任务")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        Surface(
+                            onClick = { attachOpen = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "附件与输入设置",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = attachOpen,
+                            onDismissRequest = { attachOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("粘贴文字") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.ContentPaste, contentDescription = null)
+                                },
+                                onClick = {
+                                    attachOpen = false
+                                    pasteText()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (enterSends) {
+                                            "Enter 发送 · 点击改为换行"
+                                        } else {
+                                            "Enter 换行 · 点击改为发送"
+                                        },
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.KeyboardReturn,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    attachOpen = false
+                                    onToggleEnterSends()
+                                },
+                            )
+                        }
                     }
-                } else {
-                    FilledIconButton(
-                        onClick = { submit() },
-                        enabled = enabled && !sending && value.isNotBlank(),
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        if (sending) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        } else {
+
+                    Spacer(Modifier.width(6.dp))
+
+                    ComposerModelChip(
+                        controls = controls,
+                        fallbackModel = fallbackModel,
+                        onClick = onOpenControls,
+                    )
+
+                    Spacer(Modifier.weight(1f))
+
+                    if (running) {
+                        FilledIconButton(
+                            onClick = onStop,
+                            modifier = Modifier.size(34.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            ),
+                        ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "发送",
+                                Icons.Filled.Stop,
+                                contentDescription = "停止当前任务",
+                                modifier = Modifier.size(18.dp),
                             )
+                        }
+                    } else {
+                        val canSend = enabled && !sending && value.isNotBlank()
+                        FilledIconButton(
+                            onClick = { submit() },
+                            enabled = canSend,
+                            modifier = Modifier.size(34.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            if (sending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.ArrowUpward,
+                                    contentDescription = "发送",
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1228,12 +1338,23 @@ private fun ComposerModelChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(
+                Icons.Rounded.Tune,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(5.dp))
             Text(
                 text = when {
                     controls != null -> aiCompactModelLabel(aiModelShortLabel(controls))
@@ -1241,15 +1362,17 @@ private fun ComposerModelChip(
                     else -> "模型"
                 },
                 style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 118.dp),
+                modifier = Modifier.widthIn(max = 180.dp),
             )
+            Spacer(Modifier.width(2.dp))
             Icon(
                 Icons.Rounded.ExpandMore,
                 contentDescription = "切换模型",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(15.dp),
             )
         }
     }
@@ -1265,6 +1388,7 @@ private fun aiSenderName(cli: String): String = when (cli.lowercase()) {
 @Composable
 private fun MessageBubble(message: AiMessage, cli: String, senderFallback: String) {
     val isUser = message.role.equals("user", ignoreCase = true)
+    val rendered = remember(message.content) { renderMarkdown(message.content) }
     if (isUser) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
@@ -1280,7 +1404,7 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
             ) {
                 SelectionContainer {
                     Text(
-                        text = renderMarkdown(message.content),
+                        text = rendered,
                         style = MaterialTheme.typography.bodyMedium,
                         lineHeight = 21.sp,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1289,6 +1413,9 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
             }
         }
     } else {
+        val displaySender = remember(message.model, senderFallback) {
+            aiModelDisplayName(message.model).ifBlank { senderFallback }
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Surface(
                 color = aiBrandContainer(cli),
@@ -1301,7 +1428,7 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text(
-                    text = aiModelDisplayName(message.model).ifBlank { senderFallback },
+                    text = displaySender,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
@@ -1322,7 +1449,7 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                 ) {
                     SelectionContainer {
                         Text(
-                            text = renderMarkdown(message.content),
+                            text = rendered,
                             style = MaterialTheme.typography.bodyMedium,
                             lineHeight = 21.sp,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -1478,37 +1605,42 @@ private fun TypingIndicator(cli: String) {
     }
 }
 
+private val markdownBoldStyle = SpanStyle(fontWeight = FontWeight.SemiBold)
+private val markdownCodeStyle = SpanStyle(
+    fontFamily = FontFamily.Monospace,
+    background = Color(0x1F6F7A8A),
+)
+
 private fun renderMarkdown(text: String): AnnotatedString = buildAnnotatedString {
-    val bold = FontWeight.SemiBold
-    val tick = 96.toChar()
+    val len = text.length
     var index = 0
-    while (index < text.length) {
-        if (text.startsWith("**", index)) {
+    var plainStart = 0
+    while (index < len) {
+        val ch = text[index]
+        if (ch == '*' && index + 1 < len && text[index + 1] == '*') {
             val end = text.indexOf("**", index + 2)
             if (end > index) {
-                pushStyle(SpanStyle(fontWeight = bold))
-                append(text.substring(index + 2, end))
+                if (plainStart < index) append(text, plainStart, index)
+                pushStyle(markdownBoldStyle)
+                append(text, index + 2, end)
                 pop()
                 index = end + 2
+                plainStart = index
                 continue
             }
-        }
-        if (text[index] == tick) {
-            val end = text.indexOf(tick, index + 1)
+        } else if (ch == '`') {
+            val end = text.indexOf('`', index + 1)
             if (end > index) {
-                pushStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = Color(0x1F6F7A8A),
-                    ),
-                )
-                append(text.substring(index + 1, end))
+                if (plainStart < index) append(text, plainStart, index)
+                pushStyle(markdownCodeStyle)
+                append(text, index + 1, end)
                 pop()
                 index = end + 1
+                plainStart = index
                 continue
             }
         }
-        append(text[index])
         index++
     }
+    if (plainStart < len) append(text, plainStart, len)
 }

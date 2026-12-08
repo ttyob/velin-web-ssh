@@ -53,9 +53,13 @@ class TerminalSocket(
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var stopped = false
+    @Volatile private var connected = false
+    @Volatile private var connecting = false
+    @Volatile private var lastActivityAt = 0L
     @Volatile private var clientId = ""
     @Volatile private var controlled = false
 
+    private var generation = 0
     private var streamId = ""
     private var liveOffset = 0L
     private var attempt = 0
@@ -69,15 +73,41 @@ class TerminalSocket(
         this.cols = cols
         this.rows = rows
         stopped = false
+        attempt = 0
         open()
+    }
+
+    /**
+     * Checks connection liveness after returning from background or when the
+     * network changes. When [force] is true (e.g. network switched or app was
+     * backgrounded long enough for a half-open TCP socket), tears down the
+     * stale socket immediately and resumes from [streamId]/[liveOffset].
+     */
+    fun ensureConnected(force: Boolean = false) {
+        if (stopped) return
+        val shouldReconnect = synchronized(this) {
+            if (stopped) return
+            val stale = connected && lastActivityAt > 0L &&
+                System.currentTimeMillis() - lastActivityAt > 15_000L
+            force || (!connected && !connecting) || stale
+        }
+        if (shouldReconnect) {
+            attempt = 0
+            open(reconnecting = streamId.isNotEmpty())
+        }
     }
 
     fun stop() {
         stopped = true
-        pendingResize?.cancel(false)
-        pendingReconnect?.cancel(false)
-        socket?.close(1000, "client closed")
-        socket = null
+        connected = false
+        connecting = false
+        synchronized(this) {
+            generation += 1
+            pendingResize?.cancel(false)
+            pendingReconnect?.cancel(false)
+            socket?.close(1000, "client closed")
+            socket = null
+        }
         scheduler.shutdownNow()
     }
 
@@ -127,40 +157,79 @@ class TerminalSocket(
         ws.send(text)
     }
 
-    private fun open() {
+    private fun open(reconnecting: Boolean = false) {
+        val currentGen: Int
+        val previous: WebSocket?
+        synchronized(this) {
+            if (stopped) return
+            pendingReconnect?.cancel(false)
+            pendingReconnect = null
+            generation += 1
+            currentGen = generation
+            previous = socket
+            socket = null
+            connected = false
+            connecting = true
+        }
+        previous?.cancel()
+
         val query = StringBuilder("/ws/sessions/")
         query.append(sessionId)
         query.append("?attach=view&device=")
         query.append(deviceId)
+        // Cap initial and oversized resume replays to the newest 256 KB so
+        // long-running sessions do not saturate mobile bandwidth on attach.
+        query.append("&tail=")
+        query.append(MAX_REPLAY_TAIL_BYTES)
         if (streamId.isNotEmpty()) {
             query.append("&stream=")
             query.append(streamId)
             query.append("&offset=")
             query.append(liveOffset)
         }
-        listener.onStatus("连接中…")
-        socket = api.openWebSocket(query.toString(), object : WebSocketListener() {
+        listener.onStatus(if (reconnecting) "重连中…" else "连接中…")
+        val ws = api.openWebSocket(query.toString(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (stopped || currentGen != generation) {
+                    webSocket.cancel()
+                    return
+                }
+                connected = true
+                connecting = false
+                lastActivityAt = System.currentTimeMillis()
                 listener.onStatus("已连接")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (stopped || currentGen != generation) return
+                lastActivityAt = System.currentTimeMillis()
                 handle(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (stopped) return
+                if (stopped || currentGen != generation) return
+                connected = false
+                connecting = false
                 Log.w("JeexTerminal", "terminal socket failed", t)
-                listener.onStatus("连接中断：" + (t.message ?: "网络错误"))
+                listener.onStatus("连接中断，正在重连…")
                 scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (stopped) return
-                listener.onStatus("连接已关闭")
+                if (stopped || currentGen != generation) return
+                connected = false
+                connecting = false
+                listener.onStatus("连接已断开，正在重连…")
                 scheduleReconnect()
             }
         })
+        synchronized(this) {
+            if (stopped || currentGen != generation) {
+                ws.cancel()
+            } else {
+                socket = ws
+            }
+        }
     }
 
     private fun scheduleReconnect() {
@@ -173,9 +242,15 @@ class TerminalSocket(
         }
         attempt = (attempt + 1).coerceAtMost(4)
         synchronized(this) {
+            if (stopped) return
+            val scheduledGen = generation
             pendingReconnect?.cancel(false)
             pendingReconnect = try {
-                scheduler.schedule({ if (!stopped) open() }, delay, TimeUnit.MILLISECONDS)
+                scheduler.schedule({
+                    if (!stopped && scheduledGen == generation) {
+                        open(reconnecting = true)
+                    }
+                }, delay, TimeUnit.MILLISECONDS)
             } catch (error: Exception) {
                 null
             }
@@ -304,4 +379,8 @@ class TerminalSocket(
 
     private fun JsonObject.bool(key: String): Boolean =
         this[key]?.jsonPrimitive?.booleanOrNull ?: false
+
+    private companion object {
+        const val MAX_REPLAY_TAIL_BYTES = 256 * 1024
+    }
 }

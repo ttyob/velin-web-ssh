@@ -25,14 +25,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.net.AuthStore
@@ -54,6 +58,7 @@ private enum class HomeTab(val label: String, val icon: ImageVector) {
 fun HomeScreen(
     api: JeexApi,
     auth: AuthStore,
+    visible: Boolean = true,
     onOpenSession: (SessionRecord) -> Unit,
     onOpenFiles: (String, String, String?) -> Unit,
     onSignedOut: () -> Unit,
@@ -63,10 +68,14 @@ fun HomeScreen(
     var selected by rememberSaveable { mutableStateOf(HomeTab.Sessions.name) }
     val tab = HomeTab.entries.firstOrNull { it.name == selected } ?: HomeTab.Sessions
     val conversation = tab == HomeTab.Ai
+    val visited = remember { mutableStateListOf(tab) }
+    LaunchedEffect(tab) {
+        if (tab !in visited) visited.add(tab)
+    }
 
     // The AI conversation is a full-screen surface: system back returns to the
     // session list instead of leaving the app.
-    BackHandler(enabled = conversation) { selected = HomeTab.Sessions.name }
+    BackHandler(enabled = visible && conversation) { selected = HomeTab.Sessions.name }
 
     Box(
         Modifier
@@ -75,32 +84,52 @@ fun HomeScreen(
             .navigationBarsPadding(),
     ) {
         // Keep every tab clear of the floating bar instead of drawing under it.
+        // Visited tabs stay composed with zero measure/layout cost while hidden,
+        // avoiding full tree recreation and redundant reloads on tab switch.
         Box(Modifier.fillMaxSize().padding(bottom = if (conversation) 0.dp else 84.dp)) {
-            when (tab) {
-                HomeTab.Sessions -> SessionListScreen(
-                    api = api,
-                    onOpenSession = onOpenSession,
-                    onOpenFiles = onOpenFiles,
-                    onSignedOut = onSignedOut,
-                )
+            visited.forEach { entry ->
+                val active = tab == entry
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            if (active) {
+                                val placeable = measurable.measure(constraints)
+                                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                            } else {
+                                layout(0, 0) {}
+                            }
+                        },
+                ) {
+                    when (entry) {
+                        HomeTab.Sessions -> SessionListScreen(
+                            api = api,
+                            onOpenSession = onOpenSession,
+                            onOpenFiles = onOpenFiles,
+                            onSignedOut = onSignedOut,
+                        )
 
-                HomeTab.Ai -> AiScreen(
-                    api = api,
-                    onBack = { selected = HomeTab.Sessions.name },
-                )
-                HomeTab.Hosts -> HostsScreen(
-                    api = api,
-                    onOpenSession = onOpenSession,
-                    onOpenFiles = onOpenFiles,
-                )
+                        HomeTab.Ai -> AiScreen(
+                            api = api,
+                            active = visible && active,
+                            onBack = { selected = HomeTab.Sessions.name },
+                        )
 
-                HomeTab.Settings -> SettingsScreen(
-                    api = api,
-                    auth = auth,
-                    onSignedOut = onSignedOut,
-                    themeMode = themeMode,
-                    onThemeModeChange = onThemeModeChange,
-                )
+                        HomeTab.Hosts -> HostsScreen(
+                            api = api,
+                            onOpenSession = onOpenSession,
+                            onOpenFiles = onOpenFiles,
+                        )
+
+                        HomeTab.Settings -> SettingsScreen(
+                            api = api,
+                            auth = auth,
+                            onSignedOut = onSignedOut,
+                            themeMode = themeMode,
+                            onThemeModeChange = onThemeModeChange,
+                        )
+                    }
+                }
             }
         }
 

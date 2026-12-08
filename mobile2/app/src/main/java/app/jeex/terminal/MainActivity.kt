@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +19,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.view.WindowCompat
 import app.jeex.terminal.core.model.SessionRecord
@@ -123,71 +127,91 @@ private fun JeexApp(
         }
     }
 
-    when (route) {
-        is Route.Home -> HomeScreen(
-            api = container.api,
-            auth = container.authStore,
-            onOpenSession = { session -> stack.add(Route.Terminal(session)) },
-            onOpenFiles = { hostId, hostName, sessionId ->
-                stack.add(Route.Files(hostId = hostId, hostName = hostName, sessionId = sessionId))
-            },
-            onSignedOut = {
-                stack.clear()
-                signedIn = false
-            },
-            themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
-        )
+    val homeVisible = route is Route.Home
 
-        is Route.Terminal -> TerminalScreen(
-            api = container.api,
-            session = (route as Route.Terminal).session,
-            onBack = { popTo(stack.size - 1) },
-            onOpenFiles = {
-                val current = (route as Route.Terminal).session
-                stack.add(
-                    Route.Files(
-                        hostId = current.hostId,
-                        hostName = current.name.ifBlank { current.hostId },
-                        sessionId = current.id,
-                    ),
-                )
-            },
-        )
-
-        is Route.Files -> {
-            BackHandler { popTo(stack.size - 1) }
-            val current = route as Route.Files
-            FilesScreen(
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    if (homeVisible) {
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    } else {
+                        layout(0, 0) {}
+                    }
+                },
+        ) {
+            HomeScreen(
                 api = container.api,
-                hostId = current.hostId,
-                hostName = current.hostName,
-                sessionId = current.sessionId,
+                auth = container.authStore,
+                visible = homeVisible,
+                onOpenSession = { session -> stack.add(Route.Terminal(session)) },
+                onOpenFiles = { hostId, hostName, sessionId ->
+                    stack.add(Route.Files(hostId = hostId, hostName = hostName, sessionId = sessionId))
+                },
+                onSignedOut = {
+                    stack.clear()
+                    signedIn = false
+                },
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
+            )
+        }
+
+        when (route) {
+            is Route.Home -> Unit
+
+            is Route.Terminal -> TerminalScreen(
+                api = container.api,
+                session = (route as Route.Terminal).session,
                 onBack = { popTo(stack.size - 1) },
-                onOpenEditor = { path ->
+                onOpenFiles = {
+                    val current = (route as Route.Terminal).session
                     stack.add(
-                        Route.Editor(
+                        Route.Files(
                             hostId = current.hostId,
-                            hostName = current.hostName,
-                            sessionId = current.sessionId,
-                            path = path,
+                            hostName = current.name.ifBlank { current.hostId },
+                            sessionId = current.id,
                         ),
                     )
                 },
             )
-        }
 
-        is Route.Editor -> {
-            BackHandler { popTo(stack.size - 1) }
-            val current = route as Route.Editor
-            RemoteEditorScreen(
-                api = container.api,
-                hostId = current.hostId,
-                hostName = current.hostName,
-                sessionId = current.sessionId,
-                path = current.path,
-                onBack = { popTo(stack.size - 1) },
-            )
+            is Route.Files -> {
+                BackHandler { popTo(stack.size - 1) }
+                val current = route as Route.Files
+                FilesScreen(
+                    api = container.api,
+                    hostId = current.hostId,
+                    hostName = current.hostName,
+                    sessionId = current.sessionId,
+                    onBack = { popTo(stack.size - 1) },
+                    onOpenEditor = { path ->
+                        stack.add(
+                            Route.Editor(
+                                hostId = current.hostId,
+                                hostName = current.hostName,
+                                sessionId = current.sessionId,
+                                path = path,
+                            ),
+                        )
+                    },
+                )
+            }
+
+            is Route.Editor -> {
+                BackHandler { popTo(stack.size - 1) }
+                val current = route as Route.Editor
+                RemoteEditorScreen(
+                    api = container.api,
+                    hostId = current.hostId,
+                    hostName = current.hostName,
+                    sessionId = current.sessionId,
+                    path = current.path,
+                    onBack = { popTo(stack.size - 1) },
+                )
+            }
         }
     }
 }

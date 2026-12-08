@@ -92,6 +92,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -111,6 +112,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.jeex.terminal.core.net.ObserveNetworkRecovery
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -222,9 +227,12 @@ private fun TerminalScreenContent(
     var showMenu by remember { mutableStateOf(false) }
     var immersive by remember { mutableStateOf(false) }
     var composerOpen by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf("") }
+    val draftState = remember { mutableStateOf("") }
     var enterSends by remember { mutableStateOf(prefs.getBoolean("terminalEnterSends", true)) }
     var pinnedKeys by remember { mutableStateOf(loadPinnedTerminalKeys(prefs)) }
+    val activePinnedKeys = remember(pinnedKeys) {
+        terminalKeys.filter { it.label in pinnedKeys }
+    }
     var shortcutsOpen by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
     var confirmSend by remember { mutableStateOf<String?>(null) }
@@ -249,7 +257,7 @@ private fun TerminalScreenContent(
     fun openComposer(text: String? = null) {
         termView?.takeIf { it.isSelectingText }?.stopTextSelectionMode()
         if (text != null) {
-            draft = if (draft.isBlank()) text else draft + text
+            draftState.value = if (draftState.value.isBlank()) text else draftState.value + text
         }
         immersive = false
         composerOpen = true
@@ -276,12 +284,12 @@ private fun TerminalScreenContent(
         }
         term.paste(text)
         socket?.sendInput(byteArrayOf(13))
-        draft = ""
+        draftState.value = ""
         confirmSend = null
     }
 
     fun submitDraft() {
-        val text = draft
+        val text = draftState.value
         if (text.isBlank()) return
         if (!controlled) {
             toast("只读预览，先点顶栏“接管”")
@@ -444,6 +452,24 @@ private fun TerminalScreenContent(
         // for. Replaying it at another size and then reflowing to the phone
         // leaves a scrambled half-old frame, so for alternate-screen sessions
         // a mismatched replay is skipped and the TUI repaints after SIGWINCH.
+        // Coalesce bursty WebSocket output into ~60fps batches so high-throughput
+        // CLI streaming does not flood the main looper with per-packet invalidates.
+        val outputLock = Any()
+        val pendingOutput = ByteArrayOutputStream(4096)
+        var flushScheduled = false
+        val flushOutput = Runnable {
+            val chunk = synchronized(outputLock) {
+                flushScheduled = false
+                if (pendingOutput.size() == 0) {
+                    null
+                } else {
+                    val bytes = pendingOutput.toByteArray()
+                    pendingOutput.reset()
+                    bytes
+                }
+            }
+            if (chunk != null) term.append(chunk, chunk.size)
+        }
         var suppressReplay = false
         val transport = TerminalSocket(
             api = api,
@@ -451,11 +477,21 @@ private fun TerminalScreenContent(
             deviceId = api.auth.deviceId,
             listener = object : TerminalSocket.Listener {
                 override fun onOutput(data: ByteArray) {
-                    handler.post { term.append(data, data.size) }
+                    val shouldSchedule = synchronized(outputLock) {
+                        pendingOutput.write(data)
+                        if (!flushScheduled) {
+                            flushScheduled = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldSchedule) handler.postDelayed(flushOutput, 16L)
                 }
 
                 override fun onReplayStart(cols: Int, rows: Int, alternateScreen: Boolean) {
                     handler.post {
+                        flushOutput.run()
                         suppressReplay = alternateScreen && (cols != connectCols || rows != connectRows)
                         // Only full-screen apps need their original grid: shell
                         // history stays wrapped for the phone so re-entry looks
@@ -470,6 +506,7 @@ private fun TerminalScreenContent(
 
                 override fun onReplayEnd() {
                     handler.post {
+                        flushOutput.run()
                         suppressReplay = false
                         termView?.updateSize()
                     }
@@ -514,6 +551,32 @@ private fun TerminalScreenContent(
             socket?.stop()
             socket = null
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, socket) {
+        var backgroundedAt = 0L
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> backgroundedAt = System.currentTimeMillis()
+                Lifecycle.Event.ON_START -> {
+                    if (backgroundedAt > 0L) {
+                        val awayMs = System.currentTimeMillis() - backgroundedAt
+                        backgroundedAt = 0L
+                        // Backgrounding for >10s often leaves a half-open TCP socket;
+                        // force a seamless resume from streamId/liveOffset.
+                        socket?.ensureConnected(force = awayMs > 10_000L)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    ObserveNetworkRecovery(enabled = socket != null) {
+        socket?.ensureConnected(force = true)
     }
 
     bindings.sendBytes = { data -> socket?.sendInput(data) }
@@ -608,15 +671,17 @@ private fun TerminalScreenContent(
         }
     }
 
+    val reconnecting = status.contains("重连中")
     val failure = when {
+        reconnecting -> null
         status.startsWith("连接中断") -> status
         status.startsWith("连接已关闭") -> "连接已断开，可重新连接"
         status == "会话已结束" -> "会话已结束"
         else -> null
     }
-    val statusText = if (!controlled) "只读预览 · 点击接管" else status
+    val statusText = if (!controlled && !reconnecting) "只读预览 · 点击接管" else status
     val statusColor = when {
-        !controlled -> WarningText
+        reconnecting || !controlled -> WarningText
         failure != null -> DangerText
         else -> AccentSoft
     }
@@ -677,9 +742,8 @@ private fun TerminalScreenContent(
             if (!immersive) {
                 if (composerOpen) {
                     TerminalComposer(
-                        draft = draft,
-                        onDraftChange = { draft = it },
-                        keys = terminalKeys.filter { it.label in pinnedKeys },
+                        draftState = draftState,
+                        keys = activePinnedKeys,
                         onKey = { sendKey(it) },
                         enterSends = enterSends,
                         onToggleEnterSends = {
@@ -703,7 +767,7 @@ private fun TerminalScreenContent(
                     )
                 } else {
                     TerminalDock(
-                        keys = terminalKeys.filter { it.label in pinnedKeys },
+                        keys = activePinnedKeys,
                         onKey = { sendKey(it) },
                         onKeyboard = { openComposer() },
                         onShortcuts = { shortcutsOpen = true },
@@ -1203,8 +1267,7 @@ private fun FloatIconButton(icon: ImageVector, description: String, onClick: () 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TerminalComposer(
-    draft: String,
-    onDraftChange: (String) -> Unit,
+    draftState: MutableState<String>,
     keys: List<TerminalKey>,
     onKey: (TerminalKey) -> Unit,
     enterSends: Boolean,
@@ -1217,6 +1280,7 @@ private fun TerminalComposer(
     enabled: Boolean,
     focusRequester: FocusRequester,
 ) {
+    val draft = draftState.value
     var optionsOpen by remember { mutableStateOf(false) }
 
     Surface(color = BarBackground) {
@@ -1266,7 +1330,7 @@ private fun TerminalComposer(
                 }
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = onDraftChange,
+                    onValueChange = { draftState.value = it },
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 4.dp)
@@ -1586,22 +1650,37 @@ private fun InfoLine(label: String, value: String) {
     }
 }
 
+// Cache the fallback typeface process-wide so entering a terminal never blocks
+// the main thread re-parsing two TTF assets from disk.
+@Volatile
+private var cachedTerminalTypeface: Typeface? = null
+private val terminalTypefaceLock = Any()
+
 // DejaVu covers box drawing and most terminal symbols; the Symbols 2 fallback
 // provides braille spinners and the black triangles Claude Code uses for its
 // status line. CJK and emoji still come from the system fallback chain.
 private fun terminalTypeface(context: Context): Typeface {
-    val assets = context.assets
-    val mono = runCatching {
-        Typeface.createFromAsset(assets, "fonts/DejaVuSansMono.ttf")
-    }.getOrDefault(Typeface.MONOSPACE)
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return mono
-    return runCatching {
-        val base = TypefaceFamily.Builder(
-            TypefaceFont.Builder(assets, "fonts/DejaVuSansMono.ttf").build(),
-        ).build()
-        val symbols = TypefaceFamily.Builder(
-            TypefaceFont.Builder(assets, "fonts/NotoSansSymbols2-Regular.ttf").build(),
-        ).build()
-        Typeface.CustomFallbackBuilder(base).addCustomFallback(symbols).build()
-    }.getOrDefault(mono)
+    cachedTerminalTypeface?.let { return it }
+    return synchronized(terminalTypefaceLock) {
+        cachedTerminalTypeface?.let { return it }
+        val assets = context.applicationContext.assets
+        val mono = runCatching {
+            Typeface.createFromAsset(assets, "fonts/DejaVuSansMono.ttf")
+        }.getOrDefault(Typeface.MONOSPACE)
+        val built = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            mono
+        } else {
+            runCatching {
+                val base = TypefaceFamily.Builder(
+                    TypefaceFont.Builder(assets, "fonts/DejaVuSansMono.ttf").build(),
+                ).build()
+                val symbols = TypefaceFamily.Builder(
+                    TypefaceFont.Builder(assets, "fonts/NotoSansSymbols2-Regular.ttf").build(),
+                ).build()
+                Typeface.CustomFallbackBuilder(base).addCustomFallback(symbols).build()
+            }.getOrDefault(mono)
+        }
+        cachedTerminalTypeface = built
+        built
+    }
 }

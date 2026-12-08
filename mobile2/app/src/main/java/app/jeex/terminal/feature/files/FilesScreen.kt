@@ -1,6 +1,7 @@
 package app.jeex.terminal.feature.files
 
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -79,6 +80,7 @@ import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 private val archiveExtensions = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z")
 
@@ -202,24 +204,32 @@ fun FilesScreen(
         }
     }
 
+    // The picker returns after the sheet has closed, so the entry has to be
+    // remembered here: reading actionsFor in the callback always came back
+    // null and left an empty document behind. Stream straight into the SAF
+    // target as well, so a failure cannot fake a finished 0 KB download.
+    var pendingDownload by remember { mutableStateOf<RemoteEntry?>(null) }
     val downloadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
     ) { uri: Uri? ->
-        val entry = actionsFor
+        val entry = pendingDownload
+        pendingDownload = null
         if (uri == null || entry == null) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
             busyLabel = "正在下载 " + entry.name
+            val resolver = context.contentResolver
             try {
-                val target = java.io.File(context.cacheDir, "jeex-download")
-                target.mkdirs()
-                val file = api.sftpDownload(hostId, entry.path.ifEmpty { join(entry.name) }, target, sessionId)
-                context.contentResolver.openOutputStream(uri)?.use { output ->
-                    file.inputStream().use { input -> input.copyTo(output) }
-                }
-                snackbar.showSnackbar("已保存 " + entry.name)
-                file.delete()
+                val remote = entry.path.ifEmpty { join(entry.name) }
+                val sink = resolver.openOutputStream(uri)
+                    ?: throw IOException("无法写入所选位置")
+                val saved = sink.use { output -> api.sftpDownload(hostId, remote, sessionId, output) }
+                snackbar.showSnackbar("已保存 " + entry.name + " · " + formatSize(saved))
             } catch (failure: Exception) {
+                // Drop the shell the picker just created; otherwise a failed
+                // transfer leaves a 0 KB file that looks like a real download.
+                runCatching { DocumentsContract.deleteDocument(resolver, uri) }
+                    .onFailure { runCatching { resolver.delete(uri, null, null) } }
                 snackbar.showSnackbar(failure.message ?: "下载失败")
             }
             busy = false
@@ -417,6 +427,8 @@ fun FilesScreen(
                         onOpenEditor(entry.path.ifEmpty { join(entry.name) })
                     }
                     SheetAction(Icons.Rounded.Download, "下载") {
+                        pendingDownload = entry
+                        actionsFor = null
                         downloadLauncher.launch(entry.name)
                     }
                 }

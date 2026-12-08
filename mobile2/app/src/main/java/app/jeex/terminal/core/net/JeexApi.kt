@@ -25,8 +25,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -60,6 +60,12 @@ class JeexApi(val auth: AuthStore) {
         .writeTimeout(90, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .build()
+
+    // File transfers get their own patience budget: a 20 MB APK over a slow
+    // link must not trip the interactive read timeout halfway through.
+    private val downloadClient: OkHttpClient = client.newBuilder()
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     // OkHttp rejects ws/wss in HttpUrl; it upgrades an http/https URL during
@@ -376,22 +382,25 @@ class JeexApi(val auth: AuthStore) {
         if (code !in 200..299) throw decodeError(code, text)
     }
 
+    /**
+     * Streams a remote file straight into [sink] and returns the byte count.
+     * The count is checked against Content-Length so a connection that drops
+     * mid-transfer fails loudly instead of looking like a finished save.
+     */
     suspend fun sftpDownload(
         hostId: String,
         remotePath: String,
-        target: File,
         sessionId: String? = null,
-    ): File = withContext(Dispatchers.IO) {
+        sink: OutputStream,
+    ): Long = withContext(Dispatchers.IO) {
         val encoded = encodeQuery(remotePath)
         val request = buildRequest("/api/sftp/$hostId/download?path=$encoded" + sessionSuffix(sessionId), "GET")
-        client.newCall(request).execute().use { response ->
+        downloadClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw decodeError(response.code, response.body?.string().orEmpty())
             }
-            val stream = response.body?.byteStream() ?: throw ApiException(0, "empty_body", "下载失败")
-            target.parentFile?.mkdirs()
-            target.outputStream().use { output -> stream.copyTo(output) }
-            target
+            val body = response.body ?: throw ApiException(0, "empty_body", "下载失败")
+            body.byteStream().use { input -> copyDownload(input, sink, body.contentLength()) }
         }
     }
 }

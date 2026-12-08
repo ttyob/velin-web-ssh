@@ -14,9 +14,9 @@ if (keystoreFile.exists()) {
 }
 
 // The APK ships from the same release as the server, so its version tracks the
-// Git tag (v0.3.78 -> 0.3.78). The in-app updater compares this value with the
+// Git tag (v0.3.79 -> 0.3.79). The in-app updater compares this value with the
 // newest release tag, so the two must stay in step.
-val appVersionName = "0.3.78"
+val appVersionName = "0.3.79"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }
@@ -80,6 +80,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

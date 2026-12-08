@@ -60,11 +60,26 @@ type aiActivityRecord struct {
 type aiActivityBlock struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
 	ToolUseID string          `json:"tool_use_id"`
 	IsError   bool            `json:"is_error"`
+}
+
+type agyActivityToolCall struct {
+	Name string            `json:"name"`
+	Args map[string]string `json:"args"`
+}
+
+type agyActivityRecord struct {
+	Type      string                `json:"type"`
+	StepIndex int                   `json:"step_index"`
+	CreatedAt string                `json:"created_at"`
+	Content   string                `json:"content"`
+	Thinking  string                `json:"thinking"`
+	ToolCalls []agyActivityToolCall `json:"tool_calls"`
 }
 
 type aiActivityPayload struct {
@@ -114,7 +129,7 @@ func activitySignature(bundle aiTranscriptActivityBundle) string {
 // identities never depend on which unrelated session was polled previously.
 func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivityBundle {
 	bundle := aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}, MessageTurns: map[string]string{}, MessagePhases: map[string]string{}}
-	if cli != "codex" && cli != "claude" {
+	if cli != "codex" && cli != "claude" && cli != "agy" {
 		return bundle
 	}
 	if len(data) > aiActivityTailBytes {
@@ -188,6 +203,40 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 			data = nil
 		}
 		if len(line) > aiActivityMaxLine {
+			continue
+		}
+		if cli == "agy" {
+			var ar agyActivityRecord
+			if json.Unmarshal(line, &ar) != nil {
+				continue
+			}
+			switch ar.Type {
+			case "USER_INPUT":
+				if visibleUserText(agyUserText(ar.Content)) {
+					turn = fmt.Sprintf("agy:%d", ar.StepIndex)
+				}
+			case "PLANNER_RESPONSE":
+				if turn == "" {
+					turn = fmt.Sprintf("agy:window:%d", ar.StepIndex)
+				}
+				if strings.TrimSpace(ar.Thinking) != "" {
+					add("summary", ar.Thinking, fmt.Sprintf("agy:think:%d", ar.StepIndex), ar.CreatedAt)
+				}
+				for j, tc := range ar.ToolCalls {
+					label := formatAgyToolCall(tc)
+					if label != "" {
+						add("tool", label, fmt.Sprintf("agy:tool:%d:%d", ar.StepIndex, j), ar.CreatedAt)
+					}
+				}
+				if visibleUserText(strings.TrimSpace(ar.Content)) {
+					msgID := fmt.Sprintf("agy:%d", ar.StepIndex)
+					if len(ar.ToolCalls) == 0 {
+						setMessage(msgID, "final")
+					} else {
+						setMessage(msgID, "unknown")
+					}
+				}
+			}
 			continue
 		}
 		var r aiActivityRecord
@@ -404,6 +453,10 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 			setMessage(id, phase)
 			for _, b := range blocks {
 				switch b.Type {
+				case "thinking":
+					if strings.TrimSpace(b.Thinking) != "" {
+						add("summary", b.Thinking, id+":think", r.Timestamp)
+					}
 				case "text":
 					// Provisional assistant prose is retained until later records
 					// establish whether this message ended or called a tool.
@@ -572,7 +625,7 @@ var aiActivityCacheMu sync.Mutex
 // The caller must resolve and authorize this exact CLI path before calling.
 // Stat validates each poll; unchanged size/mtime avoids opening or rereading it.
 func readAITranscriptActivity(client *sftp.Client, path, cli, scope string) (aiTranscriptActivityBundle, error) {
-	if cli != "codex" && cli != "claude" {
+	if cli != "codex" && cli != "claude" && cli != "agy" {
 		return aiTranscriptActivityBundle{}, fmt.Errorf("unsupported activity CLI %q", cli)
 	}
 	key := scope + "\x00" + cli + "\x00" + path
@@ -664,4 +717,30 @@ func aiActivityCodexCommentaryID(stamp, text string) string {
 	h := fnv.New64a()
 	_, _ = io.WriteString(h, stamp+"\x00"+text)
 	return fmt.Sprintf("codex:progress:%x", h.Sum64())
+}
+
+func formatAgyToolCall(tc agyActivityToolCall) string {
+	name := strings.TrimSpace(tc.Name)
+	if name == "" {
+		return ""
+	}
+	unquote := func(s string) string {
+		s = strings.TrimSpace(s)
+		if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+			var out string
+			if json.Unmarshal([]byte(s), &out) == nil {
+				return out
+			}
+		}
+		return s
+	}
+	for _, key := range []string{"toolSummary", "CommandLine", "Path", "query"} {
+		if raw := tc.Args[key]; raw != "" {
+			val := strings.TrimSpace(unquote(raw))
+			if val != "" {
+				return name + ": " + aiActivityBound(val, 160)
+			}
+		}
+	}
+	return name
 }

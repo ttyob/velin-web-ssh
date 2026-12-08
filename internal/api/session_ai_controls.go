@@ -82,7 +82,7 @@ func resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client
 	if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 		directory = cwd
 	}
-	processRecord, err := resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory)
+	processRecord, err := resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
 	if err != nil {
 		return directory, "", err
 	}

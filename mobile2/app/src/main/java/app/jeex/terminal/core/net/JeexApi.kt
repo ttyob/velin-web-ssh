@@ -7,11 +7,14 @@ import app.jeex.terminal.core.model.ArchiveTask
 import app.jeex.terminal.core.model.AiStream
 import app.jeex.terminal.core.model.AuthResponse
 import app.jeex.terminal.core.model.CreateSessionRequest
+import app.jeex.terminal.core.model.Credential
 import app.jeex.terminal.core.model.Host
+import app.jeex.terminal.core.model.HostTestResult
 import app.jeex.terminal.core.model.LoginRequest
 import app.jeex.terminal.core.model.OpenWebServiceResponse
 import app.jeex.terminal.core.model.RemoteListing
 import app.jeex.terminal.core.model.RemoteTextFile
+import app.jeex.terminal.core.model.SaveHostRequest
 import app.jeex.terminal.core.model.SaveWebServiceRequest
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.User
@@ -235,6 +238,21 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun hosts(): List<Host> = decode(raw("/api/hosts", "GET"))
+
+    suspend fun credentials(): List<Credential> = decode(raw("/api/credentials", "GET"))
+
+    suspend fun createHost(request: SaveHostRequest): Host =
+        decode(raw("/api/hosts", "POST", encode(request)))
+
+    suspend fun updateHost(id: String, request: SaveHostRequest): Host =
+        decode(raw("/api/hosts/$id", "PUT", encode(request)))
+
+    suspend fun deleteHost(id: String) {
+        raw("/api/hosts/$id", "DELETE")
+    }
+
+    suspend fun testHost(id: String): HostTestResult =
+        decode(raw("/api/hosts/$id/test", "POST", emptyBody()))
 
     suspend fun webServices(): List<WebService> = decode(raw("/api/web-services", "GET"))
 

@@ -322,7 +322,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 			directory = cwd
 		}
-		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory)
+		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
 		if errors.Is(err, errAITranscriptPending) {
 			writeAIPendingStream(w, cli, label, directory)
 			return

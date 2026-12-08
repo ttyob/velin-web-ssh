@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 type cachedAITranscript struct {
@@ -412,15 +413,29 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 		return "", errAITranscriptPending
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].modified > found[j].modified })
+	// Cap the number of SFTP file inspections so large historical session
+	// archives cannot blow the 8s WS foreground probe deadline.
+	const maxInspect = 40
+	if len(found) > maxInspect {
+		found = found[:maxInspect]
+	}
 	matched := []candidate{}
 	unreadable := false
 	for _, item := range found {
+		if ctx.Err() != nil {
+			break
+		}
 		ok, err := aiTranscriptFileMatches(client, item.path, cli, directory, "")
 		if err != nil {
 			unreadable = true
 		}
 		if err == nil && ok {
 			matched = append(matched, item)
+			// Once we already have the newest live record updated after process
+			// start, no older archive can beat it.
+			if !started.IsZero() && !time.Unix(0, item.modified).Before(started.Add(-2*time.Minute)) {
+				break
+			}
 		}
 	}
 	if len(matched) == 0 {
@@ -435,17 +450,14 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 	if len(matched) == 1 {
 		return matched[0].path, nil
 	}
-	// Several sessions share one directory. Only a record created after this
-	// CLI process started can belong to it; older sessions stayed untouched.
+	// Several sessions share one directory. A record updated after this CLI
+	// process started belongs to it; pick the newest one even if the session
+	// later went idle for >15m or rotated within the same process.
 	if !started.IsZero() {
-		live := []candidate{}
 		for _, item := range matched {
 			if !time.Unix(0, item.modified).Before(started.Add(-2 * time.Minute)) {
-				live = append(live, item)
+				return item.path, nil
 			}
-		}
-		if len(live) == 1 {
-			return live[0].path, nil
 		}
 	}
 	// Without a start time, only a record still being appended right now is
@@ -460,7 +472,7 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 // alone. Normal shells carry an exact session marker; tmux supplies pane_pid.
 // cwd is only a consistency check. If the CLI closes its JSONL fd between
 // writes, or several records are open, callers must report unknown identity.
-func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string) (string, error) {
+func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, sshClients ...*ssh.Client) (string, error) {
 	read := func(name string, limit int64) (string, error) {
 		file, err := client.Open(name)
 		if err != nil {
@@ -504,6 +516,7 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 	// is showing, so count groups rather than individual processes.
 	foregroundGroups := map[string]bool{}
 	foreground := 0
+	foregroundPIDs := []string{}
 	// /proc/<pid> carries the process start time in its inode timestamps.
 	// The newest start in the foreground group is when the CLI was launched.
 	var started time.Time
@@ -554,6 +567,7 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 			foregroundGroups[fields[2]] = true
 			foreground++
 		}
+		foregroundPIDs = append(foregroundPIDs, entry.Name())
 		if info, statErr := client.Stat(root); statErr == nil && info.ModTime().After(started) {
 			started = info.ModTime()
 		}
@@ -611,6 +625,13 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 			// prompt creates the session. That is an empty conversation, not an
 			// unknown identity.
 			return "", errAITranscriptPending
+		}
+		if cli == "codex" && len(sshClients) > 0 && sshClients[0] != nil {
+			if dbPath, dbErr := resolveCodexTranscriptFromSQLite(ctx, sshClients[0], home, directory, foregroundPIDs, started); dbErr == nil {
+				return dbPath, nil
+			} else if errors.Is(dbErr, errAITranscriptPending) {
+				return "", errAITranscriptPending
+			}
 		}
 		name, pickErr := newestDirectoryTranscript(ctx, client, home, cli, directory, started)
 		if pickErr == nil {

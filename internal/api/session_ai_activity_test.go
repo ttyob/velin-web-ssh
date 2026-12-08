@@ -142,7 +142,7 @@ func TestAIActivityCodexRunningTurnKeepsTaskStartedIdentity(t *testing.T) {
 func TestAIActivityClaudeToolsStreamingCommentaryAndFinal(t *testing.T) {
 	data := activityJSONL(
 		`{"type":"user","uuid":"u1","message":{"role":"user","content":"检查"}}`,
-		`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"stream1","content":[{"type":"thinking","thinking":"SECRET1"},{"type":"text","text":"检查依赖"}]}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"stream1","content":[{"type":"thinking","thinking":"先看依赖版本"},{"type":"text","text":"检查依赖"}]}}`,
 		`{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"stream1","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool1","name":"Bash","input":{"command":"go test ./...","thinking":"SECRET2"}}]}}`,
 		`{"type":"user","uuid":"tool-result","parentUuid":"a2","message":{"content":[{"type":"tool_result","tool_use_id":"tool1","is_error":true,"content":"SECRET3"}]}}`,
 		`{"type":"assistant","uuid":"final1","parentUuid":"tool-result","message":{"id":"stream2","stop_reason":"end_turn","content":[{"type":"text","text":"完成"}]}}`,
@@ -150,8 +150,11 @@ func TestAIActivityClaudeToolsStreamingCommentaryAndFinal(t *testing.T) {
 		`{"type":"assistant","uuid":"meta","isMeta":true,"message":{"stop_reason":"tool_use","content":[{"type":"text","text":"SECRET5"}]}}`,
 	)
 	b := parseAITranscriptActivityBundle(data, "claude")
-	if len(b.Activities) != 3 {
+	if len(b.Activities) != 4 {
 		t.Fatalf("activities=%+v", b.Activities)
+	}
+	if b.Activities[0].Kind != "summary" || b.Activities[0].Text != "先看依赖版本" {
+		t.Fatalf("expected thinking summary first, got %+v", b.Activities[0])
 	}
 	for _, a := range b.Activities {
 		if a.TurnID != "claude:u1" || !reflect.DeepEqual(a.MessageIDs, []string{"claude:final1"}) {
@@ -168,6 +171,29 @@ func TestAIActivityClaudeToolsStreamingCommentaryAndFinal(t *testing.T) {
 	filtered := filterFinalAITranscriptMessages([]aiTranscriptMessage{{ID: "claude:a1", Role: "assistant"}, {ID: "claude:final1", Role: "assistant"}, {ID: "legacy", Role: "assistant"}}, b)
 	if len(filtered) != 2 || filtered[0].ID != "claude:final1" || filtered[1].ID != "legacy" {
 		t.Fatalf("history=%+v", filtered)
+	}
+}
+
+func TestAIActivityAntigravityThinkingAndTools(t *testing.T) {
+	data := activityJSONL(
+		`{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-08T10:00:00Z","content":"帮我检查代码"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T10:00:01Z","thinking":"先查看项目文件结构","tool_calls":[{"name":"run_command","args":{"toolSummary":"\"List files\""}}]}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-08T10:00:05Z","content":"检查完成"}`,
+	)
+	b := parseAITranscriptActivityBundle(data, "agy")
+	if len(b.Activities) != 2 {
+		t.Fatalf("expected 2 agy activities, got %+v", b.Activities)
+	}
+	if b.Activities[0].Kind != "summary" || b.Activities[0].Text != "先查看项目文件结构" {
+		t.Fatalf("unexpected thinking activity: %+v", b.Activities[0])
+	}
+	if b.Activities[1].Kind != "tool" || b.Activities[1].Text != "run_command: List files" {
+		t.Fatalf("unexpected tool activity: %+v", b.Activities[1])
+	}
+	for _, a := range b.Activities {
+		if a.TurnID != "agy:0" || !reflect.DeepEqual(a.MessageIDs, []string{"agy:2"}) {
+			t.Fatalf("unexpected agy mapping: %+v", a)
+		}
 	}
 }
 

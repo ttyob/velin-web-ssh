@@ -213,7 +213,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				directory = cwd
 			}
 			var resolveErr error
-			processRecord, resolveErr = resolveAIProcessTranscript(opCtx, sc, "/proc", home, meta.ID, panePID, cli, directory)
+			processRecord, resolveErr = resolveAIProcessTranscript(opCtx, sc, "/proc", home, meta.ID, panePID, cli, directory, client)
 			if resolveErr != nil {
 				return cli, label, directory, lines, "", resolveErr
 			}

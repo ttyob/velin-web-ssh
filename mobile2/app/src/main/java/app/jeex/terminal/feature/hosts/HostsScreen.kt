@@ -31,11 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
@@ -75,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.jeex.terminal.core.model.CreateSessionRequest
+import app.jeex.terminal.core.model.Credential
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.WebService
@@ -107,6 +111,7 @@ fun HostsScreen(
     val context = LocalContext.current
     var subTab by remember { mutableStateOf(HostsSubTab.Hosts) }
     var hosts by remember { mutableStateOf<List<Host>>(emptyList()) }
+    var credentials by remember { mutableStateOf<List<Credential>>(emptyList()) }
     var webServices by remember { mutableStateOf<List<WebService>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
@@ -115,6 +120,10 @@ fun HostsScreen(
     var busyHost by remember { mutableStateOf<String?>(null) }
     var busyServiceId by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf<Host?>(null) }
+    var creatingHost by remember { mutableStateOf(false) }
+    var editingHost by remember { mutableStateOf<Host?>(null) }
+    var deletingHost by remember { mutableStateOf<Host?>(null) }
+    var savingHost by remember { mutableStateOf(false) }
     var editingService by remember { mutableStateOf<WebService?>(null) }
     var creatingService by remember { mutableStateOf(false) }
     var deletingService by remember { mutableStateOf<WebService?>(null) }
@@ -132,6 +141,7 @@ fun HostsScreen(
                 compareBy<Host> { it.sortOrder }.thenBy { it.name.ifBlank { it.address } },
             )
             webServices = runCatching { api.webServices() }.getOrDefault(webServices)
+            credentials = runCatching { api.credentials() }.getOrDefault(credentials)
             error = null
         } catch (failure: Exception) {
             error = failure.message ?: "读取主机失败"
@@ -260,21 +270,25 @@ fun HostsScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (subTab == HostsSubTab.Proxy) {
-                            Surface(
-                                onClick = { creatingService = true },
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = "添加反向代理",
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                        Surface(
+                            onClick = {
+                                if (subTab == HostsSubTab.Hosts) {
+                                    creatingHost = true
+                                } else {
+                                    creatingService = true
                                 }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = if (subTab == HostsSubTab.Hosts) "添加主机" else "添加反向代理",
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                         }
                         if (hosts.isNotEmpty() || webServices.isNotEmpty()) {
@@ -449,6 +463,26 @@ fun HostsScreen(
                                                     null,
                                                 )
                                             },
+                                            onTest = {
+                                                if (busyHost != null) return@HostCard
+                                                scope.launch {
+                                                    busyHost = host.id
+                                                    try {
+                                                        val res = api.testHost(host.id)
+                                                        Toast.makeText(
+                                                            context,
+                                                            "连接成功 · ${res.latencyMs} ms",
+                                                            Toast.LENGTH_SHORT,
+                                                        ).show()
+                                                    } catch (failure: Exception) {
+                                                        actionError = failure.message ?: "连接测试失败"
+                                                    } finally {
+                                                        busyHost = null
+                                                    }
+                                                }
+                                            },
+                                            onEdit = { editingHost = host },
+                                            onDelete = { deletingHost = host },
                                         )
                                     }
                                 }
@@ -499,6 +533,72 @@ fun HostsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { opening = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (creatingHost || editingHost != null) {
+        val current = editingHost
+        HostEditorDialog(
+            initial = current,
+            existingGroups = groups,
+            credentials = credentials,
+            busy = savingHost,
+            onDismiss = {
+                creatingHost = false
+                editingHost = null
+            },
+            onSave = { req ->
+                scope.launch {
+                    savingHost = true
+                    try {
+                        if (current == null) {
+                            api.createHost(req)
+                            Toast.makeText(context, "已添加主机", Toast.LENGTH_SHORT).show()
+                        } else {
+                            api.updateHost(current.id, req)
+                            Toast.makeText(context, "已保存主机", Toast.LENGTH_SHORT).show()
+                        }
+                        creatingHost = false
+                        editingHost = null
+                        load(initial = false)
+                    } catch (failure: Exception) {
+                        actionError = failure.message ?: "保存主机失败"
+                    } finally {
+                        savingHost = false
+                    }
+                }
+            },
+        )
+    }
+
+    deletingHost?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingHost = null },
+            title = { Text("删除主机") },
+            text = { Text("确定删除主机「${target.name.ifBlank { target.address }}」？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val id = target.id
+                        deletingHost = null
+                        scope.launch {
+                            busyHost = id
+                            try {
+                                api.deleteHost(id)
+                                Toast.makeText(context, "已删除主机", Toast.LENGTH_SHORT).show()
+                                load(initial = false)
+                            } catch (failure: Exception) {
+                                actionError = failure.message ?: "删除主机失败"
+                            } finally {
+                                busyHost = null
+                            }
+                        }
+                    },
+                ) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingHost = null }) { Text("取消") }
             },
         )
     }
@@ -740,6 +840,9 @@ private fun HostCard(
     filesBtnColor: Color,
     onOpen: () -> Unit,
     onFiles: () -> Unit,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember(host.id) { mutableStateOf(false) }
@@ -916,6 +1019,16 @@ private fun HostCard(
                         onClick = { menu = false; onFiles() },
                     )
                     DropdownMenuItem(
+                        text = { Text("测试连通性") },
+                        leadingIcon = { Icon(Icons.Rounded.NetworkCheck, contentDescription = null) },
+                        onClick = { menu = false; onTest() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("编辑主机") },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                        onClick = { menu = false; onEdit() },
+                    )
+                    DropdownMenuItem(
                         text = { Text("复制连接地址") },
                         leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                         onClick = {
@@ -924,6 +1037,13 @@ private fun HostCard(
                                 .setPrimaryClip(ClipData.newPlainText("host", fullTarget))
                             Toast.makeText(context, "已复制连接地址", Toast.LENGTH_SHORT).show()
                         },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("删除主机", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        },
+                        onClick = { menu = false; onDelete() },
                     )
                 }
             }

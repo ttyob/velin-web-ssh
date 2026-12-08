@@ -129,6 +129,16 @@ data class AiMessage(
 )
 
 @Serializable
+data class AiActivity(
+    val id: String = "",
+    val turnID: String = "",
+    val text: String = "",
+    val kind: String = "",
+    val timestamp: String = "",
+    val messageIDs: List<String> = emptyList(),
+)
+
+@Serializable
 data class AiStream(
     val changed: Boolean = false,
     val pending: Boolean = false,
@@ -141,6 +151,8 @@ data class AiStream(
     val turnState: String = "",
     val directory: String = "",
     val messages: List<AiMessage> = emptyList(),
+    val activitySignature: String = "",
+    val activity: List<AiActivity>? = null,
 )
 
 @Serializable
@@ -269,4 +281,34 @@ data class SaveWebServiceRequest(
 @Serializable
 data class OpenWebServiceResponse(
     val url: String = "",
+)
+
+@Serializable
+data class Credential(
+    val id: String = "",
+    val name: String = "",
+    val kind: String = "",
+)
+
+@Serializable
+data class SaveHostRequest(
+    val name: String,
+    val address: String,
+    val port: Int = 22,
+    val protocol: String = "ssh",
+    val username: String = "",
+    val groupName: String = "",
+    val tags: String = "",
+    val notes: String = "",
+    val authMode: String = "password",
+    @SerialName("credentialID") val credentialId: String = "",
+    val password: String = "",
+    val sessionMode: String = "tmux",
+    val initialDirectory: String = "",
+)
+
+@Serializable
+data class HostTestResult(
+    val latencyMs: Int = 0,
+    val protocol: String = "",
 )

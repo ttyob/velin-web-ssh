@@ -60,11 +60,16 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.LinkOff
@@ -125,6 +130,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiMessage
@@ -584,6 +590,7 @@ private fun AiConversation(
 
     var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
+    var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
     var turnState by remember(sessionId) { mutableStateOf("") }
     var error by remember(sessionId) { mutableStateOf<String?>(null) }
     var loading by remember(sessionId) { mutableStateOf(true) }
@@ -668,6 +675,9 @@ private fun AiConversation(
         if (record != stream.record) record = stream.record
         if (turnState != stream.turnState) turnState = stream.turnState
         if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
+        if (stream.activity != null) {
+            activities = stream.activity
+        }
         if (stream.turnState == "running" && runningSince == 0L) {
             // Re-entry mid-turn: count from the prompt that opened the turn
             // instead of from this screen opening.
@@ -1124,21 +1134,59 @@ private fun AiConversation(
                     cli = info?.cli.orEmpty(),
                 )
 
-                else -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    itemsIndexed(messages, key = { _, message -> message.id }) { _, message ->
-                        MessageBubble(
-                            message = message,
-                            cli = cli,
-                            senderFallback = senderFallback,
-                        )
+                else -> {
+                    val activitiesByMessage = remember(activities) {
+                        val grouped = HashMap<String, MutableList<AiActivity>>()
+                        activities.forEach { act ->
+                            act.messageIDs.forEach { mid ->
+                                grouped.getOrPut(mid) { mutableListOf() }.add(act)
+                            }
+                        }
+                        grouped
                     }
-                    if (effectiveTurnState == "running") {
-                        item(key = "typing") { TypingIndicator(cli = cli) }
+                    val liveActivities = remember(activities) {
+                        activities.filter { it.messageIDs.isEmpty() }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(messages, key = { _, message -> message.id }) { _, message ->
+                            val bound = activitiesByMessage[message.id]
+                            if (!bound.isNullOrEmpty() && message.role.equals("assistant", ignoreCase = true)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    ActivityProcessCard(
+                                        activities = bound,
+                                        live = false,
+                                    )
+                                    MessageBubble(
+                                        message = message,
+                                        cli = cli,
+                                        senderFallback = senderFallback,
+                                    )
+                                }
+                            } else {
+                                MessageBubble(
+                                    message = message,
+                                    cli = cli,
+                                    senderFallback = senderFallback,
+                                )
+                            }
+                        }
+                        if (effectiveTurnState == "running") {
+                            if (liveActivities.isNotEmpty()) {
+                                item(key = "live-activity") {
+                                    ActivityProcessCard(
+                                        activities = liveActivities,
+                                        live = true,
+                                    )
+                                }
+                            } else {
+                                item(key = "typing") { TypingIndicator(cli = cli) }
+                            }
+                        }
                     }
                 }
             }
@@ -2094,6 +2142,132 @@ private fun TurnBadge(turnState: String, runningSince: Long) {
                     color = color.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.labelSmall,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivityProcessCard(
+    activities: List<AiActivity>,
+    live: Boolean,
+) {
+    var expanded by remember(live, activities.firstOrNull()?.turnID) { mutableStateOf(false) }
+    val previewCount = 4
+    val shown = when {
+        expanded -> activities
+        live -> activities.takeLast(previewCount)
+        else -> emptyList()
+    }
+    val hiddenCount = (activities.size - shown.size).coerceAtLeast(0)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (live) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (live) {
+                    PulsingDot(MaterialTheme.colorScheme.primary, size = 7.dp)
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Psychology,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = if (live) {
+                        "正在思考与执行 · ${activities.size} 步"
+                    } else {
+                        "思考与执行过程 · ${activities.size} 步"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (live && hiddenCount > 0 && !expanded) {
+                    Text(
+                        text = "展开全部",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (shown.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    shown.forEach { item ->
+                        val (icon, tint, mono) = when (item.kind) {
+                            "summary" -> Triple(Icons.Rounded.Psychology, MaterialTheme.colorScheme.tertiary, false)
+                            "tool" -> Triple(Icons.Rounded.Build, MaterialTheme.colorScheme.primary, true)
+                            "status" -> Triple(Icons.Rounded.CheckCircleOutline, MaterialTheme.colorScheme.onSurfaceVariant, false)
+                            else -> Triple(Icons.Rounded.ChatBubbleOutline, MaterialTheme.colorScheme.onSurfaceVariant, false)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.padding(top = 2.dp).size(13.dp),
+                            )
+                            Text(
+                                text = item.text,
+                                style = if (mono) {
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                    )
+                                } else {
+                                    MaterialTheme.typography.bodySmall
+                                },
+                                color = if (item.kind == "status") {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                                },
+                                maxLines = if (expanded) 12 else 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

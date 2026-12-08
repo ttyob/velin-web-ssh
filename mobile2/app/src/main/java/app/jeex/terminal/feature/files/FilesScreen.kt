@@ -149,6 +149,7 @@ fun FilesScreen(
     hostId: String,
     hostName: String,
     sessionId: String?,
+    initialPath: String = "",
     onBack: () -> Unit,
     onOpenEditor: (String) -> Unit,
 ) {
@@ -190,7 +191,9 @@ fun FilesScreen(
         }
     }
 
-    LaunchedEffect(hostId, sessionId) { load(null) }
+    LaunchedEffect(hostId, sessionId, initialPath) {
+        load(initialPath.trim().ifEmpty { null })
+    }
 
     fun join(name: String): String {
         val base = path.ifEmpty { "/" }

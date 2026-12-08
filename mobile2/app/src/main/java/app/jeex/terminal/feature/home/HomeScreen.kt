@@ -72,7 +72,7 @@ fun HomeScreen(
     auth: AuthStore,
     visible: Boolean = true,
     onOpenSession: (SessionRecord) -> Unit,
-    onOpenFiles: (String, String, String?) -> Unit,
+    onOpenFiles: (String, String, String?, String) -> Unit,
     onOpenWebProxy: (String, String) -> Unit,
     onSignedOut: () -> Unit,
     themeMode: ThemeMode,
@@ -155,7 +155,9 @@ fun HomeScreen(
                         HomeTab.Sessions -> SessionListScreen(
                             api = api,
                             onOpenSession = onOpenSession,
-                            onOpenFiles = onOpenFiles,
+                            onOpenFiles = { hostId, hostName, sessionId ->
+                                onOpenFiles(hostId, hostName, sessionId, "")
+                            },
                             onSignedOut = onSignedOut,
                             onCreateAiSession = { creating = true },
                             refreshKey = sessionRefresh,
@@ -165,6 +167,9 @@ fun HomeScreen(
                             api = api,
                             active = visible && active,
                             onOpenTerminal = onOpenSession,
+                            onOpenFiles = { hostId, hostName, sessionId, initialPath ->
+                                onOpenFiles(hostId, hostName, sessionId, initialPath)
+                            },
                             onBack = { selected = HomeTab.Sessions.name },
                             openSession = openAiSession,
                             onCreateSession = { creating = true },
@@ -173,7 +178,9 @@ fun HomeScreen(
                         HomeTab.Hosts -> HostsScreen(
                             api = api,
                             onOpenSession = onOpenSession,
-                            onOpenFiles = onOpenFiles,
+                            onOpenFiles = { hostId, hostName, sessionId ->
+                                onOpenFiles(hostId, hostName, sessionId, "")
+                            },
                             onOpenWebProxy = onOpenWebProxy,
                         )
 

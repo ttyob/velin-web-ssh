@@ -153,6 +153,7 @@ private sealed interface Route {
         val hostId: String,
         val hostName: String,
         val sessionId: String?,
+        val initialPath: String = "",
     ) : Route
 
     data class Editor(
@@ -231,8 +232,15 @@ private fun JeexApp(
                 auth = container.authStore,
                 visible = homeVisible,
                 onOpenSession = { session -> stack.add(Route.Terminal(session)) },
-                onOpenFiles = { hostId, hostName, sessionId ->
-                    stack.add(Route.Files(hostId = hostId, hostName = hostName, sessionId = sessionId))
+                onOpenFiles = { hostId, hostName, sessionId, initialPath ->
+                    stack.add(
+                        Route.Files(
+                            hostId = hostId,
+                            hostName = hostName,
+                            sessionId = sessionId,
+                            initialPath = initialPath,
+                        ),
+                    )
                 },
                 onOpenWebProxy = { title, url ->
                     stack.add(Route.WebProxy(title = title, url = url))
@@ -284,6 +292,7 @@ private fun JeexApp(
                     hostId = current.hostId,
                     hostName = current.hostName,
                     sessionId = current.sessionId,
+                    initialPath = current.initialPath,
                     onBack = { popTo(stack.size - 1) },
                     onOpenEditor = { path ->
                         stack.add(

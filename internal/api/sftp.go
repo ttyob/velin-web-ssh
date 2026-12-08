@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -185,6 +186,17 @@ func (a *API) sftpList(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	dir := cleanRemotePath(r.URL.Query().Get("path"))
 	if dir == "." {
+		// When opened from a live terminal or AI session without an explicit path,
+		// start in that session's current working directory instead of $HOME.
+		if sessionID := strings.TrimSpace(r.URL.Query().Get("session")); sessionID != "" {
+			if sessionDir := a.resolveSessionWorkingDir(r.Context(), currentUser(r).ID, sessionID, client.Client); sessionDir != "" {
+				if info, statErr := client.Stat(sessionDir); statErr == nil && info.IsDir() {
+					dir = sessionDir
+				}
+			}
+		}
+	}
+	if dir == "." {
 		// Win32-OpenSSH reports the home directory through realpath only; without
 		// this the tree opens at a literal "." for Windows hosts.
 		if wd, wdErr := client.Getwd(); wdErr == nil && strings.TrimSpace(wd) != "" {
@@ -201,6 +213,43 @@ func (a *API) sftpList(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"name": entry.Name(), "path": path.Join(dir, entry.Name()), "size": entry.Size(), "mode": entry.Mode().String(), "directory": entry.IsDir(), "symlink": entry.Mode()&os.ModeSymlink != 0, "modifiedAt": entry.ModTime()})
 	}
 	writeJSON(w, 200, map[string]any{"path": dir, "entries": out})
+}
+
+func (a *API) resolveSessionWorkingDir(parentCtx context.Context, userID, sessionID string, sftpClient *sftp.Client) string {
+	live, err := a.terminals.Get(userID, sessionID)
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	defer cancel()
+
+	dir := ""
+	if bridgeDir, dirErr := live.BridgeDirectory(ctx); dirErr == nil {
+		dir = strings.TrimSpace(bridgeDir)
+	}
+	// If an AI CLI is running in the foreground, prefer its own cwd so the file
+	// manager matches the project directory shown in the AI header.
+	if lines, procErr := live.ForegroundCommandLines(ctx); procErr == nil {
+		if cli, _ := detectAICLI(lines); cli != "" {
+			meta, sshClient := live.Meta(), live.SSHClient()
+			if sshClient != nil && sftpClient != nil && meta.SessionMode != "normal" {
+				command := "tmux -L " + shellQuote(meta.TmuxSocket) + " display-message -p -t " + shellQuote(meta.TmuxName) + " '#{pane_pid}'"
+				if panePID, paneErr := runRemoteCommand(ctx, sshClient, command, nil); paneErr == nil {
+					if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", strings.TrimSpace(panePID), cli); cwdErr == nil && cwd != "" {
+						dir = cwd
+					}
+				}
+			}
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	cleaned := cleanRemotePath(dir)
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
 }
 
 func (a *API) sftpDownload(w http.ResponseWriter, r *http.Request) {

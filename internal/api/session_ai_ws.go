@@ -13,12 +13,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
 	"golang.org/x/crypto/ssh"
 )
 
 const (
-	aiWSRunningPollInterval     = 140 * time.Millisecond
+	aiWSRunningPollInterval     = 200 * time.Millisecond
 	aiWSIdlePollInterval        = 1000 * time.Millisecond
 	aiWSMissingPollInterval     = 3000 * time.Millisecond
 	aiWSForegroundRefreshTTL    = 6 * time.Second
@@ -26,7 +25,6 @@ const (
 	aiWSInteractionFastInterval = 800 * time.Millisecond
 	aiWSInteractionIdleInterval = 2500 * time.Millisecond
 	aiWSInteractionRefreshTTL   = 20 * time.Second
-	aiWSLiveDraftInterval       = 140 * time.Millisecond
 	aiWSPingInterval            = 25 * time.Second
 	aiWSReadWait                = 65 * time.Second
 	aiWSWriteWait               = 10 * time.Second
@@ -136,8 +134,6 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 	lastPending := false
 	lastStatusKey := ""
 	sentInitial := false
-	var lastMessages []aiTranscriptMessage
-	var lastActivities []aiTranscriptActivity
 	var lastUsage aiSessionUsage
 	var hasLastUsage bool
 
@@ -259,8 +255,6 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		lastActivitySig = actSig
 		lastTurnState = aiTurnIdle.String()
 		lastPending = true
-		lastMessages = nil
-		lastActivities = nil
 		lastUsage = aiSessionUsage{}
 		hasLastUsage = false
 		sentInitial = true
@@ -398,9 +392,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		if activityErr != nil {
 			activity = aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
 		}
-		lastActivities = activity.Activities
 		messages = filterFinalAITranscriptMessages(messages, activity)
-		lastMessages = messages
 		usage, usageErr := readAISessionUsage(sc, transcriptPath, cachedCLI, scope)
 		usageChanged := usageErr == nil && (!hasLastUsage || !usage.equal(lastUsage))
 		activityVersion := activitySignature(activity)
@@ -505,65 +497,12 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
-	// Live streaming draft push state (extracted from terminal screen while running).
-	var (
-		lastDraftCheckAt time.Time
-		lastDraftText    string
-	)
-
-	maybePushDraft := func() error {
-		activeCLI := cachedCLI == "agy" || cachedCLI == "codex" || cachedCLI == "claude"
-		if !activeCLI || lastTurnState != aiTurnRunning.String() || lastInteractionWaiting {
-			if lastDraftText != "" {
-				lastDraftText = ""
-				return writeJSON(map[string]any{
-					"type":      "draft",
-					"cli":       cachedCLI,
-					"text":      "",
-					"turnState": lastTurnState,
-				})
-			}
-			return nil
-		}
-		now := time.Now()
-		if !lastDraftCheckAt.IsZero() && now.Sub(lastDraftCheckAt) < aiWSLiveDraftInterval {
-			return nil
-		}
-		lastDraftCheckAt = now
-		opCtx, opCancel := context.WithTimeout(ctx, 3*time.Second)
-		defer opCancel()
-		snapshot, snapErr := live.BridgeScreenSnapshot(opCtx)
-		if snapErr != nil {
-			return nil
-		}
-		var plain string
-		if snapshot.Capture != nil {
-			plain = terminalPlainText(*snapshot.Capture)
-		} else {
-			plain = terminalPlainText(sessionbridge.RenderText(snapshot.Raw, snapshot.Cols, snapshot.Rows, max(2, snapshot.Rows)))
-		}
-		draft := extractAILiveDraft(cachedCLI, plain, lastMessages, lastActivities)
-		if draft != lastDraftText {
-			lastDraftText = draft
-			return writeJSON(map[string]any{
-				"type":      "draft",
-				"cli":       cachedCLI,
-				"text":      draft,
-				"turnState": lastTurnState,
-			})
-		}
-		return nil
-	}
-
 	// Send initial snapshot immediately upon connect.
 	nextDelay, err := step(true)
 	if err != nil {
 		return
 	}
 	if err := maybePushInteraction(false); err != nil {
-		return
-	}
-	if err := maybePushDraft(); err != nil {
 		return
 	}
 
@@ -584,9 +523,6 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if maybePushInteraction(true) != nil {
 				return
 			}
-			if maybePushDraft() != nil {
-				return
-			}
 		case <-nudgeCh:
 			fastUntil = time.Now().Add(aiWSFastNudgeWindow)
 			if !timer.Stop() {
@@ -602,9 +538,6 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if maybePushInteraction(false) != nil {
 				return
 			}
-			if maybePushDraft() != nil {
-				return
-			}
 			timer.Reset(nextDelay)
 		case <-timer.C:
 			nextDelay, err = step(false)
@@ -612,9 +545,6 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if maybePushInteraction(false) != nil {
-				return
-			}
-			if maybePushDraft() != nil {
 				return
 			}
 			timer.Reset(nextDelay)

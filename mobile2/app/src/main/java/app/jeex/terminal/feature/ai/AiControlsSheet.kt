@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,10 +47,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiModelChoice
@@ -333,8 +339,33 @@ internal fun AiControlsSheet(
                                 modifier = Modifier.padding(14.dp),
                             )
                         } else {
+                            val selectedIndex = controls.models.indexOfFirst { it.id == controls.model }
+                                .coerceAtLeast(0)
+                            val modelListState = rememberLazyListState(
+                                initialFirstVisibleItemIndex = (selectedIndex - 1).coerceAtLeast(0),
+                            )
+                            // Prevent ModalBottomSheet's vertical drag handler from stealing
+                            // scroll gestures inside the model list.
+                            val isolateScroll = remember {
+                                object : NestedScrollConnection {
+                                    override fun onPostScroll(
+                                        consumed: Offset,
+                                        available: Offset,
+                                        source: NestedScrollSource,
+                                    ): Offset = Offset(0f, available.y)
+
+                                    override suspend fun onPostFling(
+                                        consumed: Velocity,
+                                        available: Velocity,
+                                    ): Velocity = Velocity(0f, available.y)
+                                }
+                            }
                             LazyColumn(
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                                state = modelListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 300.dp)
+                                    .nestedScroll(isolateScroll),
                             ) {
                                 itemsIndexed(controls.models, key = { _, it -> it.id }) { index, model ->
                                     ModelRow(

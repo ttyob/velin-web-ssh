@@ -164,13 +164,15 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - AI 消息按增量同步：发送后保留 since / after 游标，不重置签名，只拉取游标之后的新增行；合并逻辑在 AiTranscriptMerge.kt，覆盖追加、改写替换、乐观气泡折叠，由 AiTranscriptMergeTest 单元测试保证。
 - AI 对话消息流里展示执行过程：服务端把 `thinking` 块和工具调用整理成 activity 条目，按 messageID 归属到对应回答；agy 从 transcript 的 `PLANNER_RESPONSE` 读取 `thinking` 与 `tool_calls`（`formatAgyToolCall` 输出可读标签），Codex / Claude 使用各自的 thinking 与 tool_use 块。客户端用可折叠分组渲染，未归属的条目显示在消息流末尾，正在执行时与输入指示气泡并存。
 - AI 页先绑定会话再对话：绑定页按主机筛选活跃会话，卡片展示工具徽标、会话标题、主机地址、CLI 名称和目录，点“绑定”后进入对话；已绑定的会话在管理页显示“进入”。绑定记录持久化在 jeex_terminal 的 aiBindings|<serverUrl>|<username>，按 lastUsedAt 排序，再次进入直接打开最近使用，顶栏下拉可切换、可解绑；会话结束后显示“重新绑定 / 解绑”，不再进入空白页。
-- AI 对话支持实时草稿：CLI 执行期间服务端每 140ms 抓一次终端可见画面（`BridgeScreenSnapshot`），用 `extractAILiveDraft` 剥掉 TUI 外壳（状态栏、输入框、spinner、确认弹窗），以上一条已落盘的用户或助手消息和已落盘的 activity 为锚点，只推送新增的流式内容，经 WebSocket 的 `draft` 消息下发；转入空闲、出现确认提示或草稿被清空时立即推送空草稿。检测到确认弹窗时直接不产出草稿，避免把权限提示当成回复。回归测试为 session_ai_draft_test.go。
+- AI 对话改为逐字呈现：服务端不再从终端画面抓取草稿（`extractAILiveDraft` 及测试保留为离线工具），改为客户端收到新落盘的助手消息后按字符逐步展开，带光标脉冲，展开期间自动滚动到底部；历史消息和重新进入会话时直接整段显示，不重播动画。运行态轮询间隔回到 200ms，确认提示仍按快慢两档单独刷新。
+- AI 头部的项目目录可点击：点一下直接打开文件管理器，并以该目录为起点；`sftpList` 在没有显式 path 时按 session 取工作目录（先 `BridgeDirectory`，前台是 AI CLI 时优先 `/proc` 里该 CLI 进程的 cwd），取不到才回退到 home。安卓路由把 `initialPath` 透传给文件页，文件页首次加载就用它。
+- 模型切换面板的型号列表高度上限 300dp、默认滚到当前选中项，并用嵌套滚动隔离挡住 ModalBottomSheet 的纵向拖拽，列表可以正常滑动而不会把弹层拖走。
 - 安卓 AI 消息气泡改用 `AiMarkdown.kt` 渲染：支持标题、段落、围栏代码块（可横滚）、引用、有序 / 无序列表与任务列表、水平分隔线，以及行内粗体、斜体、删除线、代码和链接；链接可点击打开，表格与未知语法按纯文本折行展示。解析测试在 AiMarkdownTest.kt。
 - Codex 模型目录不再丢弃带斜杠的 slug：此前把 `/` 前缀当成其他 provider 的别名过滤掉，导致部分账号在模型切换面板里看不到可用型号；现在只按 `visibility` 过滤，最终是否可用交给 CLI 判断。
 - AI 会话用量：服务端读取当前 transcript 里逐轮累加的 token 与费用字段，汇总成 input / cached / cacheWrite / output / reasoning / total 六项并在 WebSocket 的 `usage` 中下发；已知模型族按每百万 token 单价换算，未知模型只显示真实 token 数、不编造价钱，估算值带 `estimated` 标记。流式接口和轮询接口都会返回，客户端在对话页展示。
 - 思考标签拆分：Codex / agy / Claude 的部分记录把推理写在回复正文里，服务端用 `splitThinkingTags` 拆出 `<think>`、`<thinking>`、`<thought>` 块（含流式中未闭合的尾巴），放入 activity 的 summary，正文只留可见回答；纯推理消息不再出现在历史气泡里。
 - 首页点“+ 新建会话”会提前预取主机列表并缓存，只有读取失败且没有缓存时才显示错误，避免每次打开都闪一下加载态；新建页背景与首页保持一致。
-- 应用版本与发布标签保持一致：`mobile2/app/build.gradle.kts` 里的 `appVersionName` 跟着 Git 标签走（`v0.3.81` → `0.3.81`），`versionCode` 由版本号推导，保证每次发版都单调递增。设置页的“检查更新”直接读 GitHub 最近 10 条 Release，取最新一条带 APK 资源的稳定版本，与本机版本做语义比较，因此两边版本号必须同步改。
+- 应用版本与发布标签保持一致：`mobile2/app/build.gradle.kts` 里的 `appVersionName` 跟着 Git 标签走（`v0.3.82` → `0.3.82`），`versionCode` 由版本号推导，保证每次发版都单调递增。设置页的“检查更新”直接读 GitHub 最近 10 条 Release，取最新一条带 APK 资源的稳定版本，与本机版本做语义比较，因此两边版本号必须同步改。
 - 更新器只接受 GitHub Release 里的 APK 资源，下载到 `cacheDir/updates/`，通过 FileProvider 交给系统安装器；首次安装需要用户授权“安装未知应用”，未授权时只提示、不自动跳转。下载按 `Content-Length` 校验长度，截断或错误内容不会进入安装流程。
 - CLI 身份判定只看进程，不看会话名：扫描远端 /proc，tmux 会话用 pane_pid 限定前景进程组；同一 CLI 的 node 包装进程与原生二进制共享进程组，按进程组计数而不是进程数，避免把一条 Codex 当成两个进程而误判为歧义。
 - 会话记录定位顺序：先读前景 CLI 打开的可写文件描述符（用 fdinfo 判断写权限）；Codex 0.174 在两次写入之间会关闭 fd，所以“单前景 CLI + 同目录唯一记录”时回退到最新目录记录。同目录存在多条记录时，用 /proc/<pid> 目录时间戳（即进程启动时间）排除 CLI 启动之前创建的旧记录，再取最新；仍无法唯一确定就报错而不是读取别人的会话。对应测试为 session_ai_process_fallback_test.go。

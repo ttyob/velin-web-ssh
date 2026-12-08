@@ -193,15 +193,24 @@ public final class TerminalRenderer {
 
         float left = startColumn * mFontWidth;
         float right = left + runWidthColumns * mFontWidth;
+        float measuredPixelWidth = mes;
 
         mes = mes / mFontWidth;
         boolean savedMatrix = false;
-        if (Math.abs(mes - runWidthColumns) > 0.01) {
+        float textLeft = left;
+        if (mes - runWidthColumns > 0.01f) {
+            // Only shrink glyphs that would overflow their allocated columns;
+            // never stretch narrower glyphs (e.g. CJK characters whose natural
+            // 1em square width is ~1.67 columns vs 2.0 allocated columns), as
+            // horizontal-only scaling flattens them noticeably.
             canvas.save();
             canvas.scale(runWidthColumns / mes, 1.f);
             left *= mes / runWidthColumns;
             right *= mes / runWidthColumns;
+            textLeft = left;
             savedMatrix = true;
+        } else if (runWidthColumns - mes > 0.01f) {
+            textLeft = left + ((right - left) - measuredPixelWidth) * 0.5f;
         }
 
         if (backColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
@@ -238,7 +247,7 @@ public final class TerminalRenderer {
             mTextPaint.setColor(foreColor);
 
             // The text alignment is the default Paint.Align.LEFT.
-            canvas.drawText(text, startCharIndex, runWidthChars, left, y - mFontLineSpacingAndAscent, mTextPaint);
+            canvas.drawText(text, startCharIndex, runWidthChars, textLeft, y - mFontLineSpacingAndAscent, mTextPaint);
         }
 
         if (savedMatrix) canvas.restore();

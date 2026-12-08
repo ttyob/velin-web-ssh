@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	aiWSRunningPollInterval     = 250 * time.Millisecond
+	aiWSRunningPollInterval     = 140 * time.Millisecond
 	aiWSIdlePollInterval        = 1000 * time.Millisecond
 	aiWSMissingPollInterval     = 3000 * time.Millisecond
 	aiWSForegroundRefreshTTL    = 6 * time.Second
@@ -26,7 +26,7 @@ const (
 	aiWSInteractionFastInterval = 800 * time.Millisecond
 	aiWSInteractionIdleInterval = 2500 * time.Millisecond
 	aiWSInteractionRefreshTTL   = 20 * time.Second
-	aiWSLiveDraftInterval       = 300 * time.Millisecond
+	aiWSLiveDraftInterval       = 140 * time.Millisecond
 	aiWSPingInterval            = 25 * time.Second
 	aiWSReadWait                = 65 * time.Second
 	aiWSWriteWait               = 10 * time.Second
@@ -137,6 +137,9 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 	lastStatusKey := ""
 	sentInitial := false
 	var lastMessages []aiTranscriptMessage
+	var lastActivities []aiTranscriptActivity
+	var lastUsage aiSessionUsage
+	var hasLastUsage bool
 
 	// Persistent SSH/SFTP & foreground state reused across ticks.
 	var (
@@ -257,6 +260,9 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		lastTurnState = aiTurnIdle.String()
 		lastPending = true
 		lastMessages = nil
+		lastActivities = nil
+		lastUsage = aiSessionUsage{}
+		hasLastUsage = false
 		sentInitial = true
 		return writeJSON(map[string]any{
 			"type":              "stream",
@@ -392,8 +398,11 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		if activityErr != nil {
 			activity = aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
 		}
+		lastActivities = activity.Activities
 		messages = filterFinalAITranscriptMessages(messages, activity)
 		lastMessages = messages
+		usage, usageErr := readAISessionUsage(sc, transcriptPath, cachedCLI, scope)
+		usageChanged := usageErr == nil && (!hasLastUsage || !usage.equal(lastUsage))
 		activityVersion := activitySignature(activity)
 		signature := transcriptSignature(messages)
 		recordBase := filepath.Base(transcriptPath)
@@ -403,7 +412,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		activityChanged := activityVersion != lastActivitySig
 		turnChanged := turnStr != lastTurnState || lastPending || lastStatusKey != ""
 
-		if !sentInitial || changed || activityChanged || turnChanged {
+		if !sentInitial || changed || activityChanged || turnChanged || usageChanged {
 			payload := map[string]any{
 				"type":              "stream",
 				"changed":           changed,
@@ -421,12 +430,19 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if activityChanged {
 				payload["activity"] = activity.Activities
 			}
+			if usageErr == nil && (usageChanged || !sentInitial) {
+				payload["usage"] = usage
+			}
 			if changed {
 				payload["replace"] = !aiTranscriptCanAppend(messages, lastAfter, lastSig, sameRecord)
 				payload["messages"] = aiTranscriptDelta(messages, lastAfter, lastSig, sameRecord)
 			}
 			if err := writeJSON(payload); err != nil {
 				return 0, err
+			}
+			if usageErr == nil {
+				lastUsage = usage
+				hasLastUsage = true
 			}
 			lastSig = signature
 			lastRecord = recordBase
@@ -526,7 +542,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		} else {
 			plain = terminalPlainText(sessionbridge.RenderText(snapshot.Raw, snapshot.Cols, snapshot.Rows, max(2, snapshot.Rows)))
 		}
-		draft := extractAILiveDraft(cachedCLI, plain, lastMessages)
+		draft := extractAILiveDraft(cachedCLI, plain, lastMessages, lastActivities)
 		if draft != lastDraftText {
 			lastDraftText = draft
 			return writeJSON(map[string]any{

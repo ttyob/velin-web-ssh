@@ -155,7 +155,7 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - 首页底部为悬浮胶囊导航（会话 / AI / 主机 / 设置），内容区预留导航高度。AI 对话是独立全屏页面，进入后隐藏导航条，系统返回和顶栏返回都回到会话页。
 - 会话页只列活跃会话，按更新时间倒序，标题显示“N 个活跃 · 服务器”。
 - AI 页输入区为悬浮卡片：`+` 菜单提供粘贴文字和 Enter 发送 / 换行切换（偏好存于 `jeex_terminal` 的 `aiEnterSends`），可展开为全屏草稿编辑；发送后保持焦点，任务执行时同一位置换成停止按钮。
-- 终端“更多”菜单提供“粘贴文字”和“发送图片”：图片压缩为 2048px PNG 上传到远端 `/tmp/jeex-image-<时间戳>.png`，再把路径粘贴给 AI，避免 Codex 读取系统剪贴板图片时因缺少 X11 报错。
+- 终端“更多”菜单提供“粘贴文字”和“发送图片”：图片压缩为 2048px PNG 后写到当前项目目录下的 `clipboard/`（目录自动创建，取名 `clipboard-<时间戳>-image.png`），再把绝对路径粘贴给 AI，避免 Codex 读取系统剪贴板图片时因缺少 X11 报错。项目目录先取 SFTP 的当前路径，取不到时退回 `aiInfo` 的目录；两者都拿不到就报错提示，不再盲目写 /tmp。
 - 终端会话要等 `TerminalView` 完成布局后按真实行列数创建；状态条和只读提示为覆盖层，不改变视口高度，避免 TUI 布局错乱。
 - AI 对话顶栏随滚动动态收起：向新消息方向滚动时折叠会话栏，往回滚动立即展开；程序自身的自动滚动、视口高度变化和收起动画都会短暂屏蔽，避免来回抖动。
 - 终端拖动选择由 `web/src/terminalSelection.ts` 的 `ScrollingSelection` 统一绘制：范围没变化时不重复写选区，输出重绘后会在按住拖动期间强制重画高亮；`trackApplicationClick` 只读取当前文本，不再额外触发一次选区写入，避免拖动时高亮反复闪烁。
@@ -164,10 +164,13 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - AI 消息按增量同步：发送后保留 since / after 游标，不重置签名，只拉取游标之后的新增行；合并逻辑在 AiTranscriptMerge.kt，覆盖追加、改写替换、乐观气泡折叠，由 AiTranscriptMergeTest 单元测试保证。
 - AI 对话消息流里展示执行过程：服务端把 `thinking` 块和工具调用整理成 activity 条目，按 messageID 归属到对应回答；agy 从 transcript 的 `PLANNER_RESPONSE` 读取 `thinking` 与 `tool_calls`（`formatAgyToolCall` 输出可读标签），Codex / Claude 使用各自的 thinking 与 tool_use 块。客户端用可折叠分组渲染，未归属的条目显示在消息流末尾，正在执行时与输入指示气泡并存。
 - AI 页先绑定会话再对话：绑定页按主机筛选活跃会话，卡片展示工具徽标、会话标题、主机地址、CLI 名称和目录，点“绑定”后进入对话；已绑定的会话在管理页显示“进入”。绑定记录持久化在 jeex_terminal 的 aiBindings|<serverUrl>|<username>，按 lastUsedAt 排序，再次进入直接打开最近使用，顶栏下拉可切换、可解绑；会话结束后显示“重新绑定 / 解绑”，不再进入空白页。
-- AI 对话支持实时草稿：CLI 执行期间服务端每 300ms 抓一次终端可见画面（`BridgeScreenSnapshot`），用 `extractAILiveDraft` 剥掉 TUI 外壳（状态栏、输入框、spinner、确认弹窗），以上一条已落盘的用户或助手消息为锚点，只推送新增的流式内容，经 WebSocket 的 `draft` 消息下发；转入空闲、出现确认提示或草稿被清空时立即推送空草稿。检测到确认弹窗时直接不产出草稿，避免把权限提示当成回复。回归测试为 session_ai_draft_test.go。
+- AI 对话支持实时草稿：CLI 执行期间服务端每 140ms 抓一次终端可见画面（`BridgeScreenSnapshot`），用 `extractAILiveDraft` 剥掉 TUI 外壳（状态栏、输入框、spinner、确认弹窗），以上一条已落盘的用户或助手消息和已落盘的 activity 为锚点，只推送新增的流式内容，经 WebSocket 的 `draft` 消息下发；转入空闲、出现确认提示或草稿被清空时立即推送空草稿。检测到确认弹窗时直接不产出草稿，避免把权限提示当成回复。回归测试为 session_ai_draft_test.go。
 - 安卓 AI 消息气泡改用 `AiMarkdown.kt` 渲染：支持标题、段落、围栏代码块（可横滚）、引用、有序 / 无序列表与任务列表、水平分隔线，以及行内粗体、斜体、删除线、代码和链接；链接可点击打开，表格与未知语法按纯文本折行展示。解析测试在 AiMarkdownTest.kt。
 - Codex 模型目录不再丢弃带斜杠的 slug：此前把 `/` 前缀当成其他 provider 的别名过滤掉，导致部分账号在模型切换面板里看不到可用型号；现在只按 `visibility` 过滤，最终是否可用交给 CLI 判断。
-- 应用版本与发布标签保持一致：`mobile2/app/build.gradle.kts` 里的 `appVersionName` 跟着 Git 标签走（`v0.3.80` → `0.3.80`），`versionCode` 由版本号推导，保证每次发版都单调递增。设置页的“检查更新”直接读 GitHub 最近 10 条 Release，取最新一条带 APK 资源的稳定版本，与本机版本做语义比较，因此两边版本号必须同步改。
+- AI 会话用量：服务端读取当前 transcript 里逐轮累加的 token 与费用字段，汇总成 input / cached / cacheWrite / output / reasoning / total 六项并在 WebSocket 的 `usage` 中下发；已知模型族按每百万 token 单价换算，未知模型只显示真实 token 数、不编造价钱，估算值带 `estimated` 标记。流式接口和轮询接口都会返回，客户端在对话页展示。
+- 思考标签拆分：Codex / agy / Claude 的部分记录把推理写在回复正文里，服务端用 `splitThinkingTags` 拆出 `<think>`、`<thinking>`、`<thought>` 块（含流式中未闭合的尾巴），放入 activity 的 summary，正文只留可见回答；纯推理消息不再出现在历史气泡里。
+- 首页点“+ 新建会话”会提前预取主机列表并缓存，只有读取失败且没有缓存时才显示错误，避免每次打开都闪一下加载态；新建页背景与首页保持一致。
+- 应用版本与发布标签保持一致：`mobile2/app/build.gradle.kts` 里的 `appVersionName` 跟着 Git 标签走（`v0.3.81` → `0.3.81`），`versionCode` 由版本号推导，保证每次发版都单调递增。设置页的“检查更新”直接读 GitHub 最近 10 条 Release，取最新一条带 APK 资源的稳定版本，与本机版本做语义比较，因此两边版本号必须同步改。
 - 更新器只接受 GitHub Release 里的 APK 资源，下载到 `cacheDir/updates/`，通过 FileProvider 交给系统安装器；首次安装需要用户授权“安装未知应用”，未授权时只提示、不自动跳转。下载按 `Content-Length` 校验长度，截断或错误内容不会进入安装流程。
 - CLI 身份判定只看进程，不看会话名：扫描远端 /proc，tmux 会话用 pane_pid 限定前景进程组；同一 CLI 的 node 包装进程与原生二进制共享进程组，按进程组计数而不是进程数，避免把一条 Codex 当成两个进程而误判为歧义。
 - 会话记录定位顺序：先读前景 CLI 打开的可写文件描述符（用 fdinfo 判断写权限）；Codex 0.174 在两次写入之间会关闭 fd，所以“单前景 CLI + 同目录唯一记录”时回退到最新目录记录。同目录存在多条记录时，用 /proc/<pid> 目录时间戳（即进程启动时间）排除 CLI 启动之前创建的旧记录，再取最新；仍无法唯一确定就报错而不是读取别人的会话。对应测试为 session_ai_process_fallback_test.go。

@@ -230,10 +230,17 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 				}
 				if visibleUserText(strings.TrimSpace(ar.Content)) {
 					msgID := fmt.Sprintf("agy:%d", ar.StepIndex)
+					thinkPart, answerPart := splitThinkingTags(ar.Content)
+					if thinkPart != "" {
+						add("summary", thinkPart, fmt.Sprintf("agy:thinktag:%d", ar.StepIndex), ar.CreatedAt)
+					}
 					if len(ar.ToolCalls) == 0 {
 						setMessage(msgID, "final")
 					} else {
-						setMessage(msgID, "unknown")
+						setMessage(msgID, "commentary")
+						if answerPart != "" {
+							add("commentary", answerPart, msgID, ar.CreatedAt)
+						}
 					}
 				}
 			}
@@ -286,6 +293,9 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 					}
 				case "task_complete":
 					if p.TurnID != "" && strings.TrimSpace(p.LastAgentMessage) != "" {
+						if thinkPart, _ := splitThinkingTags(p.LastAgentMessage); thinkPart != "" {
+							add("summary", thinkPart, "codex:thinktag:"+p.TurnID, r.Timestamp)
+						}
 						setMessage("codex:"+p.TurnID, "final")
 					}
 					codexTurnOpen = false
@@ -458,9 +468,16 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 						add("summary", b.Thinking, id+":think", r.Timestamp)
 					}
 				case "text":
-					// Provisional assistant prose is retained until later records
-					// establish whether this message ended or called a tool.
-					add("commentary", b.Text, id, r.Timestamp)
+					if thinkPart, answerPart := splitThinkingTags(b.Text); thinkPart != "" {
+						add("summary", thinkPart, id+":thinktag", r.Timestamp)
+						if answerPart != "" {
+							add("commentary", answerPart, id, r.Timestamp)
+						}
+					} else {
+						// Provisional assistant prose is retained until later records
+						// establish whether this message ended or called a tool.
+						add("commentary", b.Text, id, r.Timestamp)
+					}
 				case "tool_use":
 					tools[b.ID] = aiActivityBound(b.Name, 128)
 					text := tools[b.ID]
@@ -537,7 +554,8 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 }
 
 // Known commentary moves out of the main history; unknown legacy messages stay.
-// No transcript struct changes are required by this integration hook.
+// Inline <think>/<thinking>/<thought> blocks are also stripped from final replies
+// so reasoning always stays in the collapsible process area.
 func filterFinalAITranscriptMessages(messages []aiTranscriptMessage, bundle aiTranscriptActivityBundle) []aiTranscriptMessage {
 	result := make([]aiTranscriptMessage, 0, len(messages))
 	for _, m := range messages {
@@ -545,9 +563,70 @@ func filterFinalAITranscriptMessages(messages []aiTranscriptMessage, bundle aiTr
 		if m.Role == "assistant" && (phase == "commentary" || strings.HasPrefix(m.ID, "codex:progress:")) {
 			continue
 		}
+		if m.Role == "assistant" {
+			think, clean := splitThinkingTags(m.Content)
+			if think != "" {
+				if strings.TrimSpace(clean) == "" {
+					continue
+				}
+				m.Content = clean
+			}
+		}
 		result = append(result, m)
 	}
 	return result
+}
+
+// splitThinkingTags separates inline <think>...</think>, <thinking>...</thinking>,
+// and <thought>...</thought> blocks (including an unclosed trailing block during
+// streaming) from the visible assistant answer.
+func splitThinkingTags(text string) (thinking string, answer string) {
+	if !strings.Contains(text, "<") {
+		return "", text
+	}
+	type tagPair struct{ open, close string }
+	pairs := []tagPair{
+		{"<think>", "</think>"},
+		{"<thinking>", "</thinking>"},
+		{"<thought>", "</thought>"},
+	}
+	lower := strings.ToLower(text)
+	var thinkParts []string
+	var answerBuf strings.Builder
+	pos := 0
+	for pos < len(text) {
+		bestIdx := -1
+		var bestPair tagPair
+		for _, p := range pairs {
+			if idx := strings.Index(lower[pos:], p.open); idx >= 0 {
+				abs := pos + idx
+				if bestIdx < 0 || abs < bestIdx {
+					bestIdx = abs
+					bestPair = p
+				}
+			}
+		}
+		if bestIdx < 0 {
+			answerBuf.WriteString(text[pos:])
+			break
+		}
+		answerBuf.WriteString(text[pos:bestIdx])
+		contentStart := bestIdx + len(bestPair.open)
+		if closeRel := strings.Index(lower[contentStart:], bestPair.close); closeRel >= 0 {
+			closeAbs := contentStart + closeRel
+			if part := strings.TrimSpace(text[contentStart:closeAbs]); part != "" {
+				thinkParts = append(thinkParts, part)
+			}
+			pos = closeAbs + len(bestPair.close)
+		} else {
+			// Unclosed thinking tag (e.g., mid-stream): keep it as thinking, hide from answer.
+			if part := strings.TrimSpace(text[contentStart:]); part != "" {
+				thinkParts = append(thinkParts, part)
+			}
+			break
+		}
+	}
+	return strings.TrimSpace(strings.Join(thinkParts, "\n\n")), strings.TrimSpace(answerBuf.String())
 }
 
 func aiActivityBound(text string, limit int) string {

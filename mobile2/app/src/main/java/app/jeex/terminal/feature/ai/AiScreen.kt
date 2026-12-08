@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -115,6 +116,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -134,6 +137,7 @@ import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiMessage
+import app.jeex.terminal.core.model.AiSessionUsage
 import app.jeex.terminal.core.model.AiStream
 import app.jeex.terminal.core.model.AiTerminalInteraction
 import app.jeex.terminal.core.model.Host
@@ -591,7 +595,10 @@ private fun AiConversation(
     var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
     var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
+    var sessionUsage by remember(sessionId) { mutableStateOf<AiSessionUsage?>(null) }
+    var usageDetailOpen by remember(sessionId) { mutableStateOf(false) }
     var liveDraft by remember(sessionId) { mutableStateOf("") }
+    var displayedDraft by remember(sessionId) { mutableStateOf("") }
     var turnState by remember(sessionId) { mutableStateOf("") }
     var error by remember(sessionId) { mutableStateOf<String?>(null) }
     var loading by remember(sessionId) { mutableStateOf(true) }
@@ -646,6 +653,37 @@ private fun AiConversation(
         } else {
             runningSince = 0L
             liveDraft = ""
+            displayedDraft = ""
+        }
+    }
+
+    // Smoothly catch up displayedDraft toward liveDraft so terminal snapshots
+    // feel like continuous token-by-token streaming instead of chunky jumps.
+    LaunchedEffect(liveDraft, effectiveTurnState) {
+        if (effectiveTurnState != "running" || liveDraft.isBlank()) {
+            displayedDraft = ""
+            return@LaunchedEffect
+        }
+        val target = liveDraft
+        if (displayedDraft == target) return@LaunchedEffect
+        if (!target.startsWith(displayedDraft)) {
+            val commonLen = commonPrefixLength(displayedDraft, target)
+            displayedDraft = target.substring(0, commonLen)
+        }
+        while (isActive && displayedDraft.length < target.length) {
+            val backlog = target.length - displayedDraft.length
+            val step = when {
+                backlog > 180 -> (backlog / 4).coerceAtLeast(16)
+                backlog > 80 -> 10
+                backlog > 36 -> 6
+                backlog > 14 -> 3
+                else -> 2
+            }
+            val nextLen = (displayedDraft.length + step).coerceAtMost(target.length)
+            displayedDraft = target.substring(0, nextLen)
+            if (nextLen < target.length) {
+                delay(18L)
+            }
         }
     }
 
@@ -680,6 +718,9 @@ private fun AiConversation(
         if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
         if (stream.activity != null) {
             activities = stream.activity
+        }
+        if (stream.usage != null) {
+            sessionUsage = stream.usage
         }
         if (stream.turnState == "running" && runningSince == 0L) {
             // Re-entry mid-turn: count from the prompt that opened the turn
@@ -986,7 +1027,7 @@ private fun AiConversation(
     val liveActivities = remember(activities) {
         activities.filter { it.messageIDs.isEmpty() }
     }
-    val hasLiveDraft = effectiveTurnState == "running" && liveDraft.isNotBlank()
+    val hasLiveDraft = effectiveTurnState == "running" && displayedDraft.isNotBlank()
     val liveExtraCount = if (effectiveTurnState == "running") {
         val actCount = if (liveActivities.isNotEmpty()) 1 else 0
         val draftCount = if (hasLiveDraft) 1 else 0
@@ -996,7 +1037,7 @@ private fun AiConversation(
         0
     }
 
-    LaunchedEffect(messages.size, effectiveTurnState, liveDraft.length, liveActivities.size, forceScrollBottom) {
+    LaunchedEffect(messages.size, effectiveTurnState, displayedDraft.length, liveActivities.size, forceScrollBottom) {
         val count = messages.size + liveExtraCount
         if (count > 0 && (!initialScrollDone || atBottom || forceScrollBottom)) {
             quietUntil[0] = System.currentTimeMillis() + 800L
@@ -1114,6 +1155,9 @@ private fun AiConversation(
         }?.model.orEmpty()
     }
 
+    var composerHeightPx by remember { mutableStateOf(0) }
+    val composerHeightDp = with(density) { composerHeightPx.toDp() }.coerceAtLeast(108.dp)
+
     Column(Modifier.fillMaxSize().imePadding()) {
         // The nav row collapses on scroll; this status row stays so the
         // live turn state and elapsed time never scroll out of sight.
@@ -1121,42 +1165,53 @@ private fun AiConversation(
             info = info,
             turnState = effectiveTurnState,
             runningSince = runningSince,
+            usage = sessionUsage,
+            onUsageClick = if (sessionUsage != null && (sessionUsage?.totalTokens ?: 0L) > 0L) {
+                { usageDetailOpen = true }
+            } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
         )
 
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 loading && messages.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(bottom = composerHeightDp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator()
                 }
 
-                unavailable != null && messages.isEmpty() -> ConversationNotice(
-                    title = if (info?.cli == "agy") "Antigravity 会话已绑定" else "还没有可用的对话",
-                    message = unavailable,
-                    cli = info?.cli.orEmpty(),
-                )
+                unavailable != null && messages.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
+                    ConversationNotice(
+                        title = if (info?.cli == "agy") "Antigravity 会话已绑定" else "还没有可用的对话",
+                        message = unavailable,
+                        cli = info?.cli.orEmpty(),
+                    )
+                }
 
-                messages.isEmpty() && effectiveTurnState == "running" && !hasLiveDraft && liveActivities.isEmpty() -> ConversationNotice(
-                    title = "正在执行",
-                    message = "任务已提交，回复会实时显示在这里。",
-                    cli = info?.cli.orEmpty(),
-                )
+                messages.isEmpty() && effectiveTurnState == "running" && !hasLiveDraft && liveActivities.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
+                    ConversationNotice(
+                        title = "正在执行",
+                        message = "任务已提交，回复会实时显示在这里。",
+                        cli = info?.cli.orEmpty(),
+                    )
+                }
 
-                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() && (pendingTranscript || info?.available == true) ->
+                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() && (pendingTranscript || info?.available == true) -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
                     ConversationNotice(
                         title = "对话已就绪",
                         message = "这条会话还没有消息，在下方发送第一条后会自动同步回复。",
                         cli = info?.cli.orEmpty(),
-                )
+                    )
+                }
 
-                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() -> ConversationNotice(
-                    title = "对话已就绪",
-                    message = "在终端里启动 Codex 或 Claude Code，消息会自动出现在这里。",
-                    cli = info?.cli.orEmpty(),
-                )
+                messages.isEmpty() && !hasLiveDraft && liveActivities.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
+                    ConversationNotice(
+                        title = "对话已就绪",
+                        message = "在终端里启动 Codex 或 Claude Code，消息会自动出现在这里。",
+                        cli = info?.cli.orEmpty(),
+                    )
+                }
 
                 else -> {
                     val activitiesByMessage = remember(activities) {
@@ -1171,7 +1226,12 @@ private fun AiConversation(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 4.dp,
+                            bottom = composerHeightDp + 12.dp,
+                        ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         itemsIndexed(messages, key = { _, message -> message.id }) { _, message ->
@@ -1208,7 +1268,7 @@ private fun AiConversation(
                             if (hasLiveDraft) {
                                 item(key = "live-draft") {
                                     LiveDraftBubble(
-                                        text = liveDraft,
+                                        text = displayedDraft,
                                         cli = cli,
                                         senderFallback = senderFallback,
                                     )
@@ -1222,6 +1282,7 @@ private fun AiConversation(
             }
 
             if (!atBottom && (messages.isNotEmpty() || hasLiveDraft)) {
+                val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Surface(
                     onClick = {
                         val target = (messages.size + liveExtraCount - 1).coerceAtLeast(0)
@@ -1229,15 +1290,19 @@ private fun AiConversation(
                         scope.launch { listState.animateScrollToItem(target) }
                     },
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 4.dp,
+                    color = if (isDark) {
+                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                    } else {
+                        Color.White.copy(alpha = 0.92f)
+                    },
+                    shadowElevation = 5.dp,
                     border = BorderStroke(
                         0.5.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     ),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 10.dp),
+                        .padding(end = 14.dp, bottom = composerHeightDp + 10.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -1258,60 +1323,81 @@ private fun AiConversation(
                     }
                 }
             }
-        }
 
-        if (error != null && messages.isNotEmpty()) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            fun interrupt() {
+                scope.launch {
+                    try {
+                        api.aiInterrupt(sessionId)
+                        // The cancel request releases the local guard; the next push
+                        // confirms the CLI's own boundary.
+                        pendingSend = false
+                        pendingSendIsSlash = false
+                        wsSocket?.nudgeSync()
+                    } catch (failure: Exception) {
+                        error = failure.message
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.size.height > 0 && coords.size.height != composerHeightPx) {
+                            composerHeightPx = coords.size.height
+                        }
+                    },
             ) {
-                Text(
-                    text = error.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                if (error != null && messages.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = error.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                Composer(
+                    api = api,
+                    hostId = session.hostId,
+                    sessionId = sessionId,
+                    projectDirectory = info?.directory.orEmpty(),
+                    enabled = inputEnabled,
+                    running = effectiveTurnState == "running",
+                    sending = sending,
+                    placeholder = when {
+                        confirmation.waiting -> "等待终端确认"
+                        !inputEnabled -> "当前会话不可输入"
+                        effectiveTurnState == "running" -> "先写下一条需求…"
+                        else -> "输入需求…"
+                    },
+                    controls = controls,
+                    fallbackModel = fallbackModel,
+                    onOpenControls = { controlsOpen = true },
+                    onStop = { interrupt() },
+                    onSend = { text, restore -> send(text, restore) },
                 )
             }
         }
-
-        fun interrupt() {
-            scope.launch {
-                try {
-                    api.aiInterrupt(sessionId)
-                    // The cancel request releases the local guard; the next push
-                    // confirms the CLI's own boundary.
-                    pendingSend = false
-                    pendingSendIsSlash = false
-                    wsSocket?.nudgeSync()
-                } catch (failure: Exception) {
-                    error = failure.message
-                }
-            }
-        }
-
-        Composer(
-            api = api,
-            hostId = session.hostId,
-            sessionId = sessionId,
-            enabled = inputEnabled,
-            running = effectiveTurnState == "running",
-            sending = sending,
-            placeholder = when {
-                confirmation.waiting -> "等待终端确认"
-                !inputEnabled -> "当前会话不可输入"
-                effectiveTurnState == "running" -> "先写下一条需求…"
-                else -> "输入需求…"
-            },
-            controls = controls,
-            fallbackModel = fallbackModel,
-            onOpenControls = { controlsOpen = true },
-            onStop = { interrupt() },
-            onSend = { text, restore -> send(text, restore) },
-        )
     }
 
     if (active) AiTerminalConfirmationDialog(confirmation, onOpenTerminal)
+
+    if (usageDetailOpen) {
+        sessionUsage?.let { usage ->
+            SessionUsageDialog(
+                usage = usage,
+                onDismiss = { usageDetailOpen = false },
+            )
+        }
+    }
 
     if (controlsOpen) {
         AiControlsSheet(
@@ -1351,48 +1437,203 @@ private fun ConversationHeader(
     info: AiInfo?,
     turnState: String,
     runningSince: Long,
+    usage: AiSessionUsage? = null,
+    onUsageClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        val cli = info?.cli.orEmpty()
-        Surface(
-            color = aiBrandContainer(cli),
-            shape = CircleShape,
-            modifier = Modifier.size(38.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                AiBrandIcon(cli = cli, size = 20.dp)
+            val cli = info?.cli.orEmpty()
+            Surface(
+                color = aiBrandContainer(cli),
+                shape = CircleShape,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AiBrandIcon(cli = cli, size = 20.dp)
+                }
             }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(
-                text = info?.label?.takeIf { it.isNotBlank() } ?: "AI 对话",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val directory = info?.directory?.takeIf { it.isNotBlank() }
-            if (directory != null) {
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
-                    text = directory,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = info?.label?.takeIf { it.isNotBlank() } ?: "AI 对话",
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val directory = info?.directory?.takeIf { it.isNotBlank() }
+                if (directory != null) {
+                    Text(
+                        text = directory,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TurnBadge(turnState = turnState, runningSince = runningSince)
+            onConfirmation?.let { open ->
+                IconButton(onClick = open) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = "终端确认", modifier = Modifier.size(20.dp))
+                }
             }
         }
-        TurnBadge(turnState = turnState, runningSince = runningSince)
-        onConfirmation?.let { open ->
-            IconButton(onClick = open) {
-                Icon(Icons.Rounded.Terminal, contentDescription = "终端确认", modifier = Modifier.size(20.dp))
+        if (usage != null && usage.totalTokens > 0L) {
+            Spacer(Modifier.size(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                    ),
+                    modifier = Modifier.let { base ->
+                        if (onUsageClick != null) base.clickable(onClick = onUsageClick) else base
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "本会话 ${formatCompactTokenCount(usage.totalTokens)} tokens",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (usage.costKnown && usage.currency.isNotBlank()) {
+                            Text(
+                                text = "·",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                            )
+                            Text(
+                                text = formatSessionUsageCost(usage.cost, usage.currency, usage.estimated),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SessionUsageDialog(
+    usage: AiSessionUsage,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("本会话消耗统计") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                UsageStatRow("总计 Token", formatExactTokenCount(usage.totalTokens), highlight = true)
+                UsageStatRow("输入 Token", formatExactTokenCount(usage.inputTokens))
+                if (usage.cachedTokens > 0L) {
+                    UsageStatRow("缓存命中", formatExactTokenCount(usage.cachedTokens))
+                }
+                if (usage.cacheWriteTokens > 0L) {
+                    UsageStatRow("缓存写入", formatExactTokenCount(usage.cacheWriteTokens))
+                }
+                UsageStatRow("输出 Token", formatExactTokenCount(usage.outputTokens))
+                if (usage.reasoningTokens > 0L) {
+                    UsageStatRow("推理输出", formatExactTokenCount(usage.reasoningTokens))
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                if (usage.costKnown && usage.currency.isNotBlank()) {
+                    UsageStatRow(
+                        label = if (usage.estimated) "估算金额" else "会话金额",
+                        value = formatSessionUsageCost(usage.cost, usage.currency, usage.estimated),
+                        highlight = true,
+                    )
+                    if (usage.estimated) {
+                        Text(
+                            text = "按模型官方单价（${usage.currency}）估算，实际费用以账号账单为准。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "当前模型暂无内置单价，仅统计 Token 消耗。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun UsageStatRow(label: String, value: String, highlight: Boolean = false) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private fun commonPrefixLength(a: String, b: String): Int {
+    val limit = minOf(a.length, b.length)
+    var i = 0
+    while (i < limit && a[i] == b[i]) i++
+    return i
+}
+
+private fun formatCompactTokenCount(value: Long): String = when {
+    value >= 1_000_000L -> String.format("%.2fM", value / 1_000_000.0)
+    value >= 1_000L -> String.format("%.1fK", value / 1_000.0)
+    else -> value.toString()
+}
+
+private fun formatExactTokenCount(value: Long): String = String.format("%,d", value)
+
+private fun formatSessionUsageCost(cost: Double, currency: String, estimated: Boolean): String {
+    val prefix = if (estimated) "~" else ""
+    val formattedNum = when {
+        cost == 0.0 -> "0.00"
+        cost < 0.01 -> String.format("%.4f", cost)
+        cost < 1.0 -> String.format("%.3f", cost)
+        else -> String.format("%.2f", cost)
+    }
+    return when (currency.uppercase()) {
+        "USD" -> "$prefix$$formattedNum"
+        "CNY", "RMB" -> "${prefix}¥$formattedNum"
+        "EUR" -> "${prefix}€$formattedNum"
+        "GBP" -> "${prefix}£$formattedNum"
+        else -> "$prefix$formattedNum ${currency.uppercase()}"
     }
 }
 
@@ -1439,6 +1680,7 @@ private fun Composer(
     api: JeexApi,
     hostId: String,
     sessionId: String,
+    projectDirectory: String,
     enabled: Boolean,
     running: Boolean,
     sending: Boolean,
@@ -1467,6 +1709,22 @@ private fun Composer(
                 isImage = isImage,
             ),
         )
+    }
+
+    suspend fun resolveClipboardDir(): String {
+        val base = projectDirectory.trim().trimEnd('/')
+            .ifEmpty {
+                runCatching { api.aiInfo(sessionId).directory.trim().trimEnd('/') }.getOrDefault("")
+            }
+            .ifEmpty {
+                runCatching { api.sftpList(hostId, "", sessionId).path.trim().trimEnd('/') }.getOrDefault("")
+            }
+        if (base.isEmpty()) {
+            throw IllegalStateException("无法获取当前项目目录，请稍后重试")
+        }
+        val clipDir = "$base/clipboard"
+        runCatching { api.sftpMkdir(hostId, clipDir, sessionId) }
+        return clipDir
     }
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1504,7 +1762,8 @@ private fun Composer(
                     throw IllegalStateException("图片超过 25 MB，请先裁剪")
                 }
                 val ts = System.currentTimeMillis()
-                val remotePath = "/tmp/jeex-image-$ts.png"
+                val clipDir = resolveClipboardDir()
+                val remotePath = "$clipDir/clipboard-$ts-image.png"
                 api.sftpUpload(hostId, remotePath, bytes, sessionId)
                 addAttachment("图片 " + (attachments.count { it.isImage } + 1) + ".png", remotePath, true)
                 Toast.makeText(context, "图片已上传", Toast.LENGTH_SHORT).show()
@@ -1534,7 +1793,8 @@ private fun Composer(
                 if (bytes.size > 25 * 1024 * 1024) {
                     throw IllegalStateException("附件超过 25 MB")
                 }
-                val remotePath = "/tmp/jeex-file-" + System.currentTimeMillis() + "-" + safeName
+                val clipDir = resolveClipboardDir()
+                val remotePath = "$clipDir/clipboard-" + System.currentTimeMillis() + "-" + safeName
                 api.sftpUpload(hostId, remotePath, bytes, sessionId)
                 addAttachment(displayName, remotePath, false)
                 Toast.makeText(context, "已上传 " + displayName, Toast.LENGTH_SHORT).show()
@@ -1594,13 +1854,20 @@ private fun Composer(
                 modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
             )
         }
+        val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val composerBg = if (isDark) {
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+        } else {
+            Color.White.copy(alpha = 0.92f)
+        }
+        val chipBg = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f)
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 2.dp,
+            shape = RoundedCornerShape(24.dp),
+            color = composerBg,
+            shadowElevation = 6.dp,
             border = BorderStroke(
                 0.5.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
             ),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1615,10 +1882,10 @@ private fun Composer(
                         attachments.forEach { item ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                color = chipBg,
                                 border = BorderStroke(
                                     0.5.dp,
-                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                 ),
                             ) {
                                 Row(
@@ -1712,7 +1979,7 @@ private fun Composer(
                             onClick = { if (!uploading) attachOpen = true },
                             enabled = enabled && !uploading,
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                            color = chipBg,
                             modifier = Modifier.size(34.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -1794,7 +2061,7 @@ private fun Composer(
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                disabledContainerColor = chipBg,
                                 disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                             ),
                         ) {
@@ -1825,13 +2092,14 @@ private fun ComposerModelChip(
     fallbackModel: String,
     onClick: () -> Unit,
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.08f else 0.055f),
         border = BorderStroke(
             0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
         ),
     ) {
         Row(
@@ -1919,7 +2187,7 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                     bottomEnd = 4.dp,
                     bottomStart = 16.dp,
                 ),
-                modifier = Modifier.widthIn(max = 292.dp),
+                modifier = Modifier.widthIn(max = 312.dp),
             ) {
                 SelectionContainer {
                     Text(
@@ -1936,62 +2204,60 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
         val displaySender = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Surface(
-                color = aiBrandContainer(cli),
-                shape = CircleShape,
-                modifier = Modifier.size(30.dp),
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, bottom = 5.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AiBrandIcon(cli = cli, size = 16.dp)
-                }
-            }
-            Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 4.dp),
+                Surface(
+                    color = aiBrandContainer(cli),
+                    shape = CircleShape,
+                    modifier = Modifier.size(20.dp),
                 ) {
-                    Text(
-                        text = displaySender,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clickable {
-                                copyToSystemClipboard(context, "ai-reply", message.content, "已复制回复")
-                            }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.ContentCopy,
-                            contentDescription = "复制回复",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(13.dp),
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        AiBrandIcon(cli = cli, size = 12.dp)
                     }
                 }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                    shape = RoundedCornerShape(
-                        topStart = 4.dp,
-                        topEnd = 16.dp,
-                        bottomEnd = 16.dp,
-                        bottomStart = 16.dp,
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    text = displaySender,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clickable {
+                            copyToSystemClipboard(context, "ai-reply", message.content, "已复制回复")
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 ) {
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                    Icon(
+                        Icons.Rounded.ContentCopy,
+                        contentDescription = "复制回复",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    0.8.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                SelectionContainer {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                             blocks.forEach { block ->
                                 MarkdownBlockView(
                                     block = block,
@@ -2066,7 +2332,6 @@ private fun MessageBubble(message: AiMessage, cli: String, senderFallback: Strin
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -2086,53 +2351,49 @@ private fun LiveDraftBubble(text: String, cli: String, senderFallback: String) {
         ),
         label = "draft-cursor-alpha",
     )
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Surface(
-            color = aiBrandContainer(cli),
-            shape = CircleShape,
-            modifier = Modifier.size(30.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, bottom = 5.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                AiBrandIcon(cli = cli, size = 16.dp)
-            }
-        }
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 4.dp),
-            ) {
-                Text(
-                    text = senderFallback,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(6.dp))
-                PulsingDot(MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = "实时输出",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-                shape = RoundedCornerShape(
-                    topStart = 4.dp,
-                    topEnd = 16.dp,
-                    bottomEnd = 16.dp,
-                    bottomStart = 16.dp,
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
+                color = aiBrandContainer(cli),
+                shape = CircleShape,
+                modifier = Modifier.size(20.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AiBrandIcon(cli = cli, size = 12.dp)
+                }
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = senderFallback,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(6.dp))
+            PulsingDot(MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = "实时输出",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                0.8.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                     blocks.forEach { block ->
                         MarkdownBlockView(
                             block = block,
@@ -2217,7 +2478,6 @@ private fun LiveDraftBubble(text: String, cli: String, senderFallback: String) {
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -2433,36 +2693,36 @@ private fun formatElapsed(seconds: Long): String {
 
 @Composable
 private fun TypingIndicator(cli: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-        Surface(
-            color = aiBrandContainer(cli),
-            shape = CircleShape,
-            modifier = Modifier.size(30.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                AiBrandIcon(cli = cli, size = 16.dp)
-            }
-        }
-        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-            Text(
-                text = "AI",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
-            )
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                shape = RoundedCornerShape(
-                    topStart = 4.dp,
-                    topEnd = 16.dp,
-                    bottomEnd = 16.dp,
-                    bottomStart = 16.dp,
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                ),
+                color = aiBrandContainer(cli),
+                shape = CircleShape,
+                modifier = Modifier.size(20.dp),
             ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AiBrandIcon(cli = cli, size = 12.dp)
+                }
+            }
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = aiSenderName(cli),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                0.8.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
+            ),
+        ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2487,5 +2747,4 @@ private fun TypingIndicator(cli: String) {
                 }
             }
         }
-    }
 }

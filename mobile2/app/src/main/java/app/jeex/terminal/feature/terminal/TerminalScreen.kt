@@ -484,7 +484,17 @@ private fun TerminalScreenContent(
                 if (bytes.size > 25 * 1024 * 1024) {
                     throw IllegalStateException("图片超过 25 MB，请先裁剪")
                 }
-                val remotePath = "/tmp/jeex-image-" + System.currentTimeMillis() + ".png"
+                val baseDir = runCatching { api.sftpList(session.hostId, "", session.id).path.trim().trimEnd('/') }
+                    .getOrDefault("")
+                    .ifEmpty {
+                        runCatching { api.aiInfo(session.id).directory.trim().trimEnd('/') }.getOrDefault("")
+                    }
+                if (baseDir.isEmpty()) {
+                    throw IllegalStateException("无法获取当前项目目录，请稍后重试")
+                }
+                val clipDir = "$baseDir/clipboard"
+                runCatching { api.sftpMkdir(session.hostId, clipDir, session.id) }
+                val remotePath = "$clipDir/clipboard-" + System.currentTimeMillis() + "-image.png"
                 api.sftpUpload(session.hostId, remotePath, bytes, session.id)
                 val term = bindings.session
                     ?: throw IllegalStateException("终端尚未连接")

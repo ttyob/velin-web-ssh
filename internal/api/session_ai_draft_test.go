@@ -124,3 +124,65 @@ func TestExtractAILiveDraftDoesNotDuplicateAlreadyPersistedReply(t *testing.T) {
 		t.Fatalf("expected empty draft when reply is already persisted, got %q", got)
 	}
 }
+
+func TestExtractAILiveDraftExcludesThinkingBlocksAndActivities(t *testing.T) {
+	screen := strings.Join([]string{
+		"› 分析一下性能瓶颈",
+		"",
+		"• Thinking",
+		"  先检查锁竞争和数据库查询。",
+		"  再看网络 I/O。",
+		"",
+		"<think>内部推理尚未结束...",
+		"──────────────────────────",
+		"› ",
+	}, "\n")
+
+	messages := []aiTranscriptMessage{
+		{ID: "u1", Role: "user", Content: "分析一下性能瓶颈"},
+	}
+
+	if got := extractAILiveDraft("codex", screen, messages); got != "" {
+		t.Fatalf("expected thinking-only screen to yield empty draft, got %q", got)
+	}
+
+	// Activity commentary already shown in the process panel should not be echoed as final draft.
+	screen2 := strings.Join([]string{
+		"› 分析一下性能瓶颈",
+		"• 我先查看一下相关代码文件。",
+		"──────────────────────────",
+		"› ",
+	}, "\n")
+	acts := []aiTranscriptActivity{
+		{Kind: "commentary", Text: "我先查看一下相关代码文件。"},
+	}
+	if got := extractAILiveDraft("codex", screen2, messages, acts); got != "" {
+		t.Fatalf("expected commentary activity not to be echoed as live draft, got %q", got)
+	}
+}
+
+func TestExtractAILiveDraftStripsWrappedCodexFooterRulesAndTriangleTools(t *testing.T) {
+	screen := strings.Join([]string{
+		"› 修复服务器标题保存后自动回退问题",
+		"",
+		"• 先定位服务器标题保存和后续同步的逻辑，找出旧标题是在哪里覆盖回来的，再修复并验证。",
+		"  ▸ Explored files · ran 3 commands",
+		"────────────────────────────────────────",
+		"────────────────────────────────────────",
+		"────────────────────────────────────────",
+		"  GPT-6.1-Sol medium · /www/",
+		"  wwwroot/kaifa/emby · 修复服务器标题",
+		"  保存后自动回退问题",
+	}, "\n")
+
+	messages := []aiTranscriptMessage{
+		{ID: "u1", Role: "user", Content: "修复服务器标题保存后自动回退问题"},
+	}
+	acts := []aiTranscriptActivity{
+		{Kind: "commentary", Text: "先定位服务器标题保存和后续同步的逻辑，找出旧标题是在哪里覆盖回来的，再修复并验证。"},
+	}
+
+	if got := extractAILiveDraft("codex", screen, messages, acts); got != "" {
+		t.Fatalf("expected wrapped footer, rules, triangle tools, and commentary to be stripped, got %q", got)
+	}
+}

@@ -13,7 +13,7 @@ const aiLiveDraftMaxBytes = 16 << 10
 // input boxes, spinners, confirmation dialogs) and anchors below the latest
 // user prompt or already-persisted assistant message so historical turns are
 // never echoed as a live draft.
-func extractAILiveDraft(cli, screenText string, messages []aiTranscriptMessage) string {
+func extractAILiveDraft(cli, screenText string, messages []aiTranscriptMessage, liveActivities ...[]aiTranscriptActivity) string {
 	if cli != "codex" && cli != "claude" && cli != "agy" {
 		return ""
 	}
@@ -103,13 +103,25 @@ func extractAILiveDraft(cli, screenText string, messages []aiTranscriptMessage) 
 	if len(cleaned) == 0 {
 		return ""
 	}
+	if len(liveActivities) > 0 && len(liveActivities[0]) > 0 {
+		cleaned = stripActivityEchoParagraphs(cleaned, liveActivities[0])
+		if len(cleaned) == 0 {
+			return ""
+		}
+	}
 	draft := strings.TrimSpace(strings.Join(cleaned, "\n"))
 	if draft == "" {
 		return ""
 	}
+	// Strip inline <think>/<thinking>/<thought> blocks (including unclosed ones mid-stream).
+	_, draft = splitThinkingTags(draft)
+	draft = strings.TrimSpace(draft)
+	if draft == "" {
+		return ""
+	}
 
-	// Avoid echoing text that is already persisted as the newest assistant reply
-	// or the user's own prompt.
+	// Avoid echoing text that is already persisted as the newest assistant reply,
+	// the user's own prompt, or a reasoning/commentary activity item.
 	normDraft := normalizeDraftCompare(draft)
 	if normDraft == "" {
 		return ""
@@ -118,6 +130,20 @@ func extractAILiveDraft(cli, screenText string, messages []aiTranscriptMessage) 
 		normExisting := normalizeDraftCompare(existing)
 		if normExisting != "" && (normDraft == normExisting || strings.HasSuffix(normExisting, normDraft)) {
 			return ""
+		}
+	}
+	if len(liveActivities) > 0 {
+		for _, act := range liveActivities[0] {
+			if act.Kind != "summary" && act.Kind != "commentary" {
+				continue
+			}
+			normAct := normalizeDraftCompare(act.Text)
+			if normAct == "" {
+				continue
+			}
+			if normDraft == normAct || strings.Contains(normAct, normDraft) || strings.HasPrefix(normDraft, normAct) && len(normDraft)-len(normAct) < 12 {
+				return ""
+			}
 		}
 	}
 
@@ -129,6 +155,45 @@ func extractAILiveDraft(cli, screenText string, messages []aiTranscriptMessage) 
 
 func trimTrailingDraftChrome(lines []string) []string {
 	end := len(lines)
+	// Trim trailing blank lines first.
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end == 0 {
+		return nil
+	}
+	// Codex / Claude / Antigravity separate the conversation viewport from the
+	// bottom composer + status bar with a long horizontal rule (e.g. ────────).
+	// If such a divider appears near the bottom (within the last 14 lines),
+	// everything from the topmost contiguous divider down is TUI footer chrome,
+	// even if the status line wrapped across multiple rows on a narrow PTY.
+	scanStart := end - 14
+	if scanStart < 0 {
+		scanStart = 0
+	}
+	footerRuleIdx := -1
+	for i := end - 1; i >= scanStart; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if isLongDraftRuleLine(trimmed) {
+			footerRuleIdx = i
+		}
+	}
+	if footerRuleIdx >= 0 {
+		// Verify that at least one line below looks like footer/input/blank/rule
+		// (or it's within the bottom 10 lines), then cut from the divider down.
+		hasFooterSignal := false
+		for i := footerRuleIdx + 1; i < end; i++ {
+			t := strings.TrimSpace(lines[i])
+			if t == "" || isDraftRuleLine(t) || isDraftFooterOrInputLine(t) || isDraftSpinnerLine(t) {
+				hasFooterSignal = true
+				break
+			}
+		}
+		if hasFooterSignal || end-footerRuleIdx <= 6 {
+			end = footerRuleIdx
+		}
+	}
+
 	for end > 0 {
 		raw := strings.TrimRight(lines[end-1], " \t\r")
 		trimmed := strings.TrimSpace(raw)
@@ -149,6 +214,20 @@ func trimTrailingDraftChrome(lines []string) []string {
 		break
 	}
 	return lines[:end]
+}
+
+func isLongDraftRuleLine(trimmed string) bool {
+	if !isDraftRuleLine(trimmed) {
+		return false
+	}
+	count := 0
+	for _, r := range trimmed {
+		switch r {
+		case '─', '━', '═', '┄', '┈', '╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '-', '_', '=':
+			count++
+		}
+	}
+	return count >= 12
 }
 
 func trimLeadingDraftBanner(lines []string) []string {
@@ -259,10 +338,13 @@ func isDraftFooterOrInputLine(trimmed string) bool {
 			return true
 		}
 	}
-	// Short model/directory status bar at the very bottom (e.g. "gpt-5.4 high · 82% left · ~/project").
-	if len([]rune(trimmed)) <= 120 && strings.Count(trimmed, "·") >= 2 {
+	// Short model/directory status bar at the very bottom
+	// (e.g. "gpt-5.4 high · 82% left · ~/project" or "GPT-6.1-Sol medium · /www/app · title").
+	if len([]rune(trimmed)) <= 140 && strings.Count(trimmed, "·") >= 1 {
 		if strings.Contains(lower, "%") || strings.Contains(lower, "left") || strings.Contains(lower, "used") ||
-			strings.Contains(lower, "tokens") || strings.Contains(lower, "main") || strings.Contains(lower, "master") {
+			strings.Contains(lower, "tokens") || strings.Contains(lower, "main") || strings.Contains(lower, "master") ||
+			strings.Contains(trimmed, "~/") || strings.Contains(trimmed, " /") ||
+			strings.Contains(lower, " medium ") || strings.Contains(lower, " high ") || strings.Contains(lower, " low ") || strings.Contains(lower, " xhigh ") {
 			return true
 		}
 	}
@@ -373,19 +455,53 @@ func normalizeDraftCompare(value string) string {
 func cleanDraftBodyLines(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	inFence := false
+	inThinkingBlock := false
+	inToolBlock := false
 	for _, raw := range lines {
 		rightTrimmed := strings.TrimRight(raw, " \t\r")
 		trimmed := strings.TrimSpace(rightTrimmed)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			inFence = !inFence
+			inThinkingBlock = false
+			inToolBlock = false
 		}
 		if !inFence {
-			if isDraftSpinnerLine(trimmed) || isDraftFooterOrInputLine(trimmed) {
+			if trimmed == "" {
+				// A blank line ends a TUI thinking/tool sub-block unless the next
+				// non-empty line is another thinking/tool header.
+				if inThinkingBlock || inToolBlock {
+					inThinkingBlock = false
+					inToolBlock = false
+					continue
+				}
+				out = append(out, "")
 				continue
 			}
-			// Skip TUI tool-call summary lines that are already shown in ActivityProcessCard.
-			if isDraftToolSummaryLine(trimmed) {
+			if isDraftSpinnerLine(trimmed) || isDraftFooterOrInputLine(trimmed) || isDraftRuleLine(trimmed) {
 				continue
+			}
+			if isDraftThinkingHeader(trimmed) {
+				inThinkingBlock = true
+				inToolBlock = false
+				continue
+			}
+			if isDraftToolSummaryLine(trimmed) {
+				inToolBlock = true
+				inThinkingBlock = false
+				continue
+			}
+			if inThinkingBlock {
+				// Indented or quote-prefixed continuation of a TUI thinking block.
+				if strings.HasPrefix(rightTrimmed, "  ") || strings.HasPrefix(trimmed, "│") || strings.HasPrefix(trimmed, "┃") {
+					continue
+				}
+				inThinkingBlock = false
+			}
+			if inToolBlock {
+				if strings.HasPrefix(rightTrimmed, "  ") || strings.HasPrefix(trimmed, "│") || strings.HasPrefix(trimmed, "└") || strings.HasPrefix(trimmed, "⎿") {
+					continue
+				}
+				inToolBlock = false
 			}
 		}
 		// Strip leading TUI bullet prefix on assistant prose lines.
@@ -405,13 +521,35 @@ func cleanDraftBodyLines(lines []string) []string {
 	return dedentDraftLines(out)
 }
 
+func isDraftThinkingHeader(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "💭") {
+		return true
+	}
+	rest := trimmed
+	for _, prefix := range []string{"• ", "● ", "⏺ ", "✦ ", "◦ ", "▸ ", "▾ ", "> "} {
+		if strings.HasPrefix(rest, prefix) {
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, prefix))
+			break
+		}
+	}
+	lower := strings.ToLower(rest)
+	for _, kw := range []string{
+		"thinking", "thought for ", "thought:", "reasoning", "思考中", "推理中", "思考过程", "推理过程",
+	} {
+		if strings.HasPrefix(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDraftToolSummaryLine(trimmed string) bool {
 	if strings.HasPrefix(trimmed, "⎿") || strings.HasPrefix(trimmed, "└ ") {
 		return true
 	}
 	rest := trimmed
 	hasBullet := false
-	for _, prefix := range []string{"• ", "● ", "⏺ ", "◦ "} {
+	for _, prefix := range []string{"• ", "● ", "⏺ ", "◦ ", "▸ ", "▾ ", "▶ ", "▼ "} {
 		if strings.HasPrefix(rest, prefix) {
 			rest = strings.TrimSpace(strings.TrimPrefix(rest, prefix))
 			hasBullet = true
@@ -423,15 +561,66 @@ func isDraftToolSummaryLine(trimmed string) bool {
 	}
 	lower := strings.ToLower(rest)
 	for _, toolVerb := range []string{
-		"ran ", "running ", "explored ", "exploring ",
+		"ran ", "running ", "explored ", "exploring ", "edited ", "editing ", "updated ", "created ", "deleted ",
+		"read ", "reading ", "searched ", "searching ", "found ", "checked ", "checking ",
 		"read(", "edit(", "write(", "bash(", "grep(", "glob(", "search(", "webfetch(", "websearch(", "task(",
-		"called ", "calling ",
+		"called ", "calling ", "worked for ",
 	} {
 		if strings.HasPrefix(lower, toolVerb) {
 			return true
 		}
 	}
 	return false
+}
+
+// stripActivityEchoParagraphs removes paragraphs that duplicate reasoning or
+// commentary items already shown in ActivityProcessCard.
+func stripActivityEchoParagraphs(lines []string, activities []aiTranscriptActivity) []string {
+	actNorms := make([]string, 0, len(activities))
+	for _, act := range activities {
+		if act.Kind != "summary" && act.Kind != "commentary" {
+			continue
+		}
+		if n := normalizeDraftCompare(act.Text); n != "" {
+			actNorms = append(actNorms, n)
+		}
+	}
+	if len(actNorms) == 0 {
+		return lines
+	}
+	var kept []string
+	var para []string
+	flush := func() {
+		if len(para) == 0 {
+			return
+		}
+		normPara := normalizeDraftCompare(strings.Join(para, "\n"))
+		isEcho := false
+		if normPara != "" {
+			for _, n := range actNorms {
+				if normPara == n || strings.Contains(n, normPara) || (len(n) >= 12 && strings.Contains(normPara, n)) {
+					isEcho = true
+					break
+				}
+			}
+		}
+		if !isEcho {
+			if len(kept) > 0 {
+				kept = append(kept, "")
+			}
+			kept = append(kept, para...)
+		}
+		para = nil
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		para = append(para, line)
+	}
+	flush()
+	return kept
 }
 
 func stripLeadingAssistantBullet(line string) string {

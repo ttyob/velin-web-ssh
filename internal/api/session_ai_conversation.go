@@ -361,6 +361,9 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	if activityVersion != strings.TrimSpace(r.URL.Query().Get("activitySince")) {
 		response["activity"] = activity.Activities
 	}
+	if usage, usageErr := readAISessionUsage(sftpClient, transcriptPath, cli, scope); usageErr == nil && usage.TotalTokens > 0 {
+		response["usage"] = usage
+	}
 	// The client keeps its own history, so an unchanged transcript is
 	// acknowledged without resending it on every poll.
 	if changed {

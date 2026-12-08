@@ -139,6 +139,20 @@ data class AiActivity(
 )
 
 @Serializable
+data class AiSessionUsage(
+    val inputTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val cacheWriteTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val reasoningTokens: Long = 0,
+    val totalTokens: Long = 0,
+    val cost: Double = 0.0,
+    val currency: String = "",
+    val costKnown: Boolean = false,
+    val estimated: Boolean = false,
+)
+
+@Serializable
 data class AiStream(
     val changed: Boolean = false,
     val pending: Boolean = false,
@@ -153,6 +167,7 @@ data class AiStream(
     val messages: List<AiMessage> = emptyList(),
     val activitySignature: String = "",
     val activity: List<AiActivity>? = null,
+    val usage: AiSessionUsage? = null,
 )
 
 @Serializable

@@ -95,14 +95,25 @@ fun HomeScreen(
     var createRefresh by remember { mutableStateOf(0) }
     var sessionRefresh by remember { mutableStateOf(0) }
     var openAiSession by remember { mutableStateOf<SessionRecord?>(null) }
+    // Preload hosts once on entry so tapping '+' opens the host list immediately
+    // without flashing a loading screen.
+    LaunchedEffect(Unit) {
+        if (createHosts == null) {
+            runCatching { api.hosts() }.onSuccess { loaded ->
+                if (createHosts == null) createHosts = loaded
+            }
+        }
+    }
     LaunchedEffect(creating, createRefresh) {
         if (creating) {
-            createHosts = null
             createError = null
-            try { createHosts = api.hosts() }
-            catch (failure: Exception) {
+            try {
+                createHosts = api.hosts()
+            } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
-                createError = failure.message ?: "读取主机失败"
+                if (createHosts == null) {
+                    createError = failure.message ?: "读取主机失败"
+                }
             }
         }
     }
@@ -194,8 +205,11 @@ fun HomeScreen(
             )
         }
         if (creating) {
-            Box(Modifier.fillMaxSize()) {
-                app.jeex.terminal.ui.theme.AppBackgroundLayer(state = appBackground)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(if (hasBackgroundImage) Color.Transparent else MaterialTheme.colorScheme.background),
+            ) {
                 when {
                     createError != null -> ErrorBlock(createError.orEmpty()) { createRefresh++ }
                     createHosts == null -> LoadingBlock("正在读取主机")

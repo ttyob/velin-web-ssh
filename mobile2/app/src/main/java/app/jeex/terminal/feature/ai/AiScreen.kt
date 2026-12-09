@@ -58,6 +58,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -729,6 +730,18 @@ private fun AiConversation(
     var appliedModel by remember(sessionId) { mutableStateOf("") }
     var appliedEffort by remember(sessionId) { mutableStateOf("") }
     var appliedAt by remember(sessionId) { mutableStateOf(0L) }
+    val queueStore = remember(context, api.json) { AiTaskQueueStore(context, api.json) }
+    var queuedTasks by remember(sessionId) { mutableStateOf(queueStore.load(sessionId)) }
+    // A queue restored from disk stays paused: auto-sending a prompt the user
+    // wrote before killing the app would act without a fresh, visible intent.
+    var queuePaused by remember(sessionId) { mutableStateOf(queuedTasks.isNotEmpty()) }
+    var editingQueuedTask by remember(sessionId) { mutableStateOf<QueuedAiTask?>(null) }
+
+    fun updateQueue(next: List<QueuedAiTask>) {
+        queuedTasks = next
+        queueStore.save(sessionId, next)
+        if (next.isEmpty()) queuePaused = false
+    }
 
     val confirmation = rememberAiTerminalConfirmation(
         api = api,
@@ -1104,12 +1117,11 @@ private fun AiConversation(
         val count = messages.size + liveExtraCount
         if (count > 0 && (!initialScrollDone || atBottom || forceScrollBottom)) {
             quietUntil[0] = System.currentTimeMillis() + 800L
-            if (!initialScrollDone || typingMessageId != null) {
-                listState.scrollToItem(count - 1, 100_000)
-                initialScrollDone = true
-            } else {
-                listState.animateScrollToItem(count - 1)
-            }
+            // Always pin to the bottom of the last item; animateScrollToItem(index)
+            // defaults to offset 0 (top of the item), which jumps long messages up
+            // the instant typing finishes.
+            listState.scrollToItem(count - 1, 100_000)
+            initialScrollDone = true
             forceScrollBottom = false
         }
     }
@@ -1170,9 +1182,10 @@ private fun AiConversation(
         else -> null
     }
 
-    fun send(rawText: String, onRestoreDraft: (String) -> Unit) {
+    /** Returns false when nothing was sent, so callers can roll back a queue. */
+    fun send(rawText: String, onRestoreDraft: (String) -> Unit): Boolean {
         val text = rawText.trim()
-        if (text.isEmpty() || !inputEnabled || sending) return
+        if (text.isEmpty() || !inputEnabled || sending) return false
         sending = true
         localSeq += 1
         val localId = LOCAL_AI_MESSAGE_PREFIX + localSeq
@@ -1203,6 +1216,7 @@ private fun AiConversation(
                 sending = false
             }
         }
+        return true
     }
 
     val cli = info?.cli.orEmpty()
@@ -1381,6 +1395,9 @@ private fun AiConversation(
             }
 
             fun interrupt() {
+                if (queuedTasks.isNotEmpty()) {
+                    queuePaused = true
+                }
                 scope.launch {
                     try {
                         api.aiInterrupt(sessionId)
@@ -1392,6 +1409,42 @@ private fun AiConversation(
                     } catch (failure: Exception) {
                         error = failure.message
                     }
+                }
+            }
+
+            // Auto-dispatch the next queued task once the CLI settles back to idle.
+            LaunchedEffect(
+                active,
+                effectiveTurnState,
+                confirmation.waiting,
+                sending,
+                inputEnabled,
+                queuePaused,
+                queuedTasks.firstOrNull()?.id,
+            ) {
+                if (!active ||
+                    effectiveTurnState != "idle" ||
+                    confirmation.waiting ||
+                    sending ||
+                    !inputEnabled ||
+                    queuePaused ||
+                    queuedTasks.isEmpty()
+                ) {
+                    return@LaunchedEffect
+                }
+                delay(700L)
+                val (head, rest) = AiTaskQueueOps.popFirst(queuedTasks)
+                if (head == null) return@LaunchedEffect
+                updateQueue(rest)
+                val started = send(head.toPayload()) { _ ->
+                    updateQueue(AiTaskQueueOps.prepend(queuedTasks, head))
+                    queuePaused = true
+                }
+                if (!started) {
+                    // The CLI became busy or non-interactive during the delay;
+                    // put the task back instead of dropping it silently.
+                    updateQueue(AiTaskQueueOps.prepend(queuedTasks, head))
+                    queuePaused = true
                 }
             }
 
@@ -1432,6 +1485,18 @@ private fun AiConversation(
                     }
                 }
 
+                if (queuedTasks.isNotEmpty()) {
+                    AiQueuedTasksStrip(
+                        tasks = queuedTasks,
+                        paused = queuePaused,
+                        onResume = { queuePaused = false },
+                        onEdit = { editingQueuedTask = it },
+                        onRemove = { item -> updateQueue(AiTaskQueueOps.remove(queuedTasks, item.id)) },
+                        onClearAll = { updateQueue(emptyList()) },
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+
                 Composer(
                     api = api,
                     hostId = session.hostId,
@@ -1444,13 +1509,32 @@ private fun AiConversation(
                     placeholder = when {
                         confirmation.waiting -> "等待终端确认"
                         !inputEnabled -> "当前会话不可输入"
-                        effectiveTurnState == "running" -> "先写下一条需求…"
+                        effectiveTurnState == "running" -> "输入下一条任务，点右侧加入队列…"
                         else -> "输入需求…"
                     },
                     controls = controls,
                     fallbackModel = fallbackModel,
                     onOpenControls = { controlsOpen = true },
                     onStop = { interrupt() },
+                    onEnqueue = { text, files ->
+                        val (next, added) = AiTaskQueueOps.enqueue(queuedTasks, text, files)
+                        if (!added) {
+                            Toast.makeText(
+                                context,
+                                "最多可排队 $MAX_AI_QUEUE_SIZE 条任务",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            false
+                        } else {
+                            updateQueue(next)
+                            Toast.makeText(
+                                context,
+                                "已加入队列（共 ${next.size} 条）",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            true
+                        }
+                    },
                     onSend = { text, restore -> send(text, restore) },
                 )
             }
@@ -1458,6 +1542,45 @@ private fun AiConversation(
     }
 
     if (active) AiTerminalConfirmationDialog(confirmation, onOpenTerminal)
+
+    editingQueuedTask?.let { editing ->
+        val idx = queuedTasks.indexOfFirst { it.id == editing.id }
+        if (idx < 0) {
+            editingQueuedTask = null
+        } else {
+            AiQueuedTaskEditDialog(
+                task = editing,
+                index = idx,
+                canSendNow = effectiveTurnState == "idle" && inputEnabled && !sending && !confirmation.waiting,
+                onDismiss = { editingQueuedTask = null },
+                onSave = { updatedText ->
+                    updateQueue(AiTaskQueueOps.updateText(queuedTasks, editing.id, updatedText))
+                    editingQueuedTask = null
+                },
+                onMoveToFront = {
+                    updateQueue(AiTaskQueueOps.moveToFront(queuedTasks, editing.id))
+                    editingQueuedTask = null
+                },
+                onSendNow = { updatedText ->
+                    val updated = editing.copy(text = updatedText.trim())
+                    updateQueue(AiTaskQueueOps.remove(queuedTasks, editing.id))
+                    editingQueuedTask = null
+                    val started = send(updated.toPayload()) { _ ->
+                        updateQueue(AiTaskQueueOps.prepend(queuedTasks, updated))
+                        queuePaused = true
+                    }
+                    if (!started) {
+                        updateQueue(AiTaskQueueOps.prepend(queuedTasks, updated))
+                        queuePaused = true
+                    }
+                },
+                onDelete = {
+                    updateQueue(AiTaskQueueOps.remove(queuedTasks, editing.id))
+                    editingQueuedTask = null
+                },
+            )
+        }
+    }
 
     if (usageDetailOpen) {
         sessionUsage?.let { usage ->
@@ -1783,6 +1906,7 @@ private fun Composer(
     fallbackModel: String,
     onOpenControls: () -> Unit,
     onStop: () -> Unit,
+    onEnqueue: (String, List<QueuedAttachment>) -> Boolean,
     onSend: (String, (String) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -1935,11 +2059,21 @@ private fun Composer(
             notice = "当前会话不可输入"
             return
         }
+        if ((value.isBlank() && attachments.isEmpty()) || uploading) return
         if (running) {
-            notice = "当前任务仍在执行，草稿已保留"
+            val draftText = value.trim()
+            val queuedFiles = attachments.map {
+                QueuedAttachment(remotePath = it.remotePath, label = it.label, isImage = it.isImage)
+            }
+            if (onEnqueue(draftText, queuedFiles)) {
+                value = ""
+                attachments.clear()
+                notice = null
+            }
+            focusRequester.requestFocus()
             return
         }
-        if ((value.isBlank() && attachments.isEmpty()) || sending || uploading) return
+        if (sending) return
         val draftText = value.trim()
         val pendingFiles = attachments.toList()
         val fileLines = pendingFiles.joinToString("\n") { item ->
@@ -2233,7 +2367,8 @@ private fun Composer(
                     Spacer(Modifier.width(6.dp))
 
                     // The chip takes whatever is left so attach + mic + send
-                    // always fit on a narrow phone.
+                    // always fit on a narrow phone, while keeping breathing
+                    // room before the send/stop button.
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         ComposerModelChip(
                             controls = controls,
@@ -2242,7 +2377,10 @@ private fun Composer(
                         )
                     }
 
-                    if (running) {
+                    Spacer(Modifier.width(8.dp))
+
+                    val hasDraft = value.isNotBlank() || attachments.isNotEmpty()
+                    if (running && !hasDraft) {
                         FilledIconButton(
                             onClick = onStop,
                             modifier = Modifier.size(34.dp),
@@ -2256,6 +2394,26 @@ private fun Composer(
                                 Icons.Filled.Stop,
                                 contentDescription = "停止当前任务",
                                 modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else if (running) {
+                        val canQueue = enabled && !uploading
+                        FilledIconButton(
+                            onClick = { submit() },
+                            enabled = canQueue,
+                            modifier = Modifier.size(34.dp),
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                disabledContainerColor = chipBg,
+                                disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                contentDescription = "加入队列任务",
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     } else {
@@ -2300,6 +2458,13 @@ private fun ComposerModelChip(
     onClick: () -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val parts = remember(controls, fallbackModel) {
+        when {
+            controls != null -> aiCompactModelParts(aiModelShortLabel(controls))
+            fallbackModel.isNotBlank() -> aiCompactModelParts(aiModelDisplayName(fallbackModel))
+            else -> AiCompactModelParts(name = "模型")
+        }
+    }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
@@ -2308,6 +2473,7 @@ private fun ComposerModelChip(
             0.5.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
         ),
+        modifier = Modifier.widthIn(max = 168.dp),
     ) {
         Row(
             modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
@@ -2321,17 +2487,24 @@ private fun ComposerModelChip(
             )
             Spacer(Modifier.width(5.dp))
             Text(
-                text = when {
-                    controls != null -> aiCompactModelLabel(aiModelShortLabel(controls))
-                    fallbackModel.isNotBlank() -> aiCompactModelLabel(aiModelDisplayName(fallbackModel))
-                    else -> "模型"
-                },
+                text = parts.name.ifBlank { "模型" },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp),
+                modifier = Modifier.weight(1f, fill = false),
             )
+            if (parts.effort.isNotBlank()) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "· ${parts.effort}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             Spacer(Modifier.width(2.dp))
             Icon(
                 Icons.Rounded.ExpandMore,
@@ -2417,10 +2590,16 @@ private fun MessageBubble(
         var visibleChars by remember(message.id) {
             mutableStateOf(if (animateTyping) 0 else message.content.length)
         }
-        LaunchedEffect(message.id, message.content, animateTyping) {
+        val latestOnTick by rememberUpdatedState(onTypingTick)
+        val latestOnFinished by rememberUpdatedState(onTypingFinished)
+        LaunchedEffect(message.id, message.content) {
             val total = message.content.length
             if (!animateTyping || total == 0) {
-                visibleChars = total
+                if (visibleChars != total) visibleChars = total
+                return@LaunchedEffect
+            }
+            if (visibleChars >= total) {
+                latestOnFinished()
                 return@LaunchedEffect
             }
             val step = when {
@@ -2434,15 +2613,15 @@ private fun MessageBubble(
                 visibleChars = (visibleChars + step).coerceAtMost(total)
                 tickCount++
                 if (tickCount % 6 == 0 || visibleChars == total) {
-                    onTypingTick()
+                    latestOnTick()
                 }
                 if (visibleChars < total) {
                     delay(28L)
                 }
             }
-            onTypingFinished()
+            latestOnFinished()
         }
-        val isTypingNow = animateTyping && visibleChars < message.content.length
+        val isTypingNow = visibleChars < message.content.length
         val shownContent = if (isTypingNow) message.content.substring(0, visibleChars) else message.content
         var fullscreenCode by remember { mutableStateOf<Pair<String, String>?>(null) }
         val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -2619,27 +2798,6 @@ private fun MessageBubble(
                                         }
                                     }
                                 }
-                            }
-                            if (isTypingNow) {
-                                val cursorPulse = rememberInfiniteTransition(label = "typewriter-cursor")
-                                val cursorAlpha by cursorPulse.animateFloat(
-                                    initialValue = 0.25f,
-                                    targetValue = 1f,
-                                    animationSpec = infiniteRepeatable(
-                                        animation = tween(durationMillis = 520, easing = LinearEasing),
-                                        repeatMode = RepeatMode.Reverse,
-                                    ),
-                                    label = "typewriter-cursor-alpha",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 7.dp, height = 14.dp)
-                                        .alpha(cursorAlpha)
-                                        .background(
-                                            MaterialTheme.colorScheme.primary,
-                                            RoundedCornerShape(2.dp),
-                                        ),
-                                )
                             }
                         }
                     }

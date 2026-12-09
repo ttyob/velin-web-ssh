@@ -37,4 +37,16 @@ class AiModelLabelTest {
         assertEquals("GPT-5.6 Luna", aiModelNiceName("gpt-5.6-luna", "gpt-5.6-luna"))
         assertEquals("Gemini 4 Neon", aiModelNiceName("gemini-4-neon", "Gemini 4 Neon"))
     }
+
+    @Test
+    fun compactPartsStripProviderDatesNotesAndKeepEffortSeparate() {
+        assertEquals(
+            AiCompactModelParts(name = "Sonnet 4.5", effort = "高"),
+            aiCompactModelParts("openrouter/anthropic/Claude Sonnet 4.5 20250929 (Preview) · 高"),
+        )
+        assertEquals(
+            AiCompactModelParts(name = "DeepSeek Reasoner", effort = "最大"),
+            aiCompactModelParts("deepseek/DeepSeek Reasoner 2025-05-28 [1M] · 最大"),
+        )
+    }
 }

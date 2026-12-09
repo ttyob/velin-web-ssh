@@ -73,6 +73,7 @@ import androidx.compose.material.icons.rounded.KeyboardCommandKey
 import androidx.compose.material.icons.rounded.KeyboardHide
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PanTool
@@ -1211,6 +1212,12 @@ private fun TerminalScreenContent(
                                 virtualColsLabel = terminalWidthLabel(virtualCols),
                                 onWidthMode = { widthOpen = true },
                                 onInfo = { infoOpen = true },
+                                onDisconnect = {
+                                    socket?.stop()
+                                    socket = null
+                                    toast("已断开连接，远端会话保留运行")
+                                    onBack()
+                                },
                                 onCloseSession = { confirmCloseSession = true },
                             )
                         }
@@ -1325,6 +1332,12 @@ private fun TerminalScreenContent(
                                 virtualColsLabel = terminalWidthLabel(virtualCols),
                                 onWidthMode = { widthOpen = true },
                                 onInfo = { infoOpen = true },
+                                onDisconnect = {
+                                    socket?.stop()
+                                    socket = null
+                                    toast("已断开连接，远端会话保留运行")
+                                    onBack()
+                                },
                                 onCloseSession = { confirmCloseSession = true },
                             )
                         }
@@ -2117,6 +2130,7 @@ private fun TerminalMenuContent(
     virtualColsLabel: String,
     onWidthMode: () -> Unit,
     onInfo: () -> Unit,
+    onDisconnect: () -> Unit,
     onCloseSession: () -> Unit,
 ) {
     DropdownMenuItem(
@@ -2150,6 +2164,33 @@ private fun TerminalMenuContent(
         onClick = {
             onDismiss()
             onFiles()
+        },
+    )
+    HorizontalDivider()
+    DropdownMenuItem(
+        text = { Text("重新连接") },
+        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onReconnect()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text("断开连接") },
+        leadingIcon = { Icon(Icons.Rounded.LinkOff, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onDisconnect()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text("关闭会话", color = DangerText) },
+        leadingIcon = {
+            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = DangerText)
+        },
+        onClick = {
+            onDismiss()
+            onCloseSession()
         },
     )
     HorizontalDivider()
@@ -2250,14 +2291,6 @@ private fun TerminalMenuContent(
             onFontDecrease()
         },
     )
-    DropdownMenuItem(
-        text = { Text("重新连接") },
-        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
-        onClick = {
-            onDismiss()
-            onReconnect()
-        },
-    )
     if (!controlled) {
         DropdownMenuItem(
             text = { Text("接管输入") },
@@ -2287,17 +2320,6 @@ private fun TerminalMenuContent(
         onClick = {
             onDismiss()
             onInfo()
-        },
-    )
-    HorizontalDivider()
-    DropdownMenuItem(
-        text = { Text("关闭会话", color = DangerText) },
-        leadingIcon = {
-            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, tint = DangerText)
-        },
-        onClick = {
-            onDismiss()
-            onCloseSession()
         },
     )
 }

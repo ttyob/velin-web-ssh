@@ -80,15 +80,30 @@ internal fun aiEffortFromModelID(id: String): String {
     return aiEffortOrder.firstOrNull { lower.endsWith("-" + it) }.orEmpty()
 }
 
+internal data class AiCompactModelParts(
+    val name: String,
+    val effort: String = "",
+)
+
+private val aiParenNoteRegex = Regex("""\s*[\(\[（【][^\)\]）】]*[\)\]）】]""")
+private val aiDateStampRegex = Regex("""(?:^|[\s._-])20\d{2}(?:[-.]?\d{2}){2}(?=$|[\s._-])""")
+
 /**
- * Keeps the composer chip narrow: the vendor word and generation number are
- * dropped ("Gemini 4 Neon" -> "Neon"), while the reasoning tag stays visible.
+ * Splits a model display label into a compact model name and an optional
+ * reasoning-effort tag so the composer chip can ellipsize long model names
+ * without ever hiding the effort level.
  */
-internal fun aiCompactModelLabel(label: String): String {
-    if (label.isBlank()) return label
-    val base = label.substringBefore(" · ").trim()
+internal fun aiCompactModelParts(label: String): AiCompactModelParts {
+    if (label.isBlank()) return AiCompactModelParts(name = label)
+    val rawBase = label.substringBefore(" · ").trim()
     val tail = label.substringAfter(" · ", "").trim()
-    val tokens = base.split(' ', '/').filter { it.isNotBlank() }
+    val cleanedBase = rawBase
+        .substringAfterLast('/')
+        .replace(aiParenNoteRegex, " ")
+        .replace(aiDateStampRegex, " ")
+        .trim()
+        .ifBlank { rawBase }
+    val tokens = cleanedBase.split(' ').filter { it.isNotBlank() }
     var start = 0
     val vendor = tokens.firstOrNull()?.lowercase().orEmpty()
     if (tokens.size >= 2 &&
@@ -99,8 +114,18 @@ internal fun aiCompactModelLabel(label: String): String {
     if (start < tokens.size - 1 && tokens[start].all { it.isDigit() || it == '.' }) {
         start += 1
     }
-    val compact = tokens.drop(start).joinToString(" ").ifBlank { base }
-    return if (tail.isBlank()) compact else compact + " · " + tail
+    val compact = tokens.drop(start).joinToString(" ").ifBlank { cleanedBase }
+    return AiCompactModelParts(name = compact, effort = tail)
+}
+
+/**
+ * Keeps the composer chip narrow: the vendor word, provider prefix, date stamp,
+ * parenthetical notes and generation number are dropped ("Gemini 4 Neon" -> "Neon"),
+ * while the reasoning tag stays visible.
+ */
+internal fun aiCompactModelLabel(label: String): String {
+    val parts = aiCompactModelParts(label)
+    return if (parts.effort.isBlank()) parts.name else parts.name + " · " + parts.effort
 }
 
 internal fun aiModelShortLabel(controls: AiControls): String {

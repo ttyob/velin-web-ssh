@@ -110,5 +110,16 @@ class PersistentCookieJar(private val store: AuthStore) : CookieJar {
         cookies.clear()
         persist()
     }
+
+    /**
+     * Drops the in-memory cache and re-reads cookies from [AuthStore].
+     * Must be called whenever the active [ServerProfile] changes.
+     */
+    @Synchronized
+    fun reload() {
+        cookies.clear()
+        loaded = false
+        load()
+    }
 }
 

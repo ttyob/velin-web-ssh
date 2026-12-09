@@ -3,20 +3,29 @@ package app.jeex.terminal.core.net
 import app.jeex.terminal.core.model.AiControlResult
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiInfo
-import app.jeex.terminal.core.model.ArchiveTask
 import app.jeex.terminal.core.model.AiStream
+import app.jeex.terminal.core.model.AiTaskSummary
+import app.jeex.terminal.core.model.ArchiveTask
 import app.jeex.terminal.core.model.AuthResponse
+import app.jeex.terminal.core.model.ChangePasswordRequest
+import app.jeex.terminal.core.model.CreateFileShareRequest
 import app.jeex.terminal.core.model.CreateSessionRequest
 import app.jeex.terminal.core.model.Credential
+import app.jeex.terminal.core.model.DeviceSession
+import app.jeex.terminal.core.model.FileShareResult
 import app.jeex.terminal.core.model.Host
+import app.jeex.terminal.core.model.HostProcess
+import app.jeex.terminal.core.model.HostSnapshot
 import app.jeex.terminal.core.model.HostTestResult
 import app.jeex.terminal.core.model.LoginRequest
 import app.jeex.terminal.core.model.OpenWebServiceResponse
 import app.jeex.terminal.core.model.RemoteListing
 import app.jeex.terminal.core.model.RemoteTextFile
 import app.jeex.terminal.core.model.SaveHostRequest
+import app.jeex.terminal.core.model.SaveSnippetRequest
 import app.jeex.terminal.core.model.SaveWebServiceRequest
 import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.core.model.Snippet
 import app.jeex.terminal.core.model.User
 import app.jeex.terminal.core.model.WebService
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +91,10 @@ class JeexApi(val auth: AuthStore) {
         val normalized = normalizeServer(input)
         auth.serverUrl = normalized
         return normalized
+    }
+
+    fun reloadAuthState() {
+        cookieJar.reload()
     }
 
     fun normalizeServer(input: String): String {
@@ -226,6 +239,7 @@ class JeexApi(val auth: AuthStore) {
         val text = raw("/api/auth/login", "POST", encode(payload))
         auth.loggedIn = true
         auth.lastUsername = username
+        auth.commitCurrentSession()
         return decode<AuthResponse>(text).user
     }
 
@@ -471,6 +485,81 @@ class JeexApi(val auth: AuthStore) {
             val body = response.body ?: throw ApiException(0, "empty_body", "下载失败")
             body.byteStream().use { input -> copyDownload(input, sink, body.contentLength()) }
         }
+    }
+
+    suspend fun aiTasks(): List<AiTaskSummary> =
+        decode(raw("/api/ai/tasks", "GET"))
+
+    suspend fun snippets(): List<Snippet> =
+        decode(raw("/api/snippets", "GET"))
+
+    suspend fun createSnippet(req: SaveSnippetRequest): Snippet {
+        ensureCsrf()
+        return decode(raw("/api/snippets", "POST", encode(req)))
+    }
+
+    suspend fun updateSnippet(id: String, req: SaveSnippetRequest): Snippet {
+        ensureCsrf()
+        return decode(raw("/api/snippets/$id", "PUT", encode(req)))
+    }
+
+    suspend fun deleteSnippet(id: String) {
+        ensureCsrf()
+        raw("/api/snippets/$id", "DELETE")
+    }
+
+    suspend fun createFileShare(
+        hostId: String,
+        req: CreateFileShareRequest,
+        sessionId: String? = null,
+    ): FileShareResult {
+        ensureCsrf()
+        val suffix = sessionId?.takeIf { it.isNotBlank() }?.let { "?session=${encodeQuery(it)}" }.orEmpty()
+        return decode(raw("/api/hosts/$hostId/file-shares$suffix", "POST", encode(req)))
+    }
+
+    suspend fun sftpPreviewImageBytes(
+        hostId: String,
+        remotePath: String,
+        sessionId: String? = null,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val encoded = encodeQuery(remotePath)
+        val request = buildRequest("/api/sftp/$hostId/preview-image?path=$encoded" + sessionSuffix(sessionId), "GET")
+        downloadClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw decodeError(response.code, response.body?.string().orEmpty())
+            }
+            response.body?.bytes() ?: throw ApiException(0, "empty_body", "读取图片失败")
+        }
+    }
+
+    suspend fun connectHostAgent(hostId: String) {
+        ensureCsrf()
+        raw("/api/hosts/$hostId/agent/connect", "POST", emptyBody())
+    }
+
+    suspend fun hostSnapshot(hostId: String): HostSnapshot =
+        decode(raw("/api/hosts/$hostId/agent/snapshot", "GET"))
+
+    suspend fun hostProcesses(hostId: String): List<HostProcess> =
+        decode(raw("/api/hosts/$hostId/agent/processes", "GET"))
+
+    suspend fun devices(): List<DeviceSession> =
+        decode(raw("/api/auth/devices", "GET"))
+
+    suspend fun deleteDevice(id: String) {
+        ensureCsrf()
+        raw("/api/auth/devices/$id", "DELETE")
+    }
+
+    suspend fun revokeAllDevices() {
+        ensureCsrf()
+        raw("/api/auth/devices/revoke-all", "POST", emptyBody())
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        ensureCsrf()
+        raw("/api/auth/password", "POST", encode(ChangePasswordRequest(currentPassword, newPassword)))
     }
 }
 

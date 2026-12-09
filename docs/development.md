@@ -28,6 +28,20 @@ Git 任务的 20 秒 fetch 复用仅限成功且远端状态已确认的结果�
 
 验收数据统一放在 `artifacts/tmp/ai-session-create/`。隔离后端实例使用独立数据库副本和部署 ID，实际验证三种工具的启动、所选工作目录和重复请求行为，测试结束关闭测试会话和实例。新接口需要与安卓 APK 一同更新服务端。
 
+## 服务端 AI 任务中心
+
+手机锁屏后仍需知道 Codex / Claude / agy 是“执行中、等待确认还是完成了”，因此状态追踪放在服务端：`internal/api/ai_tasks.go` 的 `aiTaskCenter` 由 `newAPI` 创建并 `start()`，`API.Close()` 先停任务中心再停 Telegram。任务中心不依赖手机前端，浏览器或安卓断开连接后仍按自己的节奏探测。
+
+状态机为 `pending`（还没有可读记录）、`running`（本轮未结束）、`awaiting_input`（前台弹出了确认框）、`idle`（本轮结束）、`unavailable`（终端断开或前台不是 AI CLI）、`error`（无法读取远端记录）。探测复用对话链路已有的判定：`detectAICLI` 认前台进程，`BridgeDirectory` / `foregroundCLIDirectory` / `resolveAIProcessTranscript` 定位会话记录，`readAICLITranscript` 返回的 `aiTurnState` 决定本轮是否结束，只有 `running` 时才用 `ObserveInteraction` 抓屏并交给 `detectTerminalConfirmation` 判断是否在等确认。状态切换需稳定 1200ms（首次发现后 800ms 复检，未满则再等），一次抓屏失败或记录切换不会产生假通知。
+
+轮询分档：`running` / `awaiting_input` 每 2 秒，`idle` 每 15 秒，其余 30 秒；单轮按等待时间排序取最多 6 个会话、4 个并发探测、单个探测 8 秒超时，单用户最多同时监控 8 个会话，24 小时没有客户端打开即回收。打开 AI 对话 WebSocket（`/ws/sessions/{id}/ai-conversation`）会调用 `touch` 自动登记该会话，用户不需要额外点“监控”；连接存活期间的 `ping` / `sync` / `interaction` 消息会调用 `seen` 刷新在线时间，所以只要对话页开着，45 秒静默窗口就不会在浏览过程中过期。
+
+接口：`GET /api/ai/tasks` 返回当前用户的快照列表（按等待确认、执行中、错误、等待首条消息、空闲排序），`POST /api/ai/tasks` 传 `{sessionID, notifyTelegram}` 手动登记（会话必须已连接终端），`DELETE /api/ai/tasks/{id}` 移除，`GET /ws/ai/tasks` 先下发 `{type:"tasks", tasks:[...]}`，之后每条变更推送 `{type:"task", task:{...}, previous:"..."}`。推送按账号隔离，不会把别人的会话状态发给当前连接。
+
+Telegram 通知只在“有人需要回来处理”时发送：`running → awaiting_input`、`running/awaiting_input → idle`、`running/awaiting_input → unavailable`，且最近 45 秒没有客户端打开该会话（`aiTaskQuietWindow`），避免用户正盯着屏幕时重复打扰。通知由 `noticeLoop` 从有界队列异步投递，不阻塞探测。`internal/telegram/ai_tasks.go` 负责格式化：等待确认显示确认标题，完成显示本轮耗时和最后一条回复（剥离 `<thinking>` 等推理块、压成一行、上限 200 字），会话结束提示任务可能被中断；消息带“打开终端”按钮，深链为 `/workspace?session=<id>`。Telegram 不提供“批准/拒绝”按钮：确认框是终端 TUI，选项随 CLI 版本和上下文变化，按钮无法可靠复现按键序列，通知只负责把人叫回会话。
+
+偏好存在 `telegram_ai_tasks(user_id, enabled)`，没有记录时默认开启，绑定的 Bot 关闭、未绑定或用户关闭时通知退化为空操作。`PUT /api/telegram/ai-tasks` 传 `{enabled}` 修改，`GET /api/telegram` 的响应新增 `aiTasks` 字段供设置页回显。回归测试：`internal/api/ai_tasks_test.go`（分档、排序、防抖、瞬时抖动、静默窗口、按用户隔离、消息摘要截断）与 `internal/telegram/ai_tasks_test.go`（默认开启、开关持久化、耗时格式、按钮深链、Bot 关闭时不发送），日志放在 `artifacts/tmp/ai-task-center/`。
+
 ## 本地运行
 
 在项目根目录准备配置并启动后端：
@@ -200,3 +214,39 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - 本轮 UI 细节：AI 头部与气泡使用 Codex / Claude / agy 的矢量厂商图标；模型胶囊位于输入框右侧、发送按钮左侧，输入行图标垂直居中，去掉外层横向底色；主机页顶部按分组显示筛选 tab；终端“更多”菜单每项带图标；文件管理为路径栏 + 隐藏文件开关 + 下拉刷新 + 文件操作 sheet（编辑 / 下载 / 重命名 / 压缩 / 解压 / 删除），编辑器带 If-Match 版本校验与脏标记；底部悬浮菜单选中态同时显示图标和文字，整体垂直居中；会话页新建按钮在右上角。文件下载改为边收边写进系统选择器返回的 SAF 目标流：此前先把字节落到 `cacheDir/jeex-download` 又把该路径 `mkdirs()`，等于把文件建成了目录，写入必然失败，SAF 侧只留下选择器刚创建的空文档；点“下载”时先把条目存进 `pendingDownload` 再关面板拉起系统保存框，回调不再去读面板关闭后必然为 null 的 `actionsFor`。`Content-Length` 与实际写入字节数不一致时抛 `download_incomplete` 并删除刚建的空文档，传输单独放宽到 180s 读超时。回归测试为 core/net/DownloadStreamTest.kt。
 - ACP 结论：agy acp 是原生 stdio JSON-RPC，initialize 会声明 loadSession、request_permission、set_model、set_mode、cancel 等能力，是“手机审批沙箱申请、选模型、看工具调用流”的首选通道；2026-12-07 复测时真实登录态下 session/new 报 -32603、session/load 超时，接入前要先把 ACP 会话启动跑通（伪终端、独立 app-data 或锁冲突排查）；Codex 没有 ACP，只有 codex app-server（实验性 JSON-RPC）和社区适配器 @zed-industries/codex-acp；Claude Code 没有原生 ACP，只有 -p --input-format stream-json，社区适配器 @zed-industries/claude-code-acp 依赖 claude-agent-sdk 另起进程，和正在运行的 TUI 同时写会话有双写风险。因此审批/模型/工具流先接 agy 的原生 ACP。
 - 主机页的增删改从 `HostsScreen.kt` 拆到 `HostEditorDialog.kt`：新建与编辑共用同一份表单（名称、地址、端口、用户名、认证方式），保存后刷新列表并保留当前分组筛选；删除在确认弹窗里执行，入口位于每条主机右侧的更多菜单。
+- AI 后台监控（设置 → AI 后台监控，默认关闭）：`AiTaskMonitorService` 是 `dataSync` 前台服务，开启后常驻一条低优先级通知并维持 `/ws/ai/tasks`；断线按 2s 起步、翻倍、封顶 60s 重连，25s 发一次 `ping`。收到 `awaiting_input` / `idle` / `unavailable` 时发高优先级本地通知，带“打开会话”和“静音本次”两个动作；静音只屏蔽当前这一次状态，任务重新执行或进入下一状态后恢复提醒。只有“当前正看着这个会话”才不弹（`AiVisibleSession` + `AppVisibility`），在别的标签页或后台都会提醒。应用在后台 30 分钟且没有执行中任务、也没有新状态时自动停止；Android 15 的 `onTimeout` 也会正常收尾，不让系统硬杀进程。Android 13+ 先申请 `POST_NOTIFICATIONS`，权限被拒就不启动并在设置页给出说明；`startForeground` 失败时回滚偏好，避免留下一个永远连不上的开关。登录失效（WS 401/403）自动停止，退出登录时一并停止。通知点击通过 `MainActivity` 的 `singleTop` + `EXTRA_SESSION` 回到 AI 标签页并直接打开该会话，绑定不存在时用 `aiInfo` 自动补一条。协议解析与提醒判定抽到 `AiTaskMonitorProtocol.kt`，单测 `AiTaskMonitorProtocolTest` 覆盖帧解析、脏数据丢弃、静音与“正在看”判定、标题/正文和耗时格式。
+- AI 输入框语音：底部工具行的麦克风按钮通过系统 `RecognizerIntent` 拉起语音识别（跟随系统语言），识别结果追加到草稿末尾而不是直接发送；没有识别服务的设备提示“设备没有可用的语音识别服务”。
+- 终端手感三项：① 菜单新增“搜索输出”，在回滚缓冲区里按关键字搜索（`TerminalBuffer.getLineText` 暴露单行文本，`searchTerminalRows` 新到旧最多 200 条），点结果把视口定位到对应行，命中在历史里时同时退出跟随；② 单击屏幕上的 `http(s)` 链接直接用浏览器打开（`urlAtColumn` 按列命中链接，`TerminalView.getColumnAndRow` 给出单元格），菜单里可关掉“点击链接直接打开”以免点到 TUI 里的网址；③ 双指缩放改为手势期间只在 GPU 画布上预览、松手提交一次：自适应宽度下换算成字号（7–30sp），虚拟屏宽度下换算成列数（20–400），全屏 TUI 不会在手势过程中收到 SIGWINCH。`TerminalSearchTest` 覆盖按列命中、标点裁剪、搜索顺序与上限。
+
+
+## 目录结构与编译/打包规范
+
+为避免构建产物、临时调试文件和源码混放，项目统一采用以下目录标准：
+
+- **业务源码（Git 跟踪，禁止放临时产物）**
+  - `cmd/`、`internal/`：Go 服务端与 Agent 源码
+  - `web/`：Vue 前端源码（构建产物位于 `web/dist/`，已忽略）
+  - `mobile2/`：原生 Android 客户端（Gradle 构建缓存位于 `mobile2/**/build/`，已忽略）
+  - `desktop/`、`*_windows*.go`、`wails.json`、`build/`：Wails Windows 桌面端源码及框架约定资源（注意：`build/` 存放 Windows 图标与 manifest，属于源码资产，不可删除）
+  - `packaging/`：各平台打包配置与脚本（fnOS / Windows）
+  - `assets/`：品牌图标等静态资源
+- **统一打包产物目录：`dist/`（已加入 `.gitignore` 与 `.dockerignore`）**
+  - `dist/server/`：Go 服务端二进制及 `.sha256`
+  - `dist/android/`：Android Debug / Release APK 及 `.sha256`
+  - `dist/windows/`：Windows 桌面端构建产物
+  - `dist/fnos/`：飞牛 fnOS `.fpk` 安装包
+- **统一临时调试目录：`.tmp/`（已加入 `.gitignore` 与 `.dockerignore`）**
+  - 所有排查日志、验证截图、临时脚本统一放在 `.tmp/`，随时可用 `make clean-tmp` 一键清空，禁止再创建根目录 `artifacts/` 或 `.design/`。
+- **运行期数据目录（绝对禁止清理或提交）**
+  - `data/`：线上 SQLite 数据库与加密密钥
+  - `.env`：线上环境配置
+  - `clipboard/`：Web/移动端会话上传的图片与附件目录
+
+### 统一构建入口（`Makefile`）
+
+- `make server`：编译 Go 服务端输出到 `dist/server/`
+- `make web`：构建前端静态资源到 `web/dist/`
+- `make android` / `make android-release`：构建 Android APK 并同步输出与校验和到 `dist/android/`
+- `make fnos`：构建 fnOS `.fpk` 到 `dist/fnos/`
+- `make test`：运行后端 Go 测试与 Android 单元测试
+- `make clean-tmp` / `make clean`：清理临时目录或全部打包产物（永不触碰 `data/` 与 `.env`）

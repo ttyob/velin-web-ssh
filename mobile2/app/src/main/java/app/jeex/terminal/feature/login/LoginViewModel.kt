@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.core.net.ServerProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,7 @@ data class LoginUiState(
 
 class LoginViewModel(
     private val repository: LoginRepository,
+    private val api: JeexApi,
     private val auth: AuthStore,
 ) : ViewModel() {
 
@@ -43,6 +45,25 @@ class LoginViewModel(
     fun updateUsername(value: String) = _state.update { it.copy(username = value, error = null) }
     fun updatePassword(value: String) = _state.update { it.copy(password = value, error = null) }
     fun updateTotp(value: String) = _state.update { it.copy(totp = value, error = null) }
+
+    fun selectSavedServer(profile: ServerProfile) {
+        if (_state.value.busy) return
+        auth.switchToServer(profile.id)
+        api.reloadAuthState()
+        _state.update {
+            it.copy(
+                server = profile.serverUrl,
+                username = profile.username,
+                password = "",
+                totp = "",
+                needsTotp = false,
+                error = null,
+            )
+        }
+        if (profile.loggedIn) {
+            resume()
+        }
+    }
 
     fun submit() {
         val current = _state.value
@@ -102,7 +123,7 @@ class LoginViewModel(
 
     companion object {
         fun factory(api: JeexApi, auth: AuthStore) = viewModelFactory {
-            initializer { LoginViewModel(LoginRepository(api, auth), auth) }
+            initializer { LoginViewModel(LoginRepository(api, auth), api, auth) }
         }
     }
 }

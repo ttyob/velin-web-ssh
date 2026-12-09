@@ -1,0 +1,52 @@
+{
+  "name": "dark",
+  "colors": {
+    "editor.background": "#111318",
+    "editor.foreground": "#D8DEEA"
+  },
+  "tokenColors": [
+    {
+      "settings": {
+        "foreground": "#D8DEEA",
+        "background": "#111318"
+      }
+    },
+    {
+      "scope": "comment",
+      "settings": {
+        "foreground": "#8D9BA8",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": "keyword, storage",
+      "settings": {
+        "foreground": "#D19AF3"
+      }
+    },
+    {
+      "scope": "string",
+      "settings": {
+        "foreground": "#9ACD83"
+      }
+    },
+    {
+      "scope": "constant.numeric, constant.language",
+      "settings": {
+        "foreground": "#E8AB79"
+      }
+    },
+    {
+      "scope": "entity.name.function, support.function, entity.name.type",
+      "settings": {
+        "foreground": "#80BFFF"
+      }
+    },
+    {
+      "scope": "entity.name.tag, entity.other.attribute-name",
+      "settings": {
+        "foreground": "#D19AF3"
+      }
+    }
+  ]
+}

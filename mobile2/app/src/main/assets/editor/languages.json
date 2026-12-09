@@ -1,0 +1,111 @@
+{
+  "languages": [
+    {
+      "name": "javascript",
+      "scopeName": "source.js",
+      "grammar": "editor/grammars/javascript.json",
+      "languageConfiguration": "editor/grammars/javascript-configuration.json"
+    },
+    {
+      "name": "typescript",
+      "scopeName": "source.ts",
+      "grammar": "editor/grammars/typescript.json",
+      "languageConfiguration": "editor/grammars/typescript-configuration.json"
+    },
+    {
+      "name": "tsx",
+      "scopeName": "source.tsx",
+      "grammar": "editor/grammars/tsx.json",
+      "languageConfiguration": "editor/grammars/tsx-configuration.json"
+    },
+    {
+      "name": "json",
+      "scopeName": "source.json",
+      "grammar": "editor/grammars/json.json",
+      "languageConfiguration": "editor/grammars/json-configuration.json"
+    },
+    {
+      "name": "python",
+      "scopeName": "source.python",
+      "grammar": "editor/grammars/python.json",
+      "languageConfiguration": "editor/grammars/python-configuration.json"
+    },
+    {
+      "name": "shell",
+      "scopeName": "source.shell",
+      "grammar": "editor/grammars/shell.json",
+      "languageConfiguration": "editor/grammars/shell-configuration.json"
+    },
+    {
+      "name": "yaml",
+      "scopeName": "source.yaml",
+      "grammar": "editor/grammars/yaml.json",
+      "languageConfiguration": "editor/grammars/yaml-configuration.json"
+    },
+    {
+      "name": "html",
+      "scopeName": "text.html.basic",
+      "grammar": "editor/grammars/html.json",
+      "languageConfiguration": "editor/grammars/html-configuration.json"
+    },
+    {
+      "name": "css",
+      "scopeName": "source.css",
+      "grammar": "editor/grammars/css.json",
+      "languageConfiguration": "editor/grammars/css-configuration.json"
+    },
+    {
+      "name": "go",
+      "scopeName": "source.go",
+      "grammar": "editor/grammars/go.json",
+      "languageConfiguration": "editor/grammars/go-configuration.json"
+    },
+    {
+      "name": "java",
+      "scopeName": "source.java",
+      "grammar": "editor/grammars/java.json",
+      "languageConfiguration": "editor/grammars/java-configuration.json"
+    },
+    {
+      "name": "xml",
+      "scopeName": "text.xml",
+      "grammar": "editor/grammars/xml.json"
+    },
+    {
+      "name": "markdown",
+      "scopeName": "text.html.markdown",
+      "grammar": "editor/grammars/markdown.json",
+      "languageConfiguration": "editor/grammars/markdown-configuration.json"
+    },
+    {
+      "name": "sql",
+      "scopeName": "source.sql",
+      "grammar": "editor/grammars/sql.json",
+      "languageConfiguration": "editor/grammars/sql-configuration.json"
+    },
+    {
+      "name": "rust",
+      "scopeName": "source.rust",
+      "grammar": "editor/grammars/rust.json",
+      "languageConfiguration": "editor/grammars/rust-configuration.json"
+    },
+    {
+      "name": "cpp",
+      "scopeName": "source.cpp",
+      "grammar": "editor/grammars/cpp.json",
+      "languageConfiguration": "editor/grammars/cpp-configuration.json"
+    },
+    {
+      "name": "c",
+      "scopeName": "source.c",
+      "grammar": "editor/grammars/c.json",
+      "languageConfiguration": "editor/grammars/c-configuration.json"
+    },
+    {
+      "name": "kotlin",
+      "scopeName": "source.kotlin",
+      "grammar": "editor/grammars/kotlin.tmLanguage",
+      "languageConfiguration": "editor/grammars/kotlin-configuration.json"
+    }
+  ]
+}

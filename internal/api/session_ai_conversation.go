@@ -347,6 +347,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	}
 	messages = filterFinalAITranscriptMessages(messages, activity)
 	activityVersion := activitySignature(activity)
+	turnState = aiLiveTurnState(ctx, live, cli, turnState)
 	since := strings.TrimSpace(r.URL.Query().Get("since"))
 	signature := transcriptSignature(messages)
 	sameRecord := record == filepath.Base(transcriptPath)

@@ -21,6 +21,12 @@ public interface TerminalViewClient {
      */
     float onScale(float scale);
 
+    /**
+     * Called when the pinch gesture ends, so the client can commit the preview
+     * zoom to a durable value (for example a new font size) exactly once.
+     */
+    void onScaleEnd();
+
 
 
     /**

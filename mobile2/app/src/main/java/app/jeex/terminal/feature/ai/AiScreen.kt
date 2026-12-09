@@ -3,10 +3,14 @@ package app.jeex.terminal.feature.ai
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,6 +73,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
@@ -98,6 +103,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -160,6 +166,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import kotlin.math.abs
 
 // Keeps the chosen conversation across tab switches; the screen itself is
@@ -178,6 +185,8 @@ fun AiScreen(
     onBack: () -> Unit,
     openSession: SessionRecord? = null,
     onCreateSession: (() -> Unit)? = null,
+    openSessionId: String? = null,
+    onOpenSessionConsumed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
@@ -204,6 +213,39 @@ fun AiScreen(
             showBind = false
             refreshKey++
         }
+    }
+
+    // Notification taps carry only a session id. Reuse the existing binding
+    // when there is one, otherwise create it so the conversation can open
+    // without a manual trip through the binding screen.
+    LaunchedEffect(openSessionId, loading) {
+        val id = openSessionId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (loading) return@LaunchedEffect
+        bindings = store.load()
+        if (bindings.none { it.sessionId == id }) {
+            val session = sessions.firstOrNull { it.id == id }
+            val info = runCatching { api.aiInfo(id) }.getOrNull()
+            val host = hosts.firstOrNull { it.id == session?.hostId }
+            val now = System.currentTimeMillis()
+            bindings = store.upsert(
+                AiBinding(
+                    sessionId = id,
+                    hostId = session?.hostId.orEmpty(),
+                    hostName = host?.name ?: session?.hostId.orEmpty(),
+                    title = session?.name?.takeIf { it.isNotBlank() }
+                        ?: info?.label?.takeIf { it.isNotBlank() }
+                        ?: "AI 会话",
+                    cli = info?.cli.orEmpty(),
+                    label = info?.label.orEmpty(),
+                    directory = info?.directory.orEmpty(),
+                    boundAt = now,
+                    lastUsedAt = now,
+                ),
+            )
+        }
+        currentId = id
+        showBind = false
+        onOpenSessionConsumed?.invoke()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -321,7 +363,6 @@ fun AiScreen(
                             },
                             onRefresh = { refreshKey++ },
                             onBack = onBack,
-                            onCreate = onCreateSession,
                         )
                     }
                 }
@@ -380,21 +421,33 @@ fun AiScreen(
                     onUnbind = { unbind(current.sessionId) },
                 )
 
-                else -> AiConversation(
-                    api = api,
-                    session = selected,
-                    active = active && inForeground,
-                    chromeVisible = chromeVisible,
-                    onChromeVisibilityChange = { chromeVisible = it },
-                    onOpenTerminal = onOpenTerminal?.let { open -> { open(selected) } },
-                    onOpenFiles = onOpenFiles?.let { open ->
-                        val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
-                        val handler: (String) -> Unit = { dir ->
-                            open(selected.hostId, hostLabel, selected.id, dir)
+                else -> {
+                    // Tell the background monitor which conversation is on
+                    // screen so it only stays quiet for this one.
+                    DisposableEffect(selected.id, active) {
+                        if (active) AiVisibleSession.sessionId = selected.id
+                        onDispose {
+                            if (AiVisibleSession.sessionId == selected.id) {
+                                AiVisibleSession.sessionId = null
+                            }
                         }
-                        handler
-                    },
-                )
+                    }
+                    AiConversation(
+                        api = api,
+                        session = selected,
+                        active = active && inForeground,
+                        chromeVisible = chromeVisible,
+                        onChromeVisibilityChange = { chromeVisible = it },
+                        onOpenTerminal = onOpenTerminal?.let { open -> { open(selected) } },
+                        onOpenFiles = onOpenFiles?.let { open ->
+                            val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
+                            val handler: (String) -> Unit = { dir ->
+                                open(selected.hostId, hostLabel, selected.id, dir)
+                            }
+                            handler
+                        },
+                    )
+                }
             }
         }
     }
@@ -451,8 +504,8 @@ private fun ConversationTopBar(
     onOpenTerminal: (() -> Unit)? = null,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
-    onCreate: (() -> Unit)? = null,
 ) {
+    val taskStates by AiMonitorState.sessionStates.collectAsState()
     TopAppBar(
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
@@ -475,9 +528,6 @@ private fun ConversationTopBar(
             }
         },
         actions = {
-            onCreate?.let { create -> IconButton(onClick = create) {
-                Icon(Icons.Rounded.Add, contentDescription = "新建 AI 会话")
-            } }
             Box {
                 IconButton(
                     onClick = { onSwitchOpen(true) },
@@ -514,12 +564,43 @@ private fun ConversationTopBar(
                                 Icon(aiToolIcon(item.cli), contentDescription = null)
                             },
                             trailingIcon = {
-                                if (item.sessionId == selectedId) {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
+                                val st = taskStates[item.sessionId].orEmpty()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    when (st) {
+                                        "awaiting_input" -> Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.errorContainer,
+                                        ) {
+                                            Text(
+                                                text = "待确认",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        "running", "pending" -> Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                        ) {
+                                            Text(
+                                                text = "执行中",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (item.sessionId == selectedId) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                    }
                                 }
                             },
                             enabled = activeIds.contains(item.sessionId),
@@ -607,6 +688,8 @@ private fun AiConversation(
     val density = LocalDensity.current
 
     var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
+    val markdownLinkHandler = rememberAiMarkdownLinkHandler(api, session, info?.directory.orEmpty(), onOpenFiles)
+    val markdown = rememberAiMarkdown(api, session.hostId, sessionId, info?.directory.orEmpty(), markdownLinkHandler)
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
     var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
     var sessionUsage by remember(sessionId) { mutableStateOf<AiSessionUsage?>(null) }
@@ -684,7 +767,7 @@ private fun AiConversation(
     suspend fun applyStream(stream: AiStream) {
         // The server reports the CLI's live turn boundary on every push, so the
         // badge follows Codex / Claude / Antigravity even when no message changed.
-        if (stream.cli.isNotEmpty() && (info?.available != true || info?.cli != stream.cli)) {
+        if (stream.cli.isNotEmpty() && (info?.available != true || info?.inputAvailable != true || info?.cli != stream.cli)) {
             info = AiInfo(
                 available = true,
                 cli = stream.cli,
@@ -867,9 +950,8 @@ private fun AiConversation(
         error = null
         while (isActive) {
             try {
-                // Re-detect only while the terminal has no recognised CLI: a
-                // bound Antigravity session stays detected but unstreamable.
-                if (info == null || info?.cli.isNullOrBlank()) {
+                // A detected CLI can become readable after its first prompt.
+                if (info?.available != true || info?.cli.isNullOrBlank()) {
                     info = api.aiInfo(sessionId)
                 }
                 if (info?.available == true) {
@@ -897,7 +979,7 @@ private fun AiConversation(
                         pollTick++
                     }
                 }
-                if (failure.status == 409 || failure.status == 404) {
+                if ((failure.status == 409 || failure.status == 404) && failure.code != "transcript_not_found") {
                     info = null
                 }
             } catch (failure: Exception) {
@@ -1078,7 +1160,7 @@ private fun AiConversation(
         }
     }
 
-    val inputEnabled = info?.available == true && info?.inputAvailable != false && !confirmation.waiting
+    val inputEnabled = aiConversationInputEnabled(info, confirmation.waiting)
     val unavailable = when {
         info?.available == false && info?.cli == "agy" ->
             "无法确认 Antigravity 的会话记录"
@@ -1228,6 +1310,7 @@ private fun AiConversation(
                                 message.id == typingMessageId
                             MessageBubble(
                                 message = message,
+                                markdown = markdown,
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
@@ -1353,6 +1436,7 @@ private fun AiConversation(
                     api = api,
                     hostId = session.hostId,
                     sessionId = sessionId,
+                    cli = cli,
                     projectDirectory = info?.directory.orEmpty(),
                     enabled = inputEnabled,
                     running = effectiveTurnState == "running",
@@ -1689,6 +1773,7 @@ private fun Composer(
     api: JeexApi,
     hostId: String,
     sessionId: String,
+    cli: String,
     projectDirectory: String,
     enabled: Boolean,
     running: Boolean,
@@ -1819,6 +1904,32 @@ private fun Composer(
         }
     }
 
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isBlank()) return@rememberLauncherForActivityResult
+        val base = value.trimEnd()
+        value = if (base.isEmpty()) spoken else base + " " + spoken
+        notice = null
+        focusRequester.requestFocus()
+    }
+
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "说出你想让 AI 做的事")
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (error: ActivityNotFoundException) {
+            Toast.makeText(context, "设备没有可用的语音识别服务", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun submit() {
         if (!enabled) {
             notice = "当前会话不可输入"
@@ -1850,11 +1961,71 @@ private fun Composer(
         focusRequester.requestFocus()
     }
 
+    val slashMatches = remember(value, cli) {
+        if (!value.startsWith("/") || value.contains('\n')) {
+            emptyList()
+        } else {
+            val q = value.trim().lowercase()
+            slashCommandsForCli(cli).filter { it.command.lowercase().startsWith(q) }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
     ) {
+        if (slashMatches.isNotEmpty() && enabled) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 4.dp,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    slashMatches.forEach { item ->
+                        Surface(
+                            onClick = {
+                                if (item.command == "/model") {
+                                    value = ""
+                                    onOpenControls()
+                                } else {
+                                    value = item.command
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = item.command,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = item.desc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         notice?.let { message ->
             Text(
                 text = message,
@@ -2042,13 +2213,34 @@ private fun Composer(
 
                     Spacer(Modifier.width(6.dp))
 
-                    ComposerModelChip(
-                        controls = controls,
-                        fallbackModel = fallbackModel,
-                        onClick = onOpenControls,
-                    )
+                    Surface(
+                        onClick = { startVoiceInput() },
+                        enabled = enabled,
+                        shape = CircleShape,
+                        color = chipBg,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.Mic,
+                                contentDescription = "语音输入",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
 
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(6.dp))
+
+                    // The chip takes whatever is left so attach + mic + send
+                    // always fit on a narrow phone.
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        ComposerModelChip(
+                            controls = controls,
+                            fallbackModel = fallbackModel,
+                            onClick = onOpenControls,
+                        )
+                    }
 
                     if (running) {
                         FilledIconButton(
@@ -2188,6 +2380,7 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String,
 @Composable
 private fun MessageBubble(
     message: AiMessage,
+    markdown: io.noties.markwon.Markwon,
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
@@ -2198,8 +2391,6 @@ private fun MessageBubble(
     val context = LocalContext.current
     val isUser = message.role.equals("user", ignoreCase = true)
     if (isUser) {
-        val linkColor = MaterialTheme.colorScheme.primary
-        val rendered = remember(message.content, linkColor) { renderInlineMarkdown(message.content, linkColor) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -2213,10 +2404,10 @@ private fun MessageBubble(
                 modifier = Modifier.widthIn(max = 312.dp),
             ) {
                 SelectionContainer {
-                    Text(
-                        text = rendered,
-                        style = MaterialTheme.typography.bodyMedium,
-                        lineHeight = 21.sp,
+                    AiMarkdownText(
+                        markwon = markdown,
+                        markdown = message.content,
+                        textColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
@@ -2253,7 +2444,9 @@ private fun MessageBubble(
         }
         val isTypingNow = animateTyping && visibleChars < message.content.length
         val shownContent = if (isTypingNow) message.content.substring(0, visibleChars) else message.content
-        val blocks = remember(shownContent) { parseMarkdownBlocks(shownContent) }
+        var fullscreenCode by remember { mutableStateOf<Pair<String, String>?>(null) }
+        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val blocks = remember(shownContent, markdown) { aiMarkdownBlocks(markdown.parse(shownContent)) }
         val displaySender = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
         }
@@ -2268,13 +2461,13 @@ private fun MessageBubble(
                 Surface(
                     color = aiBrandContainer(cli),
                     shape = CircleShape,
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(34.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        AiBrandIcon(cli = cli, size = 16.dp)
+                        AiBrandIcon(cli = cli, size = 20.dp)
                     }
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = displaySender,
@@ -2337,7 +2530,8 @@ private fun MessageBubble(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             blocks.forEach { block ->
-                                MarkdownBlockView(
+                                AiMarkdownBlockView(
+                                    markwon = markdown,
                                     block = block,
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                 ) { language, code ->
@@ -2370,6 +2564,21 @@ private fun MessageBubble(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .clickable {
+                                                            fullscreenCode = language to code
+                                                        }
+                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.OpenInFull,
+                                                        contentDescription = "全屏查看代码",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .clickable {
                                                             copyToSystemClipboard(
                                                                 context,
                                                                 "code",
@@ -2393,8 +2602,11 @@ private fun MessageBubble(
                                                     )
                                                 }
                                             }
+                                            val highlightedCode = remember(code, language, isDarkTheme) {
+                                                highlightCodeBlock(code, language, isDarkTheme)
+                                            }
                                             Text(
-                                                text = code,
+                                                text = highlightedCode,
                                                 fontFamily = FontFamily.Monospace,
                                                 fontSize = 12.sp,
                                                 lineHeight = 18.sp,
@@ -2434,6 +2646,14 @@ private fun MessageBubble(
                 }
             }
         }
+        fullscreenCode?.let { (lang, code) ->
+            FullScreenCodeDialog(
+                language = lang,
+                code = code,
+                onCopy = { copyToSystemClipboard(context, "code", code, "已复制代码") },
+                onDismiss = { fullscreenCode = null },
+            )
+        }
     }
 }
 
@@ -2453,38 +2673,22 @@ private fun LiveAssistantCard(
             Surface(
                 color = aiBrandContainer(cli),
                 shape = CircleShape,
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(34.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    AiBrandIcon(cli = cli, size = 16.dp)
+                    AiBrandIcon(cli = cli, size = 20.dp)
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = senderFallback.ifBlank { aiSenderName(cli) },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = when {
-                        awaitingConfirmation -> "等待终端确认"
-                        activities.isNotEmpty() -> "正在思考与执行"
-                        else -> "正在思考…"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = if (awaitingConfirmation) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(Modifier.width(9.dp))
+            Text(
+                text = senderFallback.ifBlank { aiSenderName(cli) },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),

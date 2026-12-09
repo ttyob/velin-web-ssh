@@ -44,6 +44,9 @@ func (a *API) StartIntegrations() {
 	}
 }
 func (a *API) Close() {
+	if a.aiTasks != nil {
+		a.aiTasks.stop()
+	}
 	if a.telegram != nil {
 		a.telegram.Close()
 	}
@@ -56,6 +59,7 @@ func (a *API) registerTelegramRoutes(r chi.Router) {
 	r.Post("/api/telegram/subscriptions/{sessionID}/pause", a.telegramPause)
 	r.Delete("/api/telegram/subscriptions/{sessionID}/pause", a.telegramResume)
 	r.Delete("/api/telegram/subscriptions/{sessionID}", a.telegramUnsubscribe)
+	r.Put("/api/telegram/ai-tasks", a.telegramAITasks)
 	r.Group(func(r chi.Router) {
 		r.Use(a.adminOnly)
 		r.Put("/api/admin/telegram", a.telegramConfigure)
@@ -103,7 +107,35 @@ func (a *API) telegramProfile(w http.ResponseWriter, r *http.Request) {
 		telegramError(w, errors.New("无法读取通知订阅"))
 		return
 	}
-	writeJSON(w, 200, map[string]any{"bot": a.telegram.Status(), "binding": binding, "access": access, "subscriptions": subscriptions})
+	aiTasks, aiTasksErr := a.telegram.AITaskNotify(userID)
+	if aiTasksErr != nil {
+		aiTasks = true
+	}
+	writeJSON(w, 200, map[string]any{"bot": a.telegram.Status(), "binding": binding, "access": access, "subscriptions": subscriptions, "aiTasks": aiTasks})
+}
+func (a *API) telegramAITasks(w http.ResponseWriter, r *http.Request) {
+	if !a.telegramAvailable(w) {
+		return
+	}
+	var input struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Enabled == nil {
+		telegramError(w, errors.New("缺少 enabled"))
+		return
+	}
+	if err := a.telegram.SetAITaskNotify(currentUser(r).ID, *input.Enabled); err != nil {
+		if errors.Is(err, telegram.ErrNotBound) {
+			writeError(w, http.StatusConflict, "telegram_unbound", "请先绑定 Telegram Bot 再开启任务通知")
+			return
+		}
+		telegramError(w, errors.New("无法保存 AI 任务通知偏好"))
+		return
+	}
+	writeJSON(w, 200, map[string]bool{"enabled": *input.Enabled})
 }
 func (a *API) telegramAccess(w http.ResponseWriter, r *http.Request) {
 	if !a.telegramAvailable(w) {

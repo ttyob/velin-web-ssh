@@ -23,4 +23,10 @@
 -dontwarn javax.annotation.**
 -dontwarn com.google.errorprone.annotations.**
 
+# Markwon ships SVG and GIF media decoders alongside the base image module.
+# Those two require optional dependencies we do not bundle, so the decoders are
+# never registered or loaded; R8 only needs to stop warning about their types.
+-dontwarn com.caverock.androidsvg.**
+-dontwarn pl.droidsonroids.gif.**
+
 

@@ -148,6 +148,27 @@ public final class TerminalBuffer {
         return mActiveTranscriptRows;
     }
 
+    public int getColumns() {
+        return mColumns;
+    }
+
+    public int getScreenRows() {
+        return mScreenRows;
+    }
+
+    /**
+     * Plain text of one logical row in external coordinates, where -activeTranscriptRows
+     * is the oldest kept history line and mScreenRows - 1 is the last visible line.
+     * Returns an empty string for rows that were never written.
+     */
+    public String getLineText(int row) {
+        int lowest = -mActiveTranscriptRows;
+        int highest = mScreenRows - 1;
+        if (row < lowest || row > highest) return "";
+        if (mLines[externalToInternalRow(row)] == null) return "";
+        return getSelectedText(0, row, mColumns, row);
+    }
+
     public int getActiveRows() {
         return mActiveTranscriptRows + mScreenRows;
     }

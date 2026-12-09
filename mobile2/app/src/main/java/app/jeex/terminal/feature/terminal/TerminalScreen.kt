@@ -3,7 +3,9 @@ package app.jeex.terminal.feature.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
@@ -13,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -76,6 +79,7 @@ import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TextDecrease
 import androidx.compose.material.icons.rounded.TextIncrease
@@ -144,6 +148,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.jeex.terminal.core.model.SaveSnippetRequest
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.theme.JeexTheme
@@ -283,6 +288,10 @@ private fun TerminalScreenContent(
     var snippets by remember { mutableStateOf(loadTerminalSnippets(prefs)) }
     var linksOpen by remember { mutableStateOf(false) }
     var detectedLinks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<TerminalSearchHit>>(emptyList()) }
+    var tapLinks by remember { mutableStateOf(prefs.getBoolean("terminalTapLinks", true)) }
     var switcherOpen by remember { mutableStateOf(false) }
     var cursorRow by remember { mutableIntStateOf(0) }
     var terminalRows by remember { mutableIntStateOf(24) }
@@ -447,6 +456,77 @@ private fun TerminalScreenContent(
         fontAccum = next.toFloat()
         termView?.setTextSize(next)
         prefs.edit().putInt("fontSize", next).apply()
+    }
+
+    // Pinch previews on the GPU canvas, then commits once on release: the grid
+    // width in virtual-screen mode, or the font size when the canvas is fitted
+    // to the phone. Both keep text crisp instead of scaling a stretched bitmap.
+    fun commitTerminalZoom() {
+        val factor = zoomMultiplier
+        zoomMultiplier = 1f
+        canvasPanX = 0f
+        canvasPanY = 0f
+        if (abs(factor - 1f) < 0.06f) return
+        if (virtualCols <= 0) {
+            val target = (fontSize * factor).roundToInt().coerceIn(7, 30)
+            if (target != fontSize) {
+                fontSize = target
+                fontAccum = target.toFloat()
+                termView?.setTextSize(target)
+                prefs.edit().putInt("fontSize", target).apply()
+            }
+            toast("字号 " + fontSize + "sp")
+        } else {
+            val target = (virtualCols / factor).roundToInt().coerceIn(20, 400)
+            if (target != virtualCols) {
+                virtualCols = target
+                prefs.edit().putInt("terminalVirtualCols", target).apply()
+            }
+            toast("虚拟宽度 " + virtualCols + " 列")
+        }
+    }
+
+    fun openLinkAt(event: MotionEvent): Boolean {
+        if (!tapLinks) return false
+        val view = termView ?: return false
+        val emulator = view.mEmulator ?: return false
+        val cell = runCatching { view.getColumnAndRow(event, true) }.getOrNull() ?: return false
+        val line = runCatching { emulator.screen.getLineText(cell[1]) }.getOrNull().orEmpty()
+        val url = urlAtColumn(line, cell[0]) ?: return false
+        val opened = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            true
+        }.getOrDefault(false)
+        if (!opened) toast("没有可以打开链接的应用")
+        return opened
+    }
+
+    fun runTerminalSearch(query: String) {
+        searchQuery = query
+        val buffer = termView?.mEmulator?.screen
+        searchResults = if (buffer == null || query.isBlank()) {
+            emptyList()
+        } else {
+            searchTerminalRows(buffer.activeTranscriptRows, buffer.screenRows, query) { row ->
+                buffer.getLineText(row)
+            }
+        }
+    }
+
+    fun jumpToSearchHit(hit: TerminalSearchHit) {
+        val view = termView ?: return
+        val buffer = view.mEmulator?.screen ?: return
+        if (hit.row < 0) {
+            val lowest = -buffer.activeTranscriptRows
+            view.setTopRow((hit.row - 2).coerceIn(lowest, 0))
+            following = false
+        } else {
+            view.setTopRow(0)
+            following = true
+        }
+        view.invalidate()
+        searchOpen = false
+        toast(if (hit.row < 0) "已定位到历史第 " + (-hit.row) + " 行" else "匹配位于当前屏幕")
     }
 
     // Codex's Ctrl+V reads the remote system clipboard, which does not exist on
@@ -693,17 +773,15 @@ private fun TerminalScreenContent(
     bindings.resizeTerminal = { cols, rows -> socket?.scheduleResize(cols, rows) }
     bindings.readCtrlDown = { ctrlArmed }
     bindings.onCtrlConsumed = { handler.post { ctrlArmed = false } }
-    // Pinch-zoom scales the GPU canvas only—never changes font size or PTY grid,
-    // so full-screen TUIs never receive SIGWINCH or redraw while zooming.
+    // Pinch previews on the GPU canvas so full-screen TUIs never receive
+    // SIGWINCH mid-gesture, then commits one grid change on release.
     bindings.zoomTerminal = { scale ->
-        val next = (zoomMultiplier * scale).coerceIn(1f, 2.5f)
-        zoomMultiplier = next
-        if (next <= 1.01f) {
-            zoomMultiplier = 1f
-            canvasPanX = 0f
-            canvasPanY = 0f
-        }
+        // Never below 1: the fitted canvas already fills the screen, so
+        // zooming out would only add empty margins.
+        zoomMultiplier = (zoomMultiplier * scale).coerceIn(1f, 2.5f)
     }
+    bindings.onScaleCommitted = { commitTerminalZoom() }
+    bindings.onTapLink = { event -> openLinkAt(event) }
     bindings.onTapped = {
         termView?.let { view ->
             view.requestFocus()
@@ -777,6 +855,7 @@ private fun TerminalScreenContent(
         when {
             widthOpen -> widthOpen = false
             switcherOpen -> switcherOpen = false
+            searchOpen -> searchOpen = false
             linksOpen -> linksOpen = false
             snippetsOpen -> snippetsOpen = false
             paletteOpen -> paletteOpen = false
@@ -1119,6 +1198,15 @@ private fun TerminalScreenContent(
                                     detectedLinks = extractTerminalLinks(termView?.visibleText.orEmpty())
                                     linksOpen = true
                                 },
+                                onSearch = {
+                                    searchOpen = true
+                                    if (searchQuery.isNotBlank()) runTerminalSearch(searchQuery)
+                                },
+                                tapLinks = tapLinks,
+                                onToggleTapLinks = {
+                                    tapLinks = !tapLinks
+                                    prefs.edit().putBoolean("terminalTapLinks", tapLinks).apply()
+                                },
                                 onPalette = { paletteOpen = true },
                                 virtualColsLabel = terminalWidthLabel(virtualCols),
                                 onWidthMode = { widthOpen = true },
@@ -1223,6 +1311,15 @@ private fun TerminalScreenContent(
                                 onLinks = {
                                     detectedLinks = extractTerminalLinks(termView?.visibleText.orEmpty())
                                     linksOpen = true
+                                },
+                                onSearch = {
+                                    searchOpen = true
+                                    if (searchQuery.isNotBlank()) runTerminalSearch(searchQuery)
+                                },
+                                tapLinks = tapLinks,
+                                onToggleTapLinks = {
+                                    tapLinks = !tapLinks
+                                    prefs.edit().putBoolean("terminalTapLinks", tapLinks).apply()
                                 },
                                 onPalette = { paletteOpen = true },
                                 virtualColsLabel = terminalWidthLabel(virtualCols),
@@ -1403,6 +1500,23 @@ private fun TerminalScreenContent(
         )
     }
 
+    LaunchedEffect(snippetsOpen) {
+        if (!snippetsOpen) return@LaunchedEffect
+        runCatching { api.snippets() }.onSuccess { remote ->
+            if (remote.isNotEmpty()) {
+                val mapped = remote.map {
+                    TerminalSnippet(
+                        id = it.id,
+                        label = it.name.ifBlank { it.command.take(24) },
+                        command = it.command,
+                    )
+                }
+                snippets = mapped
+                saveTerminalSnippets(prefs, mapped)
+            }
+        }
+    }
+
     if (snippetsOpen) {
         TerminalSnippetsSheet(
             snippets = snippets,
@@ -1419,18 +1533,36 @@ private fun TerminalScreenContent(
                 openComposer(command)
             },
             onAdd = { label, command ->
-                val next = snippets + TerminalSnippet(
-                    id = "s-" + System.currentTimeMillis(),
-                    label = label,
-                    command = command,
-                )
-                snippets = next
-                saveTerminalSnippets(prefs, next)
+                scope.launch {
+                    val created = runCatching {
+                        api.createSnippet(SaveSnippetRequest(name = label, command = command))
+                    }.getOrNull()
+                    val item = if (created != null) {
+                        TerminalSnippet(
+                            id = created.id,
+                            label = created.name.ifBlank { label },
+                            command = created.command,
+                        )
+                    } else {
+                        TerminalSnippet(
+                            id = "s-" + System.currentTimeMillis(),
+                            label = label,
+                            command = command,
+                        )
+                    }
+                    val next = snippets + item
+                    snippets = next
+                    saveTerminalSnippets(prefs, next)
+                    toast(if (created != null) "已同步到服务端片段库" else "已保存到本地片段")
+                }
             },
             onDelete = { id ->
                 val next = snippets.filterNot { it.id == id }
                 snippets = next
                 saveTerminalSnippets(prefs, next)
+                if (!id.startsWith("s-")) {
+                    scope.launch { runCatching { api.deleteSnippet(id) } }
+                }
             },
             onDismiss = { snippetsOpen = false },
         )
@@ -1440,6 +1572,16 @@ private fun TerminalScreenContent(
         TerminalLinksSheet(
             links = detectedLinks,
             onDismiss = { linksOpen = false },
+        )
+    }
+
+    if (searchOpen) {
+        TerminalSearchSheet(
+            query = searchQuery,
+            results = searchResults,
+            onQueryChange = { runTerminalSearch(it) },
+            onSelect = { jumpToSearchHit(it) },
+            onDismiss = { searchOpen = false },
         )
     }
 
@@ -1968,6 +2110,9 @@ private fun TerminalMenuContent(
     onToggleKeepScreenOn: () -> Unit,
     onSnippets: () -> Unit,
     onLinks: () -> Unit,
+    onSearch: () -> Unit,
+    tapLinks: Boolean,
+    onToggleTapLinks: () -> Unit,
     onPalette: () -> Unit,
     virtualColsLabel: String,
     onWidthMode: () -> Unit,
@@ -2046,6 +2191,22 @@ private fun TerminalMenuContent(
         onClick = {
             onDismiss()
             onLinks()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text("搜索输出") },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onSearch()
+        },
+    )
+    DropdownMenuItem(
+        text = { Text(if (tapLinks) "点击链接直接打开：开" else "点击链接直接打开：关") },
+        leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+        onClick = {
+            onDismiss()
+            onToggleTapLinks()
         },
     )
     HorizontalDivider()

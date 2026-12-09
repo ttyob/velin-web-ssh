@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"os"
 	"path"
 	"sort"
 	"strconv"
@@ -179,6 +180,14 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
 	var lastErr error
 	for _, selected := range candidates {
+		// A process-owned file can be empty (or not created yet) before the
+		// first prompt. Its identity is known even without transcript metadata.
+		if selected.path == processRecord {
+			info, statErr := client.Stat(selected.path)
+			if os.IsNotExist(statErr) || (statErr == nil && info.Size() == 0) {
+				return nil, "", aiTurnUnknown, errAITranscriptPending
+			}
+		}
 		matched, matchErr := aiTranscriptFileMatches(client, selected.path, cli, directory, resumeID)
 		if matchErr != nil {
 			lastErr = matchErr
@@ -200,7 +209,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 			continue
 		}
 		if len(tail.messages) == 0 && cli != "agy" {
-			continue
+			return nil, "", aiTurnUnknown, errAITranscriptPending
 		}
 		cached := cachedAITranscript{
 			path: selected.path, size: tail.size, consumed: tail.consumed,

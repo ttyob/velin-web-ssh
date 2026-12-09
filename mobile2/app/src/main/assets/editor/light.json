@@ -1,0 +1,52 @@
+{
+  "name": "light",
+  "colors": {
+    "editor.background": "#FFFFFF",
+    "editor.foreground": "#24292E"
+  },
+  "tokenColors": [
+    {
+      "settings": {
+        "foreground": "#24292E",
+        "background": "#FFFFFF"
+      }
+    },
+    {
+      "scope": "comment",
+      "settings": {
+        "foreground": "#687582",
+        "fontStyle": "italic"
+      }
+    },
+    {
+      "scope": "keyword, storage",
+      "settings": {
+        "foreground": "#8950A8"
+      }
+    },
+    {
+      "scope": "string",
+      "settings": {
+        "foreground": "#217B48"
+      }
+    },
+    {
+      "scope": "constant.numeric, constant.language",
+      "settings": {
+        "foreground": "#B65A23"
+      }
+    },
+    {
+      "scope": "entity.name.function, support.function, entity.name.type",
+      "settings": {
+        "foreground": "#176DA8"
+      }
+    },
+    {
+      "scope": "entity.name.tag, entity.other.attribute-name",
+      "settings": {
+        "foreground": "#8950A8"
+      }
+    }
+  ]
+}

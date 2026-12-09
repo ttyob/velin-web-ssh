@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -266,7 +267,7 @@ private fun WebServiceCard(
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.OpenInNew,
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                     contentDescription = "打开服务",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(17.dp),
@@ -295,7 +296,7 @@ private fun WebServiceCard(
                 DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text("应用内打开") },
-                        leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
                         onClick = { menu = false; onOpen() },
                     )
                     if (service.proxyMode == "host_port") {

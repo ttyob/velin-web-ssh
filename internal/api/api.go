@@ -58,6 +58,7 @@ type API struct {
 	terminals         *terminal.Manager
 	sessionBridge     *sessionbridge.Module
 	telegram          *telegram.Module
+	aiTasks           *aiTaskCenter
 	forwards          *forward.Manager
 	agents            *agent.Manager
 	webProxies        *webProxyManager
@@ -137,6 +138,13 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 	a.restoreAIModelConfig()
 	a.initSessionBridge()
 	a.initTelegram()
+	a.aiTasks = newAITaskCenter(a)
+	if a.telegram != nil {
+		a.aiTasks.notify = func(ctx context.Context, notice aiTaskNotice) {
+			_ = a.telegram.NotifyAITask(ctx, notice.userID, aiTaskTelegramNotice(notice))
+		}
+	}
+	a.aiTasks.start()
 	a.initGitTasks()
 	a.restoreHostPortWebServices()
 	go a.commandTaskWorker()
@@ -169,6 +177,7 @@ func (a *API) Router() http.Handler {
 		r.Use(a.requireUnlocked)
 		a.registerMobileRoutes(r)
 		a.registerAIInteractionRoutes(r)
+		a.registerAITaskRoutes(r)
 		a.registerSessionBridgeRoutes(r)
 		a.registerTelegramRoutes(r)
 		r.Get("/api/auth/me", a.me)

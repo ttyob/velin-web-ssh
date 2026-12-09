@@ -44,7 +44,9 @@
 | **内网访问** | Web 代理、端口转发、Tailscale 组网 |
 | **会话与分享** | 终端会话与文件均可生成限时链接，支持密码保护与只读权限 |
 | **运维扩展** | Telegram 会话进度、需求回复、状态通知与项目文件传输（按用户授权），可选 AI Agent 与专用代理 |
-| **安全与备份** | TOTP 两步验证、PIN 锁屏、主机指纹校验、加密备份，Docker / Windows / fnOS 支持应用内更新 |
+| **AI CLI 对话与托管** | 支持 Claude Code / Codex / Antigravity CLI 会话绑定与一键启动，实时流式对话、Markdown 渲染、思考过程拆分、工具调用展示、Token/费用统计、模型切换、终端审批交互，以及服务端任务中心与状态通知 |
+| **原生 Android 客户端** | 基于 Kotlin + Jetpack Compose，支持原生 SSH 终端（CJK 字符与 tmux 滚动）、AI CLI 实时对话、SFTP 文件管理与代码编辑、内网 Web 代理浏览器、主机监控、应用锁与应用内更新 |
+| **安全与备份** | TOTP 两步验证、PIN / 生物识别锁屏、主机指纹校验、加密备份，Docker / Windows / fnOS / Android 均支持便捷升级 |
 
 ## 快速安装
 
@@ -56,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh
 
 安装完成后会显示访问地址和初始管理员账号、密码。默认端口 **8377**，首次登录需修改密码。
 
-管理员可在「设置 → 版本更新」中检查并一键升级。Docker 安装版和 Windows 桌面版支持应用内更新；Windows 会校验下载文件并在启动失败时恢复旧程序。首次升级到包含更新器的 Windows 版本仍需手动下载安装。飞牛 fnOS 请通过应用中心升级 `.fpk`。
+管理员可在「设置 → 版本更新」中检查并一键升级。Docker 安装版、Windows 桌面版与 Android 客户端均支持应用内更新；Windows 会校验下载文件并在启动失败时恢复旧程序。首次升级到包含更新器的 Windows 版本仍需手动下载安装。飞牛 fnOS 请通过应用中心升级 `.fpk`。
 
 也可以使用命令升级（默认 root 安装目录）：
 
@@ -73,11 +75,13 @@ curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh
 | **Docker Web** | [容器镜像](https://github.com/ttyob/velin-web-ssh/pkgs/container/velin-web-ssh) | `amd64` / `arm64`，浏览器访问 |
 | **飞牛 fnOS** | [下载 `.fpk`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 原生应用，NAS 无需安装 Docker |
 | **Windows** | [下载 `.exe`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 启动时选择窗口 / 服务模式，需要 WebView2 Runtime |
+| **Android** | [下载 `.apk`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 原生客户端（Android 8.0+），支持终端、AI 对话、文件管理与内网 Web 代理，可在设置中检查更新 |
 
 Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:latest`。固定版本可使用对应版本标签，开发构建使用 `edge`。
 
 ## 文档
 
+- [更新日志 / 发布说明](CHANGELOG.md)：各版本核心变更与升级提示
 - [安装与配置](docs/deployment.md)：Docker / fnOS / Windows、环境变量、密码重置与备份
 - [开发与构建](docs/development.md)：本地开发、测试、打包与发布
 - [Telegram 配置与使用](docs/telegram-bot-development.md)

@@ -1,6 +1,7 @@
 package app.jeex.terminal
 
 import android.graphics.Color
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.Window
@@ -16,6 +17,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -30,6 +33,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.jeex.terminal.core.model.SessionRecord
+import app.jeex.terminal.feature.ai.AiMonitorState
+import app.jeex.terminal.feature.ai.AiTaskMonitorService
+import app.jeex.terminal.feature.ai.AiTaskNavigation
+import app.jeex.terminal.feature.ai.AppVisibility
 import app.jeex.terminal.feature.files.FilesScreen
 import app.jeex.terminal.feature.files.RemoteEditorScreen
 import app.jeex.terminal.feature.home.HomeScreen
@@ -55,6 +62,7 @@ import app.jeex.terminal.ui.theme.saveThemePalette
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleAiIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -144,6 +152,28 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        AppVisibility.foreground = true
+    }
+
+    override fun onStop() {
+        AppVisibility.foreground = false
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAiIntent(intent)
+    }
+
+    private fun handleAiIntent(intent: Intent?) {
+        val sessionId = intent?.getStringExtra(AiTaskNavigation.EXTRA_SESSION) ?: return
+        AiTaskNavigation.request(sessionId)
+        intent.removeExtra(AiTaskNavigation.EXTRA_SESSION)
+    }
 }
 
 private sealed interface Route {
@@ -184,8 +214,10 @@ private fun JeexApp(
     onAppLockChange: (AppLockConfig) -> Unit,
 ) {
     var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
+    var workspaceEpoch by remember { mutableIntStateOf(0) }
     val stack = remember { mutableStateListOf<Route>() }
     val route = stack.lastOrNull() ?: Route.Home
+    val appContext = LocalContext.current
 
     // The terminal paints its own dark chrome, so system bar icons must stay
     // light there even when the rest of the app follows the light theme.
@@ -201,7 +233,14 @@ private fun JeexApp(
         LoginScreen(
             api = container.api,
             auth = container.authStore,
-            onSignedIn = { signedIn = true },
+            sessionKey = "${container.authStore.activeServerId()}|$workspaceEpoch",
+            onSignedIn = {
+                workspaceEpoch++
+                signedIn = true
+                if (container.authStore.aiMonitorEnabled) {
+                    AiTaskMonitorService.start(appContext)
+                }
+            },
         )
         return
     }
@@ -227,37 +266,57 @@ private fun JeexApp(
                     }
                 },
         ) {
-            HomeScreen(
-                api = container.api,
-                auth = container.authStore,
-                visible = homeVisible,
-                onOpenSession = { session -> stack.add(Route.Terminal(session)) },
-                onOpenFiles = { hostId, hostName, sessionId, initialPath ->
-                    stack.add(
-                        Route.Files(
-                            hostId = hostId,
-                            hostName = hostName,
-                            sessionId = sessionId,
-                            initialPath = initialPath,
-                        ),
-                    )
-                },
-                onOpenWebProxy = { title, url ->
-                    stack.add(Route.WebProxy(title = title, url = url))
-                },
-                onSignedOut = {
-                    stack.clear()
-                    signedIn = false
-                },
-                themeMode = themeMode,
-                onThemeModeChange = onThemeModeChange,
-                themePalette = themePalette,
-                onThemePaletteChange = onThemePaletteChange,
-                appBackground = appBackground,
-                onAppBackgroundChange = onAppBackgroundChange,
-                appLock = appLock,
-                onAppLockChange = onAppLockChange,
-            )
+            key(workspaceEpoch) {
+                HomeScreen(
+                    api = container.api,
+                    auth = container.authStore,
+                    visible = homeVisible,
+                    onOpenSession = { session -> stack.add(Route.Terminal(session)) },
+                    onOpenFiles = { hostId, hostName, sessionId, initialPath ->
+                        stack.add(
+                            Route.Files(
+                                hostId = hostId,
+                                hostName = hostName,
+                                sessionId = sessionId,
+                                initialPath = initialPath,
+                            ),
+                        )
+                    },
+                    onOpenWebProxy = { title, url ->
+                        stack.add(Route.WebProxy(title = title, url = url))
+                    },
+                    onSignedOut = {
+                        AiTaskMonitorService.stop(appContext)
+                        AiMonitorState.updateStates(emptyMap())
+                        stack.clear()
+                        workspaceEpoch++
+                        signedIn = false
+                    },
+                    onServerSwitched = { needsLogin ->
+                        AiTaskMonitorService.stop(appContext)
+                        AiMonitorState.updateStates(emptyMap())
+                        stack.clear()
+                        workspaceEpoch++
+                        if (needsLogin) {
+                            signedIn = false
+                        } else {
+                            signedIn = true
+                            if (container.authStore.aiMonitorEnabled) {
+                                AiTaskMonitorService.start(appContext)
+                            }
+                        }
+                    },
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    themePalette = themePalette,
+                    onThemePaletteChange = onThemePaletteChange,
+                    appBackground = appBackground,
+                    onAppBackgroundChange = onAppBackgroundChange,
+                    appLock = appLock,
+                    onAppLockChange = onAppLockChange,
+                    onAiTaskOpen = { stack.clear() },
+                )
+            }
         }
 
         when (route) {

@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -169,6 +171,8 @@ fun FilesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(FileSort.Name) }
     var actionsFor by remember { mutableStateOf<RemoteEntry?>(null) }
+    var previewingImage by remember { mutableStateOf<RemoteEntry?>(null) }
+    var sharingEntry by remember { mutableStateOf<RemoteEntry?>(null) }
     var renaming by remember { mutableStateOf<RemoteEntry?>(null) }
     var deleting by remember { mutableStateOf<RemoteEntry?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -617,6 +621,8 @@ fun FilesScreen(
                                     onClick = {
                                         if (entry.directory) {
                                             scope.launch { load(entry.path.ifEmpty { join(entry.name) }) }
+                                        } else if (isPreviewableImage(entry.name)) {
+                                            previewingImage = entry
                                         } else {
                                             actionsFor = entry
                                         }
@@ -711,9 +717,19 @@ fun FilesScreen(
                 }
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 if (!entry.directory) {
+                    if (isPreviewableImage(entry.name)) {
+                        SheetAction(Icons.Rounded.Image, "预览图片") {
+                            previewingImage = entry
+                            actionsFor = null
+                        }
+                    }
                     SheetAction(Icons.Rounded.Edit, "编辑文本") {
                         actionsFor = null
                         onOpenEditor(entry.path.ifEmpty { join(entry.name) })
+                    }
+                    SheetAction(Icons.Rounded.Share, "生成分享链接") {
+                        sharingEntry = entry
+                        actionsFor = null
                     }
                     SheetAction(Icons.Rounded.Download, "下载") {
                         pendingDownload = entry
@@ -742,6 +758,34 @@ fun FilesScreen(
                 }
             }
         }
+    }
+
+    previewingImage?.let { entry ->
+        val remotePath = entry.path.ifEmpty { join(entry.name) }
+        FileImagePreviewDialog(
+            api = api,
+            hostId = hostId,
+            sessionId = sessionId,
+            fileName = entry.name,
+            remotePath = remotePath,
+            onShare = {
+                previewingImage = null
+                sharingEntry = entry
+            },
+            onDismiss = { previewingImage = null },
+        )
+    }
+
+    sharingEntry?.let { entry ->
+        val remotePath = entry.path.ifEmpty { join(entry.name) }
+        FileShareDialog(
+            api = api,
+            hostId = hostId,
+            sessionId = sessionId,
+            fileName = entry.name,
+            remotePath = remotePath,
+            onDismiss = { sharingEntry = null },
+        )
     }
 
     if (creating) {

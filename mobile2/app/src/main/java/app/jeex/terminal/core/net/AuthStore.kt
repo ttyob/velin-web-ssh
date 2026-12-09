@@ -4,71 +4,367 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.util.UUID
 
+private class SharedPreferencesAuthKeyValue(
+    private val prefs: SharedPreferences,
+) : AuthKeyValue {
+    override fun getString(key: String, default: String): String =
+        prefs.getString(key, default) ?: default
+
+    override fun putString(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+
+    override fun getBoolean(key: String, default: Boolean): Boolean =
+        prefs.getBoolean(key, default)
+
+    override fun putBoolean(key: String, value: Boolean) {
+        prefs.edit().putBoolean(key, value).apply()
+    }
+
+    override fun getFloat(key: String, default: Float): Float =
+        prefs.getFloat(key, default)
+
+    override fun putFloat(key: String, value: Float) {
+        prefs.edit().putFloat(key, value).apply()
+    }
+}
+
 /**
- * Small persistence surface for the client: server address, cookies, CSRF token
- * and a stable device id used by the terminal input acknowledgement protocol.
+ * Small persistence surface for the client: active server address, cookies,
+ * CSRF token, saved multi-server profiles and a stable device id used by the
+ * terminal input acknowledgement protocol.
  */
-class AuthStore(context: Context) {
+class AuthStore internal constructor(
+    private val prefs: AuthKeyValue,
+    private val nowProvider: () -> Long = { System.currentTimeMillis() },
+) {
+    constructor(context: Context) : this(SharedPreferencesAuthKeyValue(createPreferences(context)))
 
-    private val prefs: SharedPreferences = createPreferences(context)
-
-    private fun createPreferences(context: Context): SharedPreferences {
-        return try {
-            val key = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "jeex_auth",
-                key,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        } catch (error: Throwable) {
-            context.getSharedPreferences("jeex_auth_plain", Context.MODE_PRIVATE)
-        }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
     }
 
     var serverUrl: String
-        get() = prefs.getString(KEY_SERVER, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_SERVER, value).apply()
+        get() = prefs.getString(KEY_SERVER, "")
+        set(value) {
+            prefs.putString(KEY_SERVER, value)
+        }
 
     var cookieJarJson: String
-        get() = prefs.getString(KEY_COOKIES, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_COOKIES, value).apply()
+        get() = prefs.getString(KEY_COOKIES, "")
+        set(value) {
+            prefs.putString(KEY_COOKIES, value)
+            syncActiveProfileSessionOnly()
+        }
 
     var csrfToken: String
-        get() = prefs.getString(KEY_CSRF, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_CSRF, value).apply()
+        get() = prefs.getString(KEY_CSRF, "")
+        set(value) {
+            prefs.putString(KEY_CSRF, value)
+            syncActiveProfileSessionOnly()
+        }
 
     var loggedIn: Boolean
         get() = prefs.getBoolean(KEY_LOGGED_IN, false)
-        set(value) = prefs.edit().putBoolean(KEY_LOGGED_IN, value).apply()
+        set(value) {
+            prefs.putBoolean(KEY_LOGGED_IN, value)
+            syncActiveProfileSessionOnly()
+        }
 
     var lastUsername: String
-        get() = prefs.getString(KEY_USERNAME, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_USERNAME, value).apply()
+        get() = prefs.getString(KEY_USERNAME, "")
+        set(value) {
+            prefs.putString(KEY_USERNAME, value)
+            syncActiveProfileSessionOnly()
+        }
 
     var terminalFontSize: Float
         get() = prefs.getFloat(KEY_FONT_SIZE, 0f)
-        set(value) = prefs.edit().putFloat(KEY_FONT_SIZE, value).apply()
+        set(value) = prefs.putFloat(KEY_FONT_SIZE, value)
+
+    /**
+     * Opt-in for the foreground AI task monitor. Default off: the service keeps
+     * a WebSocket and a persistent notification alive, so it must be a choice.
+     */
+    var aiMonitorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AI_MONITOR, false)
+        set(value) = prefs.putBoolean(KEY_AI_MONITOR, value)
 
     val deviceId: String
         get() {
-            val existing = prefs.getString(KEY_DEVICE, null)
-            if (!existing.isNullOrBlank()) return existing
+            val existing = prefs.getString(KEY_DEVICE, "")
+            if (existing.isNotBlank()) return existing
             val created = UUID.randomUUID().toString()
-            prefs.edit().putString(KEY_DEVICE, created).apply()
+            prefs.putString(KEY_DEVICE, created)
             return created
         }
 
     fun clearSession() {
-        loggedIn = false
-        cookieJarJson = ""
-        csrfToken = ""
+        prefs.putBoolean(KEY_LOGGED_IN, false)
+        prefs.putString(KEY_COOKIES, "")
+        prefs.putString(KEY_CSRF, "")
+        syncActiveProfileSessionOnly()
     }
+
+    @Synchronized
+    fun activeServerId(): String {
+        ensureMigrated()
+        return prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+    }
+
+    @Synchronized
+    fun listServers(): List<ServerProfile> {
+        ensureMigrated()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        return loadProfilesRaw().sortedWith(
+            compareByDescending<ServerProfile> { it.id == activeId }
+                .thenByDescending { it.lastUsedAt }
+                .thenBy { it.displayName().lowercase() },
+        )
+    }
+
+    @Synchronized
+    fun activeServer(): ServerProfile? {
+        ensureMigrated()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        return loadProfilesRaw().firstOrNull { it.id == activeId }
+    }
+
+    /**
+     * Saves the active login session (URL, username, cookies, CSRF, loggedIn)
+     * into the profile list. Reuses the active profile when the server URL
+     * matches, or matches an existing profile with the same URL; otherwise
+     * creates a new profile and marks it active.
+     */
+    @Synchronized
+    fun commitCurrentSession(preferredName: String? = null): ServerProfile? {
+        val url = serverUrl.trim().trimEnd('/')
+        if (url.isEmpty()) return null
+        ensureMigrated()
+        val list = loadProfilesRaw().toMutableList()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        val now = nowProvider()
+
+        val existingIndex = list.indexOfFirst { it.id == activeId && sameUrl(it.serverUrl, url) }
+            .takeIf { it >= 0 }
+            ?: list.indexOfFirst { sameUrl(it.serverUrl, url) }
+
+        val updated = if (existingIndex >= 0) {
+            val old = list[existingIndex]
+            val next = old.copy(
+                name = preferredName?.trim()?.takeIf { it.isNotEmpty() } ?: old.name,
+                serverUrl = url,
+                username = lastUsername.trim(),
+                cookieJarJson = cookieJarJson,
+                csrfToken = csrfToken,
+                loggedIn = loggedIn,
+                lastUsedAt = now,
+            )
+            list[existingIndex] = next
+            next
+        } else {
+            val created = ServerProfile(
+                id = UUID.randomUUID().toString(),
+                name = preferredName?.trim().orEmpty(),
+                serverUrl = url,
+                username = lastUsername.trim(),
+                cookieJarJson = cookieJarJson,
+                csrfToken = csrfToken,
+                loggedIn = loggedIn,
+                lastUsedAt = now,
+            )
+            list.add(created)
+            created
+        }
+
+        saveProfilesRaw(list)
+        prefs.putString(KEY_ACTIVE_SERVER_ID, updated.id)
+        return updated
+    }
+
+    @Synchronized
+    fun addServer(name: String, normalizedUrl: String, username: String = ""): ServerProfile {
+        val url = normalizedUrl.trim().trimEnd('/')
+        require(url.isNotEmpty()) { "服务器地址不能为空" }
+        ensureMigrated()
+        val list = loadProfilesRaw().toMutableList()
+        val now = nowProvider()
+        val created = ServerProfile(
+            id = UUID.randomUUID().toString(),
+            name = name.trim(),
+            serverUrl = url,
+            username = username.trim(),
+            lastUsedAt = now,
+        )
+        list.add(created)
+        saveProfilesRaw(list)
+        if (prefs.getString(KEY_ACTIVE_SERVER_ID, "").isBlank()) {
+            prefs.putString(KEY_ACTIVE_SERVER_ID, created.id)
+        }
+        return created
+    }
+
+    @Synchronized
+    fun updateServer(
+        id: String,
+        name: String,
+        normalizedUrl: String,
+        username: String,
+    ): ServerProfile? {
+        val url = normalizedUrl.trim().trimEnd('/')
+        require(url.isNotEmpty()) { "服务器地址不能为空" }
+        ensureMigrated()
+        val list = loadProfilesRaw().toMutableList()
+        val index = list.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val old = list[index]
+        val urlChanged = !sameUrl(old.serverUrl, url)
+        val updated = old.copy(
+            name = name.trim(),
+            serverUrl = url,
+            username = username.trim(),
+            // Changing the server URL invalidates cookies bound to the old host.
+            cookieJarJson = if (urlChanged) "" else old.cookieJarJson,
+            csrfToken = if (urlChanged) "" else old.csrfToken,
+            loggedIn = if (urlChanged) false else old.loggedIn,
+        )
+        list[index] = updated
+        saveProfilesRaw(list)
+
+        if (prefs.getString(KEY_ACTIVE_SERVER_ID, "") == id) {
+            prefs.putString(KEY_SERVER, updated.serverUrl)
+            prefs.putString(KEY_USERNAME, updated.username)
+            if (urlChanged) {
+                prefs.putString(KEY_COOKIES, "")
+                prefs.putString(KEY_CSRF, "")
+                prefs.putBoolean(KEY_LOGGED_IN, false)
+            }
+        }
+        return updated
+    }
+
+    @Synchronized
+    fun deleteServer(id: String): Boolean {
+        ensureMigrated()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        if (id == activeId) return false
+        val list = loadProfilesRaw().toMutableList()
+        val removed = list.removeAll { it.id == id }
+        if (removed) saveProfilesRaw(list)
+        return removed
+    }
+
+    /**
+     * Switches the active server profile. Snapshots the current active session
+     * back into its profile first, then loads the target profile's URL,
+     * username, cookies, CSRF token and login flag into the active slots.
+     */
+    @Synchronized
+    fun switchToServer(id: String): ServerProfile? {
+        ensureMigrated()
+        val list = loadProfilesRaw().toMutableList()
+        val targetIndex = list.indexOfFirst { it.id == id }
+        if (targetIndex < 0) return null
+
+        val currentId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        if (currentId.isNotBlank() && currentId != id) {
+            val currentIndex = list.indexOfFirst { it.id == currentId }
+            if (currentIndex >= 0) {
+                val cur = list[currentIndex]
+                list[currentIndex] = cur.copy(
+                    serverUrl = prefs.getString(KEY_SERVER, cur.serverUrl).ifBlank { cur.serverUrl },
+                    username = prefs.getString(KEY_USERNAME, cur.username),
+                    cookieJarJson = prefs.getString(KEY_COOKIES, cur.cookieJarJson),
+                    csrfToken = prefs.getString(KEY_CSRF, cur.csrfToken),
+                    loggedIn = prefs.getBoolean(KEY_LOGGED_IN, cur.loggedIn),
+                )
+            }
+        }
+
+        val target = list[targetIndex].copy(lastUsedAt = nowProvider())
+        list[targetIndex] = target
+        saveProfilesRaw(list)
+
+        prefs.putString(KEY_ACTIVE_SERVER_ID, target.id)
+        prefs.putString(KEY_SERVER, target.serverUrl)
+        prefs.putString(KEY_USERNAME, target.username)
+        prefs.putString(KEY_COOKIES, target.cookieJarJson)
+        prefs.putString(KEY_CSRF, target.csrfToken)
+        prefs.putBoolean(KEY_LOGGED_IN, target.loggedIn)
+        return target
+    }
+
+    @Synchronized
+    private fun ensureMigrated() {
+        val existing = loadProfilesRaw()
+        if (existing.isNotEmpty()) {
+            val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+            if (activeId.isBlank() || existing.none { it.id == activeId }) {
+                val currentUrl = prefs.getString(KEY_SERVER, "")
+                val matched = existing.firstOrNull { sameUrl(it.serverUrl, currentUrl) } ?: existing.first()
+                prefs.putString(KEY_ACTIVE_SERVER_ID, matched.id)
+            }
+            return
+        }
+        val legacyUrl = prefs.getString(KEY_SERVER, "").trim().trimEnd('/')
+        if (legacyUrl.isEmpty()) return
+        val migrated = ServerProfile(
+            id = UUID.randomUUID().toString(),
+            name = "",
+            serverUrl = legacyUrl,
+            username = prefs.getString(KEY_USERNAME, "").trim(),
+            cookieJarJson = prefs.getString(KEY_COOKIES, ""),
+            csrfToken = prefs.getString(KEY_CSRF, ""),
+            loggedIn = prefs.getBoolean(KEY_LOGGED_IN, false),
+            lastUsedAt = nowProvider(),
+        )
+        saveProfilesRaw(listOf(migrated))
+        prefs.putString(KEY_ACTIVE_SERVER_ID, migrated.id)
+    }
+
+    @Synchronized
+    private fun syncActiveProfileSessionOnly() {
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        if (activeId.isBlank()) return
+        val list = loadProfilesRaw().toMutableList()
+        val index = list.indexOfFirst { it.id == activeId }
+        if (index < 0) return
+        val current = list[index]
+        val activeUrl = prefs.getString(KEY_SERVER, "").trim().trimEnd('/')
+        if (activeUrl.isNotEmpty() && !sameUrl(current.serverUrl, activeUrl)) {
+            return
+        }
+        list[index] = current.copy(
+            username = prefs.getString(KEY_USERNAME, current.username),
+            cookieJarJson = prefs.getString(KEY_COOKIES, ""),
+            csrfToken = prefs.getString(KEY_CSRF, ""),
+            loggedIn = prefs.getBoolean(KEY_LOGGED_IN, false),
+        )
+        saveProfilesRaw(list)
+    }
+
+    private fun loadProfilesRaw(): List<ServerProfile> {
+        val raw = prefs.getString(KEY_SERVERS, "")
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString(ListSerializer(ServerProfile.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun saveProfilesRaw(profiles: List<ServerProfile>) {
+        val encoded = runCatching {
+            json.encodeToString(ListSerializer(ServerProfile.serializer()), profiles)
+        }.getOrDefault("[]")
+        prefs.putString(KEY_SERVERS, encoded)
+    }
+
+    private fun sameUrl(a: String, b: String): Boolean =
+        a.trim().trimEnd('/').equals(b.trim().trimEnd('/'), ignoreCase = true)
 
     private companion object {
         const val KEY_SERVER = "server_url"
@@ -78,6 +374,25 @@ class AuthStore(context: Context) {
         const val KEY_USERNAME = "username"
         const val KEY_DEVICE = "device_id"
         const val KEY_FONT_SIZE = "terminal_font_size"
+        const val KEY_AI_MONITOR = "ai_monitor_enabled"
+        const val KEY_SERVERS = "server_profiles"
+        const val KEY_ACTIVE_SERVER_ID = "active_server_id"
+
+        fun createPreferences(context: Context): SharedPreferences {
+            return try {
+                val key = MasterKey.Builder(context)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                EncryptedSharedPreferences.create(
+                    context,
+                    "jeex_auth",
+                    key,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+                )
+            } catch (error: Throwable) {
+                context.getSharedPreferences("jeex_auth_plain", Context.MODE_PRIVATE)
+            }
+        }
     }
 }
-

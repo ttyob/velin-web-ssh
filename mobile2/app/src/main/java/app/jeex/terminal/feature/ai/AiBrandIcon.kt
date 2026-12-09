@@ -81,10 +81,10 @@ internal fun AiBrandIcon(
                 val cy = h / 2f
                 val path = Path().apply {
                     moveTo(cx, h * 0.02f)
-                    quadraticBezierTo(cx + w * 0.07f, cy - h * 0.10f, w * 0.98f, cy)
-                    quadraticBezierTo(cx + w * 0.07f, cy + h * 0.10f, cx, h * 0.98f)
-                    quadraticBezierTo(cx - w * 0.07f, cy + h * 0.10f, w * 0.02f, cy)
-                    quadraticBezierTo(cx - w * 0.07f, cy - h * 0.10f, cx, h * 0.02f)
+                    quadraticTo(cx + w * 0.07f, cy - h * 0.10f, w * 0.98f, cy)
+                    quadraticTo(cx + w * 0.07f, cy + h * 0.10f, cx, h * 0.98f)
+                    quadraticTo(cx - w * 0.07f, cy + h * 0.10f, w * 0.02f, cy)
+                    quadraticTo(cx - w * 0.07f, cy - h * 0.10f, cx, h * 0.02f)
                     close()
                 }
                 drawPath(path, color)

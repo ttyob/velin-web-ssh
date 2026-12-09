@@ -70,3 +70,31 @@ Both families are distributed under the SIL Open Font License, Version 1.1.
 The bundled files are unmodified copies of the upstream releases.
 
 - <https://openfontlicense.org>
+
+---
+
+# Android code editor
+
+The Android file editor uses the unmodified Sora Editor and language-textmate
+0.23.6 Maven libraries, distributed under LGPL-2.1-or-later:
+
+- <https://github.com/Rosemoe/sora-editor/tree/0.23.6>
+
+Bundled TextMate grammars originate from VS Code 1.95.3 and Sora's Kotlin
+sample. Exact sources and bundled license texts are in
+`mobile2/app/src/main/assets/editor/SOURCES.md` and its `licenses/` directory.
+
+---
+
+# Android Markdown rendering
+
+The Android AI conversation uses Markwon 4.6.2 and its CommonMark parser,
+with table, task-list, strikethrough, linkify, HTML and image plugins.
+Markwon is distributed under the Apache License, Version 2.0:
+
+- <https://github.com/noties/Markwon/tree/v4.6.2>
+- <https://www.apache.org/licenses/LICENSE-2.0>
+
+CommonMark Java is distributed under the BSD 2-Clause license:
+
+- <https://github.com/commonmark/commonmark-java>

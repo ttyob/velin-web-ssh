@@ -1,9 +1,15 @@
 package app.jeex.terminal.feature.ai
 
 import app.jeex.terminal.core.model.AiMessage
+import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiStream
 
 internal const val LOCAL_AI_MESSAGE_PREFIX = "local:"
+
+// The first prompt creates the transcript, so reading it is not a prerequisite
+// for sending input to a detected CLI.
+internal fun aiConversationInputEnabled(info: AiInfo?, waiting: Boolean): Boolean =
+    info?.inputAvailable == true && info.cli in setOf("codex", "claude", "agy") && !waiting
 
 internal fun effectiveAiTurnState(turnState: String, pendingSend: Boolean, waiting: Boolean, hasMessages: Boolean): String = when {
     waiting || turnState == "awaiting_input" -> "awaiting_input"

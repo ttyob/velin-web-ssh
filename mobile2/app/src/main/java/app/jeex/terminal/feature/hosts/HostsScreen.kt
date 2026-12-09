@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
@@ -122,6 +124,7 @@ fun HostsScreen(
     var opening by remember { mutableStateOf<Host?>(null) }
     var creatingHost by remember { mutableStateOf(false) }
     var editingHost by remember { mutableStateOf<Host?>(null) }
+    var monitoringHost by remember { mutableStateOf<Host?>(null) }
     var deletingHost by remember { mutableStateOf<Host?>(null) }
     var savingHost by remember { mutableStateOf(false) }
     var editingService by remember { mutableStateOf<WebService?>(null) }
@@ -481,6 +484,7 @@ fun HostsScreen(
                                                     }
                                                 }
                                             },
+                                            onMonitor = { monitoringHost = host },
                                             onEdit = { editingHost = host },
                                             onDelete = { deletingHost = host },
                                         )
@@ -534,6 +538,14 @@ fun HostsScreen(
             dismissButton = {
                 TextButton(onClick = { opening = null }) { Text("取消") }
             },
+        )
+    }
+
+    monitoringHost?.let { host ->
+        HostMonitorSheet(
+            api = api,
+            host = host,
+            onDismiss = { monitoringHost = null },
         )
     }
 
@@ -841,6 +853,7 @@ private fun HostCard(
     onOpen: () -> Unit,
     onFiles: () -> Unit,
     onTest: () -> Unit,
+    onMonitor: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -854,7 +867,7 @@ private fun HostCard(
     }
     val protocolIcon = when (protocol) {
         "rdp" -> Icons.Rounded.DesktopWindows
-        "vnc" -> Icons.Rounded.ScreenShare
+        "vnc" -> Icons.AutoMirrored.Rounded.ScreenShare
         else -> Icons.Rounded.Terminal
     }
     val (displayTarget, fullTarget) = remember(host.username, host.address, host.port, protocol) {
@@ -1018,6 +1031,13 @@ private fun HostCard(
                         leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
                         onClick = { menu = false; onFiles() },
                     )
+                    if (protocol == "ssh") {
+                        DropdownMenuItem(
+                            text = { Text("资源监控") },
+                            leadingIcon = { Icon(Icons.Rounded.Memory, contentDescription = null) },
+                            onClick = { menu = false; onMonitor() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("测试连通性") },
                         leadingIcon = { Icon(Icons.Rounded.NetworkCheck, contentDescription = null) },

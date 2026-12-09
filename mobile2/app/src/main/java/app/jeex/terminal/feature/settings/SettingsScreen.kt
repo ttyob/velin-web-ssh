@@ -1,8 +1,11 @@
 package app.jeex.terminal.feature.settings
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,12 +42,15 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
@@ -73,6 +79,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -97,9 +104,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import androidx.core.content.ContextCompat
 import app.jeex.terminal.BuildConfig
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.ai.AiMonitorState
+import app.jeex.terminal.feature.ai.AiTaskMonitorService
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.RelockPolicy
 import app.jeex.terminal.feature.security.canUseSystemAuth
@@ -129,12 +139,20 @@ import kotlin.math.roundToInt
 
 private enum class SettingsPage(val title: String) {
     Root("设置"),
+    Servers("服务器管理"),
     Appearance("外观与主题"),
     Background("应用背景图"),
     Terminal("终端显示"),
+    Monitor("AI 后台监控"),
     Security("启动安全校验"),
     Update("软件更新"),
     About("关于"),
+}
+
+private fun notificationsAllowed(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,6 +161,7 @@ fun SettingsScreen(
     api: JeexApi,
     auth: AuthStore,
     onSignedOut: () -> Unit,
+    onServerSwitched: (needsLogin: Boolean) -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     themePalette: ThemePalette,
@@ -163,6 +182,9 @@ fun SettingsScreen(
     var bgBusy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var showDevicesSheet by remember { mutableStateOf(false) }
+    var showAddServerDialog by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -171,6 +193,34 @@ fun SettingsScreen(
     var totalApkBytes by remember { mutableLongStateOf(0L) }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     val scope = rememberCoroutineScope()
+    val monitorRunning by AiMonitorState.running.collectAsState()
+    val monitorAwaiting by AiMonitorState.awaiting.collectAsState()
+    val monitorError by AiMonitorState.error.collectAsState()
+    var notificationsGranted by remember { mutableStateOf(notificationsAllowed(context)) }
+    var pendingMonitorEnable by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsGranted = granted
+        val shouldStart = pendingMonitorEnable
+        pendingMonitorEnable = false
+        if (!granted) {
+            Toast.makeText(context, "没有通知权限，后台提醒无法显示", Toast.LENGTH_LONG).show()
+        } else if (shouldStart) {
+            AiMonitorState.error.value = null
+            AiTaskMonitorService.start(context)
+        }
+    }
+
+    fun startMonitor() {
+        if (!notificationsGranted) {
+            pendingMonitorEnable = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        AiMonitorState.error.value = null
+        AiTaskMonitorService.start(context)
+    }
 
     fun runCheckUpdate() {
         if (checkingUpdate || downloadingApk) return
@@ -256,6 +306,13 @@ fun SettingsScreen(
                         }
                     }
                 },
+                actions = {
+                    if (page == SettingsPage.Servers) {
+                        IconButton(onClick = { showAddServerDialog = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "添加服务器")
+                        }
+                    }
+                },
             )
         },
     ) { padding ->
@@ -268,11 +325,30 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             when (page) {
+                SettingsPage.Servers -> {
+                    ServerManagementPage(
+                        api = api,
+                        auth = auth,
+                        onServerSwitched = onServerSwitched,
+                        showAddDialog = showAddServerDialog,
+                        onDismissAddDialog = { showAddServerDialog = false },
+                        onOpenAddDialog = { showAddServerDialog = true },
+                    )
+                }
+
                 SettingsPage.Root -> {
-                    // Apple-style profile header card
+                    val savedServers = remember(page, auth.serverUrl, auth.lastUsername) {
+                        auth.listServers()
+                    }
+                    val activeServer = savedServers.firstOrNull { it.id == auth.activeServerId() }
+                    val activeServerTitle = activeServer?.displayName()?.takeIf { it.isNotBlank() } ?: displayServer
+                    // Apple-style profile header card (tap to manage/switch servers)
                     GroupedCard {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { page = SettingsPage.Servers }
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -322,7 +398,34 @@ fun SettingsScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = if (savedServers.size > 1) "${savedServers.size} 台" else "切换",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = "服务器管理",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
                         }
+                    }
+
+                    // Group 0: Server Management
+                    GroupedCard {
+                        SettingsListRow(
+                            icon = Icons.Rounded.Dns,
+                            iconBg = Color(0xFF0284C7),
+                            title = "服务器管理",
+                            value = activeServerTitle,
+                            onClick = { page = SettingsPage.Servers },
+                        )
                     }
 
                     // Group 1: Display & Personalization
@@ -349,6 +452,14 @@ fun SettingsScreen(
                             title = "终端显示",
                             value = "${fontSize}sp",
                             onClick = { page = SettingsPage.Terminal },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.NotificationsActive,
+                            iconBg = Color(0xFF8B5CF6),
+                            title = "AI 后台监控",
+                            value = if (monitorRunning) "已开启" else "未开启",
+                            onClick = { page = SettingsPage.Monitor },
                         )
                     }
 
@@ -720,6 +831,123 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsPage.Monitor -> {
+                    GroupedSection(
+                        header = "后台任务提醒",
+                        footer = "开启后通知栏会常驻一条监控通知；锁屏或切到后台仍会收到等待确认、完成和中断提醒。默认关闭，应用在后台 30 分钟没有任务活动会自动停止。",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(Color(0xFF8B5CF6), RoundedCornerShape(7.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f).padding(start = 12.dp, end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    "保持后台连接",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                )
+                                Text(
+                                    if (monitorRunning) "已连接任务中心" else "默认关闭，按需开启",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = monitorRunning,
+                                onCheckedChange = { next ->
+                                    if (next) startMonitor() else AiTaskMonitorService.stop(context)
+                                },
+                            )
+                        }
+                        if (monitorRunning && monitorAwaiting > 0) {
+                            InsetRowDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    "${monitorAwaiting} 个会话等待确认",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    }
+
+                    monitorError?.takeIf { it.isNotBlank() }?.let { message ->
+                        GroupedSection(header = "状态") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    GroupedSection(
+                        header = "通知权限",
+                        footer = "Android 13 及以上需要允许通知，锁屏提醒才会出现在通知栏。",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (notificationsGranted) "已允许通知" else "通知被关闭",
+                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!notificationsGranted) {
+                                TextButton(
+                                    onClick = {
+                                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    },
+                                ) { Text("去授权") }
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 SettingsPage.Security -> {
                     val systemAvailable = remember(context) { canUseSystemAuth(context) }
 
@@ -865,6 +1093,27 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+
+                    GroupedSection(
+                        header = "账号与登录设备",
+                        footer = "修改服务端登录密码，或查看并下线其他已登录的浏览器与移动端设备。",
+                    ) {
+                        SettingsListRow(
+                            icon = Icons.Rounded.Key,
+                            iconBg = Color(0xFF5E5CE6),
+                            title = "修改登录密码",
+                            value = "",
+                            onClick = { showPasswordDialog = true },
+                        )
+                        InsetRowDivider(startPadding = 54.dp)
+                        SettingsListRow(
+                            icon = Icons.Rounded.Devices,
+                            iconBg = Color(0xFF32ADE6),
+                            title = "已登录设备管理",
+                            value = "查看 / 下线",
+                            onClick = { showDevicesSheet = true },
+                        )
                     }
                 }
 
@@ -1152,6 +1401,21 @@ fun SettingsScreen(
         }
     }
 
+    if (showPasswordDialog) {
+        ChangePasswordDialog(
+            api = api,
+            onDismiss = { showPasswordDialog = false },
+        )
+    }
+
+    if (showDevicesSheet) {
+        DevicesSheet(
+            api = api,
+            onSignedOut = onSignedOut,
+            onDismiss = { showDevicesSheet = false },
+        )
+    }
+
     if (showPinDialog) {
         AppPinDialog(
             hasExisting = appLock.hasCustomPin,
@@ -1274,7 +1538,7 @@ private fun GroupedSection(
 }
 
 @Composable
-private fun GroupedCard(
+internal fun GroupedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
@@ -1350,7 +1614,7 @@ private fun SettingsListRow(
 }
 
 @Composable
-private fun InsetRowDivider(startPadding: androidx.compose.ui.unit.Dp = 54.dp) {
+internal fun InsetRowDivider(startPadding: androidx.compose.ui.unit.Dp = 54.dp) {
     HorizontalDivider(
         modifier = Modifier.padding(start = startPadding),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),

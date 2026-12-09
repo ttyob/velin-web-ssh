@@ -32,7 +32,6 @@ class AiConversationSocket(
 ) {
     interface Listener {
         fun onStream(stream: AiStream)
-        fun onDraft(text: String) {}
         fun onStatus(info: AiInfo)
         fun onInteraction(interaction: AiTerminalInteraction)
         fun onError(code: String, message: String)
@@ -223,10 +222,6 @@ class AiConversationSocket(
                 val stream = runCatching { json.decodeFromJsonElement<AiStream>(obj) }.getOrNull()
                     ?: return
                 listener.onStream(stream)
-            }
-            "draft" -> {
-                val draftText = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                listener.onDraft(draftText)
             }
             "status" -> {
                 val info = AiInfo(

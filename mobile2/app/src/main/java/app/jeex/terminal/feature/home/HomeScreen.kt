@@ -14,10 +14,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
@@ -26,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +41,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.jeex.terminal.feature.ai.AiMonitorState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.net.AuthStore
@@ -47,6 +53,7 @@ import app.jeex.terminal.feature.ai.AiScreen
 import app.jeex.terminal.feature.ai.AiBinding
 import app.jeex.terminal.feature.ai.AiBindingStore
 import app.jeex.terminal.feature.ai.AiSessionCreateScreen
+import app.jeex.terminal.feature.ai.AiTaskNavigation
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.CancellationException
@@ -60,7 +67,7 @@ import app.jeex.terminal.ui.theme.ThemeMode
 import app.jeex.terminal.ui.theme.ThemePalette
 
 private enum class HomeTab(val label: String, val icon: ImageVector) {
-    Sessions("会话", Icons.Rounded.Chat),
+    Sessions("会话", Icons.AutoMirrored.Rounded.Chat),
     Ai("AI", Icons.Rounded.AutoAwesome),
     Hosts("主机", Icons.Rounded.Dns),
     Settings("设置", Icons.Rounded.Settings),
@@ -75,6 +82,7 @@ fun HomeScreen(
     onOpenFiles: (String, String, String?, String) -> Unit,
     onOpenWebProxy: (String, String) -> Unit,
     onSignedOut: () -> Unit,
+    onServerSwitched: (needsLogin: Boolean) -> Unit = {},
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
     themePalette: ThemePalette,
@@ -83,6 +91,7 @@ fun HomeScreen(
     onAppBackgroundChange: (AppBackgroundState) -> Unit,
     appLock: AppLockConfig,
     onAppLockChange: (AppLockConfig) -> Unit,
+    onAiTaskOpen: () -> Unit = {},
 ) {
     var selected by rememberSaveable { mutableStateOf(HomeTab.Sessions.name) }
     val tab = HomeTab.entries.firstOrNull { it.name == selected } ?: HomeTab.Sessions
@@ -95,6 +104,7 @@ fun HomeScreen(
     var createRefresh by remember { mutableStateOf(0) }
     var sessionRefresh by remember { mutableStateOf(0) }
     var openAiSession by remember { mutableStateOf<SessionRecord?>(null) }
+    var openAiSessionId by remember { mutableStateOf<String?>(null) }
     // Preload hosts once on entry so tapping '+' opens the host list immediately
     // without flashing a loading screen.
     LaunchedEffect(Unit) {
@@ -117,8 +127,32 @@ fun HomeScreen(
             }
         }
     }
+    val monitorRunning by AiMonitorState.running.collectAsState()
+    val aiAwaitingCount by AiMonitorState.awaiting.collectAsState()
+    val aiRunningCount by AiMonitorState.activeRunning.collectAsState()
+
+    // When the background foreground service is off, lightly poll /api/ai/tasks
+    // while the app is visible so tab badges and session switcher states stay live.
+    LaunchedEffect(visible, monitorRunning) {
+        if (!visible || monitorRunning) return@LaunchedEffect
+        while (isActive) {
+            runCatching { api.aiTasks() }.onSuccess { list ->
+                AiMonitorState.updateStates(list.associate { it.sessionID to it.state })
+            }
+            delay(8_000L)
+        }
+    }
+
     LaunchedEffect(tab) {
         if (tab !in visited) visited.add(tab)
+    }
+
+    val pendingAiSession = AiTaskNavigation.pendingSessionId
+    LaunchedEffect(pendingAiSession) {
+        val pending = AiTaskNavigation.consume() ?: return@LaunchedEffect
+        onAiTaskOpen()
+        selected = HomeTab.Ai.name
+        openAiSessionId = pending
     }
 
     // The AI conversation is a full-screen surface: system back returns to the
@@ -172,6 +206,8 @@ fun HomeScreen(
                             },
                             onBack = { selected = HomeTab.Sessions.name },
                             openSession = openAiSession,
+                            openSessionId = openAiSessionId,
+                            onOpenSessionConsumed = { openAiSessionId = null },
                             onCreateSession = { creating = true },
                         )
 
@@ -188,6 +224,7 @@ fun HomeScreen(
                             api = api,
                             auth = auth,
                             onSignedOut = onSignedOut,
+                            onServerSwitched = onServerSwitched,
                             themeMode = themeMode,
                             onThemeModeChange = onThemeModeChange,
                             themePalette = themePalette,
@@ -205,6 +242,8 @@ fun HomeScreen(
         if (!conversation && !creating) {
             FloatingTabBar(
                 tab = tab,
+                aiAwaitingCount = aiAwaitingCount,
+                aiRunningCount = aiRunningCount,
                 onSelect = { selected = it.name },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -248,6 +287,8 @@ fun HomeScreen(
 @Composable
 private fun FloatingTabBar(
     tab: HomeTab,
+    aiAwaitingCount: Int = 0,
+    aiRunningCount: Int = 0,
     onSelect: (HomeTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -283,16 +324,43 @@ private fun FloatingTabBar(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            entry.icon,
-                            contentDescription = entry.label,
-                            tint = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(19.dp),
-                        )
+                        Box {
+                            Icon(
+                                entry.icon,
+                                contentDescription = entry.label,
+                                tint = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(19.dp),
+                            )
+                            if (entry == HomeTab.Ai && (aiAwaitingCount > 0 || aiRunningCount > 0)) {
+                                if (aiAwaitingCount > 0) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(14.dp)
+                                            .background(MaterialTheme.colorScheme.error, CircleShape),
+                                    ) {
+                                        Text(
+                                            text = if (aiAwaitingCount > 9) "9+" else aiAwaitingCount.toString(),
+                                            color = MaterialTheme.colorScheme.onError,
+                                            fontSize = 8.5.sp,
+                                            lineHeight = 9.sp,
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.width(6.dp))
                         Text(
                             entry.label,

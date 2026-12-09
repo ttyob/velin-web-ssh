@@ -29,6 +29,8 @@ class TerminalBindings(private val context: Context) :
     var resizeTerminal: (cols: Int, rows: Int) -> Unit = { _, _ -> }
     var zoomTerminal: (Float) -> Unit = {}
     var onTapped: () -> Unit = {}
+    var onTapLink: ((MotionEvent) -> Boolean)? = null
+    var onScaleCommitted: () -> Unit = {}
     var onScreenUpdate: () -> Unit = {}
     var onCopyModeChanged: (Boolean) -> Unit = {}
     var readCtrlDown: () -> Boolean = { false }
@@ -119,7 +121,12 @@ class TerminalBindings(private val context: Context) :
         return 1f
     }
 
+    override fun onScaleEnd() {
+        onScaleCommitted()
+    }
+
     override fun onSingleTapUp(e: MotionEvent?) {
+        if (e != null && onTapLink?.invoke(e) == true) return
         onTapped()
     }
 

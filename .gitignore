@@ -17,7 +17,8 @@ web/vite.config.js
 web/vite.config.d.ts
 artifacts/
 release/
-dist/fnos/
+dist/
+.tmp/
 *.fpk
 *.log
 .env

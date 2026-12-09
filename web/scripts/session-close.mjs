@@ -99,6 +99,8 @@ let rejectRename = false
 const pending = new Map()
 let version = 0
 let browser
+const shots = new URL('../../.tmp/session-close/', import.meta.url)
+await mkdir(shots, { recursive: true })
 try {
   await server.listen()
   browser = await chromium.launch({
@@ -174,7 +176,7 @@ try {
 
   await page.locator('.tabs-overview-btn').click()
   await page.getByRole('menu', { name: '全部标签', exact: true }).waitFor()
-  await page.screenshot({ path: '/tmp/velin-tabbar-many-overview.png' })
+  await page.screenshot({ path: new URL('tabbar-many-overview.png', shots).pathname })
   await page.locator('.tabs-overview-btn').click()
 
   // Activating a flashing tab clears its transient notice and stops flashing.
@@ -280,7 +282,7 @@ try {
   const tabMenu = page.getByRole('menu', { name: '标签操作' })
   await tabMenu.waitFor()
   assert.deepEqual(await tabMenu.locator('button').allTextContents(), ['重命名', '移到后台', '关闭标签', '关闭其他标签', '关闭右侧标签', '关闭全部标签'])
-  await tabMenu.screenshot({ path: '/tmp/velin-tab-context-menu.png' })
+  await tabMenu.screenshot({ path: new URL('tab-context-menu.png', shots).pathname })
   await tabMenu.getByRole('button', { name: '重命名', exact: true }).click()
   await inlineInput.waitFor()
   await inlineInput.fill('后端开发')
@@ -319,7 +321,7 @@ try {
   assert.equal(await tab('前端开发').count(), 1, 'Replayed remote titles must preserve names after reload')
 
   // Capture the new VS Code / Ghostty flat flush tabbar.
-  await page.screenshot({ path: '/tmp/velin-tabbar-flush.png' })
+  await page.screenshot({ path: new URL('tabbar-flush.png', shots).pathname })
 
   // Drag-and-drop reorder swaps tabs and persists order.
   await tab('后端开发').dragTo(tab('前端开发'), { targetPosition: { x: 8, y: 18 } })
@@ -332,8 +334,22 @@ try {
   await prompt.waitFor({ state: 'hidden' })
   assert.equal(await page.locator('.terminal-tab').count(), 2)
 
-  const shots = new URL('../../artifacts/session-renaming-20261031/', import.meta.url)
-  await mkdir(shots, { recursive: true })
+  // Simulate sessions created on Android after the browser loaded its workspace.
+  const addMobileSession = id => sessions.push({
+    id, name: id, status: 'attached', hostID: 'test', sessionMode: 'tmux',
+    updatedAt: new Date().toISOString(),
+  })
+  const existingTabs = await page.locator('.terminal-tab .tab-title').allTextContents()
+  addMobileSession('mobile-created')
+  await page.reload()
+  await tab('前端开发').waitFor()
+  await page.getByRole('button', { name: '会话管理', exact: true }).click()
+  const manager = page.locator('.sessions-dialog:visible')
+  await manager.getByText('mobile-created', { exact: true }).waitFor()
+  assert.deepEqual(await page.locator('.terminal-tab .tab-title').allTextContents(), existingTabs,
+    'Page reload must show mobile sessions and preserve saved tabs and their order')
+  await page.screenshot({ path: new URL('mobile-sessions-sync.png', shots).pathname })
+  await manager.locator('.el-dialog__headerbtn').click()
   await page.screenshot({ path: new URL('renamed-tabs.png', shots).pathname })
   assert.deepEqual(errors, [])
   console.log('Session checks passed: tab/split closing, cleanup failures, persisted layout, duplicate host labels, tab double-click/context menus, split rename, validation, cancellation, save errors, remote title isolation and persisted names.')

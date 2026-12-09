@@ -181,6 +181,10 @@ CREATE TABLE IF NOT EXISTS telegram_subscriptions (
  paused_until TEXT NOT NULL DEFAULT '', PRIMARY KEY(user_id,session_id)
 );
 CREATE TABLE IF NOT EXISTS telegram_runtime (bot_id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS telegram_ai_tasks (
+ user_id TEXT PRIMARY KEY REFERENCES telegram_bindings(user_id) ON DELETE CASCADE,
+ enabled INTEGER NOT NULL DEFAULT 1
+);
 `)
 	if err != nil {
 		return nil, err

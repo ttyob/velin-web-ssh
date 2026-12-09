@@ -1,7 +1,12 @@
 .git
 .env
 data
+clipboard
+dist
+.tmp
 artifacts
+mobile2/
+docs/
 web/node_modules
 web/*.tsbuildinfo
 *.log

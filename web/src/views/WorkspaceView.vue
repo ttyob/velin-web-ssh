@@ -1114,7 +1114,7 @@ async function load() {
     const [h, c, s, w, p, web, lockPINStatus] = await Promise.all([
       api<Host[]>("/api/hosts"),
       api<Credential[]>("/api/credentials"),
-      api<TerminalSession[]>("/api/sessions"),
+      api<TerminalSession[]>("/api/sessions", { cache: "no-store" }),
       api<{ layout: WorkspaceLayout; version: number }>("/api/workspace"),
       api<Partial<Preferences>>("/api/preferences"),
       api<WebService[]>("/api/web-services"),

@@ -327,3 +327,117 @@ data class HostTestResult(
     val latencyMs: Int = 0,
     val protocol: String = "",
 )
+
+@Serializable
+data class AiTaskSummary(
+    val sessionID: String = "",
+    val name: String = "",
+    val hostID: String = "",
+    val hostName: String = "",
+    val cli: String = "",
+    val label: String = "",
+    val directory: String = "",
+    val state: String = "",
+    val pendingTitle: String = "",
+    val lastMessage: String = "",
+    val lastTurnSeconds: Long = 0,
+    val detail: String = "",
+)
+
+@Serializable
+data class Snippet(
+    val id: String = "",
+    val name: String = "",
+    val groupName: String = "",
+    val tags: String = "",
+    val command: String = "",
+    val description: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class SaveSnippetRequest(
+    val name: String,
+    val command: String,
+    val groupName: String = "",
+    val tags: String = "",
+    val description: String = "",
+)
+
+@Serializable
+data class CreateFileShareRequest(
+    val path: String,
+    val sessionID: String = "",
+    val password: String = "",
+    val expiresInMinutes: Int = 60,
+)
+
+@Serializable
+data class FileShareResult(
+    val id: String = "",
+    val fileName: String = "",
+    val url: String = "",
+    val expiresAt: String = "",
+)
+
+@Serializable
+data class HostSystemInfo(
+    val hostname: String = "",
+    val os: String = "",
+    val arch: String = "",
+    val kernel: String = "",
+)
+
+@Serializable
+data class HostMemory(
+    val totalBytes: Long = 0,
+    val availableBytes: Long = 0,
+    val usedBytes: Long = 0,
+    val usedPercent: Double = 0.0,
+)
+
+@Serializable
+data class HostDisk(
+    val path: String = "",
+    val totalBytes: Long = 0,
+    val freeBytes: Long = 0,
+    val usedBytes: Long = 0,
+    val usedPercent: Double = 0.0,
+)
+
+@Serializable
+data class HostSnapshot(
+    val system: HostSystemInfo = HostSystemInfo(),
+    val uptimeSeconds: Double = 0.0,
+    val load1: Double = 0.0,
+    val load5: Double = 0.0,
+    val load15: Double = 0.0,
+    val memory: HostMemory = HostMemory(),
+    val disks: List<HostDisk> = emptyList(),
+)
+
+@Serializable
+data class HostProcess(
+    val pid: Int = 0,
+    val user: String = "",
+    val state: String = "",
+    val memoryBytes: Long = 0,
+    val command: String = "",
+)
+
+@Serializable
+data class DeviceSession(
+    val id: String = "",
+    val userAgent: String = "",
+    val ip: String = "",
+    val createdAt: String = "",
+    val lastSeenAt: String = "",
+    val expiresAt: String = "",
+    val current: Boolean = false,
+)
+
+@Serializable
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String,
+)

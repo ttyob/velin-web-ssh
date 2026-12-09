@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -192,6 +193,48 @@ internal fun extractTerminalLinks(screenText: String): List<String> {
         .filter { it.length > 8 }
         .distinct()
         .toList()
+}
+
+/** The http(s) link covering [column] on one rendered row, if any. */
+internal fun urlAtColumn(line: String, column: Int): String? {
+    if (line.isBlank() || column < 0) return null
+    return urlPattern.findAll(line).firstNotNullOfOrNull { match ->
+        if (column in match.range) {
+            match.value.trimEnd('.', ',', ';', ':', ')', ']', '}')
+                .takeIf { it.length > 8 }
+        } else {
+            null
+        }
+    }
+}
+
+internal data class TerminalSearchHit(val row: Int, val text: String)
+
+/**
+ * Newest-first search over the emulator scrollback. Rows use external
+ * coordinates: -historyRows is the oldest kept line and screenRows - 1 is the
+ * bottom line of the visible screen.
+ */
+internal fun searchTerminalRows(
+    historyRows: Int,
+    screenRows: Int,
+    query: String,
+    limit: Int = 200,
+    lineAt: (Int) -> String,
+): List<TerminalSearchHit> {
+    val needle = query.trim()
+    if (needle.isEmpty() || screenRows <= 0 || limit <= 0) return emptyList()
+    val hits = mutableListOf<TerminalSearchHit>()
+    var row = screenRows - 1
+    val lowest = -historyRows.coerceAtLeast(0)
+    while (row >= lowest && hits.size < limit) {
+        val line = runCatching { lineAt(row) }.getOrNull().orEmpty()
+        if (line.contains(needle, ignoreCase = true)) {
+            hits.add(TerminalSearchHit(row = row, text = line.trimEnd()))
+        }
+        row--
+    }
+    return hits
 }
 
 internal fun terminalWidthLabel(cols: Int): String = when (cols) {
@@ -589,6 +632,113 @@ internal fun TerminalLinksSheet(
                                     contentDescription = "浏览器打开",
                                     tint = Color(0xFF6EA8FE),
                                     modifier = Modifier.padding(end = 6.dp).size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TerminalSearchSheet(
+    query: String,
+    results: List<TerminalSearchHit>,
+    onQueryChange: (String) -> Unit,
+    onSelect: (TerminalSearchHit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFF171B24),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 18.dp, bottom = 24.dp),
+        ) {
+            Text(
+                text = "搜索输出",
+                style = MaterialTheme.typography.titleMedium,
+                color = Color(0xFFE7E9F3),
+            )
+            Text(
+                text = "支持回滚缓冲区，最多显示 200 条匹配",
+                color = Color(0xFF98A2B3),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("输入关键字") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = Color(0xFF98A2B3),
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            )
+            when {
+                query.isBlank() -> Unit
+                results.isEmpty() -> Text(
+                    text = "没有匹配",
+                    color = Color(0xFF98A2B3),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                else -> Text(
+                    text = "${results.size} 处匹配，点击定位",
+                    color = Color(0xFF98A2B3),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+            if (results.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(results) { hit ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF12151E),
+                            border = BorderStroke(0.5.dp, Color(0xFF232936)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(hit) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (hit.row >= 0) "屏幕" else "上 ${-hit.row} 行",
+                                    color = Color(0xFF6EA8FE),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.width(64.dp),
+                                )
+                                Text(
+                                    text = hit.text.trim().ifEmpty { " " },
+                                    color = Color(0xFFE7E9F3),
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }

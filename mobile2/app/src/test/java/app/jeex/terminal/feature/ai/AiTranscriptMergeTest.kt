@@ -1,12 +1,27 @@
 package app.jeex.terminal.feature.ai
 
 import app.jeex.terminal.core.model.AiMessage
+import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AiTranscriptMergeTest {
+    @Test
+    fun firstPromptDoesNotRequireReadableTranscript() {
+        for (cli in listOf("codex", "claude", "agy")) {
+            val info = AiInfo(cli = cli, available = false, inputAvailable = true)
+            assertTrue(aiConversationInputEnabled(info, waiting = false))
+            assertFalse(aiConversationInputEnabled(info, waiting = true))
+            assertFalse(aiConversationInputEnabled(info.copy(inputAvailable = false), waiting = false))
+        }
+        assertFalse(aiConversationInputEnabled(null, waiting = false))
+        assertFalse(aiConversationInputEnabled(AiInfo(cli = "bash", inputAvailable = true), waiting = false))
+    }
+
     @Test
     fun terminalConfirmationTakesPriorityOverRunningAndPendingSend() {
         assertEquals("awaiting_input", effectiveAiTurnState("running", true, true, true))

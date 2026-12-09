@@ -58,6 +58,10 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 	defer a.websockets.Add(-1)
 	defer conn.Close()
 
+	// Opening a conversation makes the server task center watch this session so
+	// approvals and completions still reach Telegram after the app is gone.
+	a.aiTasks.touch(user.ID, id)
+
 	conn.SetReadLimit(16 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(aiWSReadWait))
 	conn.SetPongHandler(func(string) error {
@@ -114,12 +118,15 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			}
 			switch msg.Type {
 			case "ping":
+				a.aiTasks.seen(user.ID, id)
 				if writeJSON(map[string]any{"type": "pong"}) != nil {
 					return
 				}
 			case "sync":
+				a.aiTasks.seen(user.ID, id)
 				triggerNudge()
 			case "interaction":
+				a.aiTasks.seen(user.ID, id)
 				triggerInteraction()
 			}
 		}
@@ -344,9 +351,10 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 
 		// Fast path: if we already know the transcript path and have sent the
 		// initial frame, a single SFTP Stat tells us whether anything changed.
+		// Antigravity quota errors only update the TUI, so still inspect its screen.
 		if sentInitial && !forceMeta && cachedTranscript != "" {
 			info, statErr := sc.Stat(cachedTranscript)
-			if statErr == nil && info.Size() == lastStatSize && info.ModTime().UnixNano() == lastStatMod {
+			if statErr == nil && info.Size() == lastStatSize && info.ModTime().UnixNano() == lastStatMod && cachedCLI != "agy" {
 				if lastTurnState == aiTurnRunning.String() || time.Now().Before(fastUntil) {
 					return aiWSRunningPollInterval, nil
 				}
@@ -398,7 +406,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		activityVersion := activitySignature(activity)
 		signature := transcriptSignature(messages)
 		recordBase := filepath.Base(transcriptPath)
-		turnStr := turnState.String()
+		turnStr := aiLiveTurnState(opCtx, live, cachedCLI, turnState).String()
 		sameRecord := lastRecord == recordBase
 		changed := signature != lastSig || !sameRecord
 		activityChanged := activityVersion != lastActivitySig

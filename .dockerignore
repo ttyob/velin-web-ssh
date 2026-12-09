@@ -2,9 +2,13 @@
 .env
 data
 clipboard
+dist
+.tmp
 artifacts
 web/dist
 web/node_modules
 mobile/
+mobile2/
+docs/
 web/*.tsbuildinfo
 *.log

@@ -31,8 +31,6 @@ import io.github.rosemoe.sora.langs.textmate.registry.provider.AssetsFileResolve
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import org.eclipse.tm4e.core.registry.IThemeSource
 
 internal object EditorLanguages {
@@ -79,7 +77,10 @@ internal fun CodeEditorView(
     LaunchedEffect(retry) {
         failure = null
         try {
-            withContext(Dispatchers.IO) { EditorLanguages.load(context) }
+            // Sora's global TextMate registries are shared with the editor and
+            // are not safe to initialize from a background coroutine. Keep the
+            // one-time registration on the main thread.
+            EditorLanguages.load(context)
             ready = true
         } catch (error: Exception) {
             if (error is CancellationException) throw error

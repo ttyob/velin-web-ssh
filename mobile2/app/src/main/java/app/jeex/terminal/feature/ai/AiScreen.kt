@@ -1,17 +1,23 @@
 package app.jeex.terminal.feature.ai
 
+import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -132,6 +138,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -699,6 +706,10 @@ private fun AiConversation(
     val typedMessageIds = remember(sessionId) { HashSet<String>() }
     var typingMessageId by remember(sessionId) { mutableStateOf<String?>(null) }
     var typingScrollTick by remember(sessionId) { mutableStateOf(0) }
+    // A reconnect or returning to this screen restores an already completed
+    // transcript. Its final answer should appear immediately; only replies
+    // arriving after the restored snapshot use the typing animation.
+    var skipTypingOnRestore by remember(sessionId) { mutableStateOf(true) }
     var turnState by remember(sessionId) { mutableStateOf("") }
     var error by remember(sessionId) { mutableStateOf<String?>(null) }
     var loading by remember(sessionId) { mutableStateOf(true) }
@@ -712,12 +723,20 @@ private fun AiConversation(
     var runningSince by remember(sessionId) { mutableStateOf(0L) }
     var pendingSend by remember(sessionId) { mutableStateOf(false) }
     var pendingSendIsSlash by remember(sessionId) { mutableStateOf(false) }
+    // Remembers the transcript signature at the moment the user pressed Stop so
+    // a CLI that cancels without appending a new transcript record does not stay
+    // stuck in "running" on stale pushes.
+    var interruptedGuardSig by remember(sessionId) { mutableStateOf<String?>(null) }
     // A running CLI writes its resume record with the first prompt, so a bound
     // conversation without a record yet is empty rather than unavailable.
     var pendingTranscript by remember(sessionId) { mutableStateOf(false) }
     var lastRestoreAt by remember(sessionId) { mutableStateOf(0L) }
     var restoreTries by remember(sessionId) { mutableStateOf(0) }
     var wsFallback by remember(sessionId) { mutableStateOf(false) }
+    // Restore a detached terminal before opening the AI stream. Opening the
+    // stream first can race restore and replace the terminal SSH/PTY used by
+    // the terminal screen during an AI/terminal switch.
+    var restoreReady by remember(sessionId) { mutableStateOf(false) }
     var wsSocket by remember(sessionId) { mutableStateOf<AiConversationSocket?>(null) }
     var controls by remember(sessionId) { mutableStateOf<AiControls?>(null) }
     var controlsOpen by remember(sessionId) { mutableStateOf(false) }
@@ -793,7 +812,17 @@ private fun AiConversation(
         }
         if (signature != stream.signature) signature = stream.signature
         if (record != stream.record) record = stream.record
-        if (turnState != stream.turnState) turnState = stream.turnState
+        val guardedInterrupt = interruptedGuardSig != null &&
+            stream.turnState == "running" &&
+            stream.signature == interruptedGuardSig
+        if (!guardedInterrupt) {
+            if (interruptedGuardSig != null && (stream.turnState != "running" || stream.signature != interruptedGuardSig)) {
+                interruptedGuardSig = null
+            }
+            if (turnState != stream.turnState) turnState = stream.turnState
+        } else if (turnState != "idle") {
+            turnState = "idle"
+        }
         if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
         if (stream.activity != null) {
             activities = stream.activity
@@ -828,8 +857,15 @@ private fun AiConversation(
                 val echoed = hadPendingLocal && result.messages.none { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
                 Triple(result, replied, echoed)
             }
-            if (!initialSnapshotSeen) {
+            val completedRestore = skipTypingOnRestore &&
+                stream.turnState != "running" &&
+                !confirmation.waiting
+            if (!initialSnapshotSeen || completedRestore) {
+                // The first snapshot after opening/reconnecting is historical
+                // state. Do not replay a finished answer character by character.
                 merged.messages.forEach { typedMessageIds.add(it.id) }
+                typingMessageId = null
+                if (completedRestore) skipTypingOnRestore = false
                 initialSnapshotSeen = true
             } else {
                 val unseenAssistants = merged.messages.filter {
@@ -886,11 +922,31 @@ private fun AiConversation(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(sessionId, active, wsFallback) {
+    LaunchedEffect(sessionId, active, wsFallback) {
         if (!active || wsFallback) {
+            restoreReady = false
+        } else {
+            restoreReady = false
+            runCatching { api.aiInfo(sessionId) }
+                .recoverCatching { failure ->
+                    if (failure is ApiException && failure.code == "session_not_attached") {
+                        api.restoreSession(sessionId)
+                        api.aiInfo(sessionId)
+                    } else throw failure
+                }
+                .onFailure { error = it.message ?: "恢复终端会话失败" }
+            restoreReady = true
+        }
+    }
+
+    DisposableEffect(sessionId, active, wsFallback, restoreReady) {
+        if (!active || wsFallback || !restoreReady) {
             wsSocket = null
             return@DisposableEffect onDispose {}
         }
+        // The socket is recreated when the user returns to this conversation.
+        // Treat its first completed stream as restored history.
+        skipTypingOnRestore = true
         val socket = AiConversationSocket(
             api = api,
             sessionId = sessionId,
@@ -1186,6 +1242,7 @@ private fun AiConversation(
     fun send(rawText: String, onRestoreDraft: (String) -> Unit): Boolean {
         val text = rawText.trim()
         if (text.isEmpty() || !inputEnabled || sending) return false
+        interruptedGuardSig = null
         sending = true
         localSeq += 1
         val localId = LOCAL_AI_MESSAGE_PREFIX + localSeq
@@ -1401,8 +1458,11 @@ private fun AiConversation(
                 scope.launch {
                     try {
                         api.aiInterrupt(sessionId)
-                        // The cancel request releases the local guard; the next push
-                        // confirms the CLI's own boundary.
+                        // Release the local guard immediately and suppress stale
+                        // "running" pushes for the same transcript signature if
+                        // the CLI cancels without writing a new record.
+                        interruptedGuardSig = signature
+                        turnState = "idle"
                         pendingSend = false
                         pendingSendIsSlash = false
                         wsSocket?.nudgeSync()
@@ -1910,13 +1970,23 @@ private fun Composer(
     onSend: (String, (String) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var value by remember(sessionId) { mutableStateOf("") }
     val attachments = remember(sessionId) { mutableStateListOf<UploadedAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
     var uploading by remember(sessionId) { mutableStateOf(false) }
+    var listeningVoice by remember(sessionId) { mutableStateOf(false) }
+    var speechRecognizer by remember(sessionId) { mutableStateOf<SpeechRecognizer?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(sessionId) {
+        onDispose {
+            runCatching { speechRecognizer?.destroy() }
+            speechRecognizer = null
+        }
+    }
 
     fun addAttachment(label: String, remotePath: String, isImage: Boolean) {
         attachments.add(
@@ -2028,29 +2098,162 @@ private fun Composer(
         }
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            ?.firstOrNull()
-            ?.trim()
-            .orEmpty()
-        if (spoken.isBlank()) return@rememberLauncherForActivityResult
+    fun appendSpokenText(spoken: String) {
+        val cleaned = spoken.trim()
+        if (cleaned.isEmpty()) return
         val base = value.trimEnd()
-        value = if (base.isEmpty()) spoken else base + " " + spoken
+        value = if (base.isEmpty()) cleaned else "$base $cleaned"
         notice = null
         focusRequester.requestFocus()
     }
 
-    fun startVoiceInput() {
+    fun stopInlineSpeech() {
+        listeningVoice = false
+        runCatching { speechRecognizer?.stopListening() }
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+    }
+
+    fun speechLanguage(): String {
+        return when (Locale.getDefault().language.lowercase(Locale.ROOT)) {
+            "zh" -> "zh-CN"
+            "en" -> "en-US"
+            else -> Locale.getDefault().language
+        }
+    }
+
+    fun startInlineSpeech() {
+        stopInlineSpeech()
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
+            return
+        }
+        speechRecognizer = recognizer
+        listeningVoice = true
+        notice = "正在聆听，请说话…"
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                notice = "正在聆听，请说话…"
+            }
+
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() {
+                notice = "正在识别…"
+            }
+
+            override fun onError(errorCode: Int) {
+                listeningVoice = false
+                notice = null
+                runCatching { recognizer.destroy() }
+                if (speechRecognizer === recognizer) speechRecognizer = null
+                val hint = when (errorCode) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "未识别到语音，请重试"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "请先授予麦克风权限"
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时，请检查网络"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别服务正忙，请稍后重试"
+                    SpeechRecognizer.ERROR_SERVER -> "语音识别服务暂时不可用"
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "系统语音服务不支持当前语言"
+                    else -> "语音识别失败（错误码 $errorCode），可改用输入法键盘上的语音键"
+                }
+                Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+            }
+
+            override fun onResults(results: Bundle?) {
+                listeningVoice = false
+                notice = null
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                appendSpokenText(spoken)
+                runCatching { recognizer.destroy() }
+                if (speechRecognizer === recognizer) speechRecognizer = null
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                    .orEmpty()
+                if (partial.isNotEmpty() && listeningVoice) {
+                    notice = "正在聆听：$partial"
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        }
+        runCatching { recognizer.startListening(intent) }.onFailure {
+            stopInlineSpeech()
+            notice = null
+            focusRequester.requestFocus()
+            keyboardController?.show()
+            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val recordAudioPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startInlineSpeech()
+        } else {
+            Toast.makeText(context, "需要麦克风权限才能使用语音输入", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            .orEmpty()
+        appendSpokenText(spoken)
+    }
+
+    fun startVoiceInput() {
+        if (listeningVoice) {
+            stopInlineSpeech()
+            notice = null
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+
+        // Prefer the headless recognizer so the app can handle permission,
+        // network and service errors itself instead of losing them in the
+        // system recognition Activity.
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            startInlineSpeech()
+            return
+        }
+
+        // Some ROMs expose only the recognition Activity. Keep it as a last
+        // resort, and handle a cancelled result below.
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage())
             putExtra(RecognizerIntent.EXTRA_PROMPT, "说出你想让 AI 做的事")
         }
         try {
             voiceLauncher.launch(intent)
-        } catch (error: ActivityNotFoundException) {
-            Toast.makeText(context, "设备没有可用的语音识别服务", Toast.LENGTH_SHORT).show()
+        } catch (_: ActivityNotFoundException) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2351,14 +2554,22 @@ private fun Composer(
                         onClick = { startVoiceInput() },
                         enabled = enabled,
                         shape = CircleShape,
-                        color = chipBg,
+                        color = if (listeningVoice) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            chipBg
+                        },
                         modifier = Modifier.size(34.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Rounded.Mic,
-                                contentDescription = "语音输入",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentDescription = if (listeningVoice) "停止语音识别" else "语音输入",
+                                tint = if (listeningVoice) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier.size(19.dp),
                             )
                         }

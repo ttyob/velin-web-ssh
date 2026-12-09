@@ -16,6 +16,8 @@ func TestAITerminalTurnError(t *testing.T) {
 		{"retry then failure again", "agy", quota + "\n> try again\n" + quota, true},
 		{"tool failure is not terminal", "agy", "> fix bug\nRan command failed\nEncountered error in step execution: target content not found", false},
 		{"quoted error is not terminal", "agy", "> explain this error\nThe message says Individual quota reached.", false},
+		{"interrupted turn", "agy", "> fix bug\nRan 1 command\nInterrupted\n>\n", true},
+		{"cancelled request", "agy", "> fix bug\nRequest cancelled\n>\n", true},
 		{"other CLI", "codex", quota, false},
 		{"empty viewport", "agy", "", false},
 	} {

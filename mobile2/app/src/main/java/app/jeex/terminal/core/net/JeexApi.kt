@@ -515,7 +515,7 @@ class JeexApi(val auth: AuthStore) {
     ): FileShareResult {
         ensureCsrf()
         val suffix = sessionId?.takeIf { it.isNotBlank() }?.let { "?session=${encodeQuery(it)}" }.orEmpty()
-        return decode(raw("/api/hosts/$hostId/file-shares$suffix", "POST", encode(req)))
+        return decode(raw("/api/sftp/$hostId/share$suffix", "POST", encode(req)))
     }
 
     suspend fun sftpPreviewImageBytes(

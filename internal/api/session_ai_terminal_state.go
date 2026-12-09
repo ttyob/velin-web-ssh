@@ -27,7 +27,17 @@ func aiTerminalTurnError(cli, text string) string {
 		if strings.Contains(lower, "esc to interrupt") || strings.Contains(lower, "esc to cancel") {
 			failure = ""
 		}
-		if strings.HasPrefix(strings.TrimLeft(lower, "⚠! "), "individual quota reached.") {
+		trimmedNotice := strings.TrimLeft(lower, "⚠!•·- ")
+		if strings.HasPrefix(trimmedNotice, "individual quota reached.") ||
+			trimmedNotice == "interrupted" ||
+			trimmedNotice == "cancelled" ||
+			trimmedNotice == "canceled" ||
+			trimmedNotice == "aborted" ||
+			strings.HasPrefix(trimmedNotice, "interrupted by user") ||
+			strings.HasPrefix(trimmedNotice, "request cancelled") ||
+			strings.HasPrefix(trimmedNotice, "request canceled") ||
+			strings.HasPrefix(trimmedNotice, "generation cancelled") ||
+			strings.HasPrefix(trimmedNotice, "turn cancelled") {
 			failure = line
 		}
 	}

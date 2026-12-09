@@ -1218,6 +1218,10 @@ func aiTurnStep(record map[string]any, cli string, compacting bool) (aiTurnState
 // tool_use keeps the same turn running.
 func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 	if cli == "agy" {
+		switch strings.ToUpper(stringValue(record["status"])) {
+		case "CANCELLED", "CANCELED", "ABORTED", "INTERRUPTED", "ERROR", "FAILED":
+			return aiTurnIdle
+		}
 		switch stringValue(record["type"]) {
 		case "USER_INPUT":
 			return aiTurnRunning
@@ -1237,6 +1241,8 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 				return aiTurnRunning
 			}
 			return aiTurnUnknown
+		case "TURN_ABORTED", "ABORTED", "CANCELLED", "CANCELED", "ERROR":
+			return aiTurnIdle
 		}
 		return aiTurnUnknown
 	}
@@ -1278,10 +1284,16 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 		}
 	case "user":
 		message, _ := record["message"].(map[string]any)
+		text := transcriptText(message["content"], "user")
+		// Pressing Esc in Claude Code writes a synthetic "[Request interrupted
+		// by user]" user record. That explicitly closes the active turn.
+		if strings.Contains(strings.ToLower(text), "[request interrupted") {
+			return aiTurnIdle
+		}
 		// Slash commands such as /effort and /model are stored as user
 		// records too. They are local actions, not prompts, so they must not
 		// leave the turn marked running until the next assistant reply.
-		if text := transcriptText(message["content"], "user"); strings.TrimSpace(text) != "" && !visibleUserText(text) {
+		if strings.TrimSpace(text) != "" && !visibleUserText(text) {
 			return aiTurnUnknown
 		}
 		return aiTurnRunning

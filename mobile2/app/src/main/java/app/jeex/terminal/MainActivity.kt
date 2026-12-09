@@ -251,6 +251,15 @@ private fun JeexApp(
         }
     }
 
+    // The foreground service can be killed together with the task by some ROMs.
+    // Recreate it when the app process comes back instead of losing the user's
+    // opt-in just because the in-memory monitor state was reset.
+    LaunchedEffect(signedIn, workspaceEpoch) {
+        if (signedIn && container.authStore.aiMonitorEnabled) {
+            AiTaskMonitorService.start(appContext)
+        }
+    }
+
     val homeVisible = route is Route.Home
 
     Box(Modifier.fillMaxSize()) {

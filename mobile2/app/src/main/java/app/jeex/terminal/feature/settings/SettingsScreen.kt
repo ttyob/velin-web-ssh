@@ -196,6 +196,9 @@ fun SettingsScreen(
     val monitorRunning by AiMonitorState.running.collectAsState()
     val monitorAwaiting by AiMonitorState.awaiting.collectAsState()
     val monitorError by AiMonitorState.error.collectAsState()
+    // running is process-local and is false while a killed foreground service
+    // is being recreated. The switch must reflect the persisted user choice.
+    var monitorEnabled by remember { mutableStateOf(auth.aiMonitorEnabled) }
     var notificationsGranted by remember { mutableStateOf(notificationsAllowed(context)) }
     var pendingMonitorEnable by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
@@ -207,8 +210,15 @@ fun SettingsScreen(
         if (!granted) {
             Toast.makeText(context, "没有通知权限，后台提醒无法显示", Toast.LENGTH_LONG).show()
         } else if (shouldStart) {
+            monitorEnabled = true
             AiMonitorState.error.value = null
             AiTaskMonitorService.start(context)
+        }
+    }
+
+    LaunchedEffect(monitorError) {
+        if (monitorError != null && !auth.aiMonitorEnabled) {
+            monitorEnabled = false
         }
     }
 
@@ -218,6 +228,7 @@ fun SettingsScreen(
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
+        monitorEnabled = true
         AiMonitorState.error.value = null
         AiTaskMonitorService.start(context)
     }
@@ -862,15 +873,24 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                                 )
                                 Text(
-                                    if (monitorRunning) "已连接任务中心" else "默认关闭，按需开启",
+                                    when {
+                                        monitorRunning -> "已连接任务中心"
+                                        monitorEnabled -> "正在恢复后台连接…"
+                                        else -> "默认关闭，按需开启"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Switch(
-                                checked = monitorRunning,
+                                checked = monitorEnabled,
                                 onCheckedChange = { next ->
-                                    if (next) startMonitor() else AiTaskMonitorService.stop(context)
+                                    if (next) {
+                                        startMonitor()
+                                    } else {
+                                        monitorEnabled = false
+                                        AiTaskMonitorService.stop(context)
+                                    }
                                 },
                             )
                         }

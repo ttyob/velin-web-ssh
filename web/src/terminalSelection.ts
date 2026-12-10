@@ -274,8 +274,8 @@ export class ScrollingSelection {
     if (!force && painted && painted.column === col &&
         painted.row === bufferRow && painted.length === length) return;
     // A viewport repaint can drop the highlight while xterm still reports the
-    // same range, so a forced repaint has to reset the layer before reselecting.
-    if (force) terminal.clearSelection();
+    // same range. Re-select directly so xterm replaces the range in one paint;
+    // clearing first creates a visible blank frame on touch devices.
     this.painted = { column: col, row: bufferRow, length };
     terminal.select(col, bufferRow, length);
   }
@@ -297,6 +297,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   let origin = { x: 0, y: 0 }, pointer = { x: 0, y: 0 };
   let pending = 0, queued = 0;
   let scrollTimer: number | undefined, settleTimer: number | undefined;
+  let refreshFrame: number | undefined;
   const rect = () => host.querySelector('.xterm-screen')!.getBoundingClientRect();
   const point = (): SelectionPoint => {
     const box = rect();
@@ -314,6 +315,8 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     pending = queued = 0;
     clearInterval(scrollTimer);
     clearTimeout(settleTimer);
+    if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame);
+    refreshFrame = undefined;
   }
   function finish() {
     if (!model || down || pending || queued || !active || !options.visible()) return;
@@ -328,8 +331,11 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   function refresh() {
     // Only a live drag follows the viewport. Once the button is released the
     // range must stay on its buffer rows as new output scrolls in.
-    if (!model || !active || !down) return;
-    model.paint(terminal, true);
+    if (!model || !active || !down || refreshFrame !== undefined) return;
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = undefined;
+      if (model && active && down) model.paint(terminal, true);
+    });
   }
   function scroll(lines: number, queue = false) {
     if (!lines || !model || !options.canScroll()) return;

@@ -29,10 +29,13 @@ import app.jeex.terminal.core.model.Snippet
 import app.jeex.terminal.core.model.User
 import app.jeex.terminal.core.model.WebService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -40,10 +43,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.InputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class ApiException(
     val status: Int,
@@ -138,7 +145,6 @@ class JeexApi(val auth: AuthStore) {
     }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-    private val binaryMedia = "application/octet-stream".toMediaType()
 
     private fun decodeError(status: Int, body: String): ApiException {
         val parsed = runCatching {
@@ -451,17 +457,48 @@ class JeexApi(val auth: AuthStore) {
         remotePath: String,
         bytes: ByteArray,
         sessionId: String? = null,
+    ) = sftpUpload(hostId, remotePath, bytes.size.toLong(), { bytes.inputStream() }, sessionId)
+
+    /** [openSource] must open a fresh stream for the explicit CSRF retry. Progress runs on IO. */
+    suspend fun sftpUpload(
+        hostId: String,
+        remotePath: String,
+        size: Long,
+        openSource: () -> InputStream,
+        sessionId: String? = null,
+        onProgress: (Long) -> Unit = {},
     ) {
-        val encoded = encodeQuery(remotePath)
-        val query = "?path=$encoded&offset=0&overwrite=true" + sessionSuffix(sessionId)
+        val query = "?path=" + encodeQuery(remotePath) + "&offset=0&overwrite=true" + sessionSuffix(sessionId)
         val path = "/api/sftp/$hostId/upload$query"
-        var (code, text) = executeText(buildRequest(path, "PUT", bytes.toRequestBody(binaryMedia)))
+        suspend fun send(): Pair<Int, String> {
+            val body = UploadRequestBody(size, openSource, onProgress)
+            return suspendCancellableCoroutine { continuation ->
+                val call = downloadClient.newCall(buildRequest(path, "PUT", body))
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resumeWithException(e)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val result = response.use { it.code to it.body?.string().orEmpty() }
+                            continuation.resume(result)
+                        } catch (failure: IOException) {
+                            continuation.resumeWithException(failure)
+                        }
+                    }
+                })
+            }
+        }
+        var (code, text) = send()
         if (code == 403 && text.contains("csrf_rejected")) {
             ensureCsrf(force = true)
-            val retry = executeText(buildRequest(path, "PUT", bytes.toRequestBody(binaryMedia)))
+            val retry = send()
             code = retry.first
             text = retry.second
         }
+        if (code == 401) auth.loggedIn = false
         if (code !in 200..299) throw decodeError(code, text)
     }
 

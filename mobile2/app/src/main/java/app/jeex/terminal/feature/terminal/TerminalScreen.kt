@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -117,6 +118,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -200,8 +205,8 @@ private val defaultPinnedKeys = listOf("Esc", "Tab", "Ctrl+C", "↑", "↓", "�
 
 private fun loadPinnedTerminalKeys(prefs: SharedPreferences): List<String> {
     val raw = prefs.getString("terminalShortcuts", null) ?: return defaultPinnedKeys
-    val wanted = raw.split(',').map { it.trim() }.toSet()
-    return terminalKeys.map { it.label }.filter { it in wanted }
+    val available = terminalKeys.map { it.label }.toSet()
+    return raw.split(',').map { it.trim() }.filter { it in available }.distinct()
 }
 
 @Composable
@@ -214,9 +219,12 @@ fun TerminalScreen(
 ) {
     // The terminal page is always dark; keep menus, dialogs and sheets on the
     // same scheme even when the app itself uses the light appearance.
+    val sessionState = rememberSaveableStateHolder()
     key(session.id) {
-        JeexTheme(darkTheme = true) {
-            TerminalScreenContent(api, session, onBack, onSwitchSession, onOpenFiles)
+        sessionState.SaveableStateProvider(session.id) {
+            JeexTheme(darkTheme = true) {
+                TerminalScreenContent(api, session, onBack, onSwitchSession, onOpenFiles)
+            }
         }
     }
 }
@@ -258,12 +266,12 @@ private fun TerminalScreenContent(
     var remote by remember(epoch) { mutableStateOf<RemoteTerminalSession?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var immersive by remember { mutableStateOf(false) }
-    var composerOpen by remember { mutableStateOf(false) }
-    val draftState = remember { mutableStateOf("") }
+    var composerOpen by rememberSaveable { mutableStateOf(false) }
+    val draftState = rememberSaveable { mutableStateOf("") }
     var enterSends by remember { mutableStateOf(prefs.getBoolean("terminalEnterSends", true)) }
     var pinnedKeys by remember { mutableStateOf(loadPinnedTerminalKeys(prefs)) }
     val activePinnedKeys = remember(pinnedKeys) {
-        terminalKeys.filter { it.label in pinnedKeys }
+        pinnedKeys.mapNotNull { label -> terminalKeys.find { it.label == label } }
     }
     var shortcutsOpen by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
@@ -271,6 +279,14 @@ private fun TerminalScreenContent(
     var closingSession by remember { mutableStateOf(false) }
     var confirmSend by remember { mutableStateOf<String?>(null) }
     var following by remember { mutableStateOf(true) }
+    var savedTopRow by rememberSaveable { mutableIntStateOf(0) }
+    var viewportReady by remember(epoch) { mutableStateOf(false) }
+    var unreadOutputBatches by remember { mutableIntStateOf(0) }
+    var screenStarted by remember { mutableStateOf(false) }
+    LifecycleStartEffect(Unit) {
+        screenStarted = true
+        onStopOrDispose { screenStarted = false }
+    }
     var uploadingImage by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var lastRestoreAt by remember { mutableStateOf(0L) }
@@ -540,29 +556,37 @@ private fun TerminalScreenContent(
             uploadingImage = true
             try {
                 val resolver = context.contentResolver
-                val bitmap = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                } ?: throw IllegalStateException("无法读取图片")
-                val maxSide = 2048
-                val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
-                val scaled = if (scale < 1f) {
-                    Bitmap.createScaledBitmap(
-                        bitmap,
-                        (bitmap.width * scale).toInt().coerceAtLeast(1),
-                        (bitmap.height * scale).toInt().coerceAtLeast(1),
-                        true,
-                    )
-                } else {
-                    bitmap
-                }
                 val bytes = withContext(Dispatchers.IO) {
-                    ByteArrayOutputStream().use { out ->
-                        scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        out.toByteArray()
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    if (options.outWidth <= 0 || options.outHeight <= 0) {
+                        throw IllegalStateException("无法读取图片")
+                    }
+                    val maxSide = 2048
+                    options.inSampleSize = imageDecodeSampleSize(options.outWidth, options.outHeight, maxSide)
+                    options.inJustDecodeBounds = false
+                    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                        ?: throw IllegalStateException("无法读取图片")
+                    try {
+                        val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+                        val scaled = if (scale < 1f) Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width * scale).toInt().coerceAtLeast(1),
+                            (bitmap.height * scale).toInt().coerceAtLeast(1),
+                            true,
+                        ) else bitmap
+                        try {
+                            ByteArrayOutputStream().use { out ->
+                                check(scaled.compress(Bitmap.CompressFormat.PNG, 100, out)) { "图片编码失败" }
+                                out.toByteArray()
+                            }
+                        } finally {
+                            if (scaled !== bitmap) scaled.recycle()
+                        }
+                    } finally {
+                        bitmap.recycle()
                     }
                 }
-                if (scaled !== bitmap) scaled.recycle()
-                bitmap.recycle()
                 if (bytes.size > 25 * 1024 * 1024) {
                     throw IllegalStateException("图片超过 25 MB，请先裁剪")
                 }
@@ -582,6 +606,8 @@ private fun TerminalScreenContent(
                     ?: throw IllegalStateException("终端尚未连接")
                 term.paste(remotePath)
                 Toast.makeText(context, "图片已发送", Toast.LENGTH_SHORT).show()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 Toast.makeText(
                     context,
@@ -615,6 +641,9 @@ private fun TerminalScreenContent(
         val pendingOutput = ByteArrayOutputStream(4096)
         var flushScheduled = false
         val flushOutput = Runnable {
+            // A callback queued by the previous view must never append after a
+            // reconnect/reset has installed a different emulator.
+            if (remote !== term) return@Runnable
             val chunk = synchronized(outputLock) {
                 flushScheduled = false
                 if (pendingOutput.size() == 0) {
@@ -625,9 +654,17 @@ private fun TerminalScreenContent(
                     bytes
                 }
             }
-            if (chunk != null) term.append(chunk, chunk.size)
+            if (chunk != null) {
+                val view = termView
+                if (inRemoteHistory || view?.isSelectingText == true || (view?.topRow ?: 0) < 0) {
+                    unreadOutputBatches = (unreadOutputBatches + 1).coerceAtMost(999)
+                }
+                term.append(chunk, chunk.size)
+            }
         }
         var suppressReplay = false
+        val restoreTopRow = savedTopRow
+        var viewportRestored = false
         val transport = TerminalSocket(
             api = api,
             sessionId = session.id,
@@ -643,8 +680,8 @@ private fun TerminalScreenContent(
                             false
                         }
                     }
-                    if (shouldSchedule) handler.postDelayed(flushOutput, 16L)
-                    if (session.sessionMode != "normal") {
+                    if (shouldSchedule) handler.postDelayed(flushOutput, if (screenStarted) 16L else 100L)
+                    if (screenStarted && session.sessionMode != "normal") {
                         handler.removeCallbacks(historyStateRunnable)
                         handler.postDelayed(historyStateRunnable, 600L)
                     }
@@ -671,6 +708,16 @@ private fun TerminalScreenContent(
                         flushOutput.run()
                         suppressReplay = false
                         termView?.updateSize()
+                        if (!viewportRestored) {
+                            viewportRestored = true
+                            termView?.let { view ->
+                                val history = view.mEmulator?.screen?.activeTranscriptRows ?: 0
+                                view.setTopRow(restoreTopRow.coerceIn(-history, 0))
+                                view.invalidate()
+                                following = view.topRow == 0 && !inRemoteHistory
+                            }
+                        }
+                        viewportReady = true
                     }
                 }
 
@@ -742,6 +789,10 @@ private fun TerminalScreenContent(
         onDispose {
             socket?.stop()
             socket = null
+            remote = null
+            bindings.session = null
+            bindings.view = null
+            handler.removeCallbacksAndMessages(null)
         }
     }
 
@@ -811,6 +862,7 @@ private fun TerminalScreenContent(
                         }
                         val history = emulator.screen.activeTranscriptRows
                         if (view.topRow < -history) view.setTopRow(-history)
+                        if (viewportReady && !inRemoteHistory) savedTopRow = view.topRow
                     }
                     view.invalidate()
                 }
@@ -823,19 +875,22 @@ private fun TerminalScreenContent(
         }
     }
 
-    LaunchedEffect(termView, inRemoteHistory) {
+    LaunchedEffect(termView, inRemoteHistory, screenStarted) {
+        if (!screenStarted) return@LaunchedEffect
         while (true) {
             val view = termView
             if (view != null && !view.isSelectingText) {
                 val atBottom = view.topRow == 0 && !inRemoteHistory
+                if (viewportReady && !inRemoteHistory) savedTopRow = view.topRow
                 if (atBottom != following) following = atBottom
+                if (atBottom) unreadOutputBatches = 0
             }
             delay(350)
         }
     }
 
-    LaunchedEffect(selecting) {
-        if (!selecting) {
+    LaunchedEffect(selecting, screenStarted) {
+        if (!selecting || !screenStarted) {
             selectionChars = 0
             return@LaunchedEffect
         }
@@ -1126,6 +1181,7 @@ private fun TerminalScreenContent(
                             socket?.sendHistoryScrollTo(remoteHistorySize, remoteHistorySize)
                         }
                         following = true
+                        unreadOutputBatches = 0
                     },
                     shape = RoundedCornerShape(50),
                     color = BarBackground.copy(alpha = 0.94f),
@@ -1146,7 +1202,7 @@ private fun TerminalScreenContent(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = "回到底部",
+                            text = if (unreadOutputBatches > 0) "有新输出 · 回到底部" else "回到底部",
                             color = AccentSoft,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(start = 5.dp),
@@ -1410,16 +1466,25 @@ private fun TerminalScreenContent(
 
     if (shortcutsOpen) {
         ShortcutSheet(
-            pinned = pinnedKeys.toSet(),
+            pinned = pinnedKeys,
             onToggle = { label ->
                 val next = if (label in pinnedKeys) {
                     pinnedKeys - label
                 } else {
                     pinnedKeys + label
                 }
-                val ordered = terminalKeys.map { it.label }.filter { it in next }
-                pinnedKeys = ordered
-                prefs.edit().putString("terminalShortcuts", ordered.joinToString(",")).apply()
+                pinnedKeys = next
+                prefs.edit().putString("terminalShortcuts", next.joinToString(",")).apply()
+            },
+            onMove = { index, step ->
+                val destination = index + step
+                if (index in pinnedKeys.indices && destination in pinnedKeys.indices) {
+                    val next = pinnedKeys.toMutableList()
+                    val moved = next.removeAt(index)
+                    next.add(destination, moved)
+                    pinnedKeys = next
+                    prefs.edit().putString("terminalShortcuts", next.joinToString(",")).apply()
+                }
             },
             onDismiss = { shortcutsOpen = false },
         )
@@ -1813,7 +1878,7 @@ private fun TerminalSelectionBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .heightIn(min = 56.dp)
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2330,8 +2395,9 @@ private fun TerminalMenuContent(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ShortcutSheet(
-    pinned: Set<String>,
+    pinned: List<String>,
     onToggle: (String) -> Unit,
+    onMove: (Int, Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -2342,11 +2408,12 @@ private fun ShortcutSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
         ) {
             Text("终端快捷键", style = MaterialTheme.typography.titleMedium, color = TerminalText)
             Text(
-                text = "选中的键会固定在输入条上方，随时发送给远端",
+                text = "选中的键会固定在输入条上方，可用下方箭头调整顺序",
                 fontSize = 12.sp,
                 color = MutedText,
                 modifier = Modifier.padding(top = 4.dp),
@@ -2362,6 +2429,23 @@ private fun ShortcutSheet(
                         onClick = { onToggle(key.label) },
                         label = { Text(key.label) },
                     )
+                }
+            }
+            if (pinned.isNotEmpty()) {
+                Text("快捷键顺序", fontSize = 12.sp, color = MutedText, modifier = Modifier.padding(top = 12.dp))
+                pinned.forEachIndexed { index, label ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, color = TerminalText, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { onMove(index, -1) }, enabled = index > 0) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "$label 向前移动")
+                        }
+                        IconButton(onClick = { onMove(index, 1) }, enabled = index < pinned.lastIndex) {
+                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "$label 向后移动")
+                        }
+                    }
                 }
             }
             TextButton(

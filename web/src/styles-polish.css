@@ -778,6 +778,19 @@ body {
   0%, 100% { opacity: 0.38; }
   50% { opacity: 1; }
 }
+/* Completion and ended notices remain visible without a persistent pulse.
+   Reserve the breathing animation for alerts that need immediate action. */
+.terminal-tab:not(.active).tab-alert-settled .tab-flash-bg,
+.terminal-tab:not(.active).tab-alert-ended .tab-flash-bg {
+  animation: none;
+  opacity: 0.24;
+}
+.terminal-tab:not(.active).tab-alert-settled::after,
+.terminal-tab:not(.active).tab-alert-ended::after,
+.terminal-tab:not(.active).tab-alert-settled .tab-attention,
+.terminal-tab:not(.active).tab-alert-ended .tab-attention {
+  animation: none;
+}
 .terminal-tab.is-dragging { opacity: 0.42; }
 .terminal-tab.drag-over-before {
   box-shadow: inset 2px 0 0 var(--accent);

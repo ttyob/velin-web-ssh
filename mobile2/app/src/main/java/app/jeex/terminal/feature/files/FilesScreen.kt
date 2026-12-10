@@ -96,9 +96,22 @@ import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import app.jeex.terminal.ui.theme.LocalAppBackground
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
+
+private data class UploadFile(
+    val uri: Uri,
+    val directory: String,
+    val name: String = "",
+    val size: Long = -1,
+) {
+    val remotePath: String get() = directory.trimEnd('/') + "/" + name
+}
 
 private data class DownloadedFile(
     val name: String,
@@ -257,29 +270,66 @@ fun FilesScreen(
         }
     }
 
+    var uploadFile by remember { mutableStateOf<UploadFile?>(null) }
+    var uploadJob by remember { mutableStateOf<Job?>(null) }
+    var uploadedBytes by remember { mutableStateOf(0L) }
+    var uploadMessage by remember { mutableStateOf<String?>(null) }
+    var uploadComplete by remember { mutableStateOf(false) }
+    var pickerDirectory by remember { mutableStateOf<String?>(null) }
+
+    fun startUpload(selected: UploadFile) {
+        if (uploadJob != null) return
+        uploadFile = selected
+        uploadedBytes = 0
+        uploadMessage = null
+        uploadComplete = false
+        uploadJob = scope.launch {
+            try {
+                val file = if (selected.name.isNotEmpty()) selected else withContext(Dispatchers.IO) {
+                    val name = queryName(context, selected.uri).orEmpty()
+                        .substringAfterLast('/').substringAfterLast('\\')
+                        .filter { !it.isISOControl() }
+                        .takeUnless { it.isBlank() || it == "." || it == ".." } ?: "upload.bin"
+                    selected.copy(name = name, size = queryUploadSize(context, selected.uri))
+                }
+                uploadFile = file
+                api.sftpUpload(
+                    hostId = hostId,
+                    remotePath = file.remotePath,
+                    size = file.size,
+                    openSource = {
+                        context.contentResolver.openInputStream(file.uri)
+                            ?: throw IOException("无法读取所选文件")
+                    },
+                    sessionId = sessionId,
+                    onProgress = { uploadedBytes = it },
+                )
+                uploadComplete = true
+                uploadMessage = "上传完成"
+                if (path == file.directory) load(path, quiet = true)
+            } catch (cancelled: CancellationException) {
+                uploadMessage = "上传已取消，远程可能保留不完整文件"
+                throw cancelled
+            } catch (failure: Exception) {
+                uploadMessage = failure.message ?: "上传失败"
+            } finally {
+                uploadJob = null
+            }
+        }
+    }
+
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            busyLabel = "正在上传"
-            try {
-                val name = queryName(context, uri) ?: "upload.bin"
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes == null) {
-                    snackbar.showSnackbar("无法读取所选文件")
-                } else {
-                    api.sftpUpload(hostId, join(name), bytes, sessionId)
-                    snackbar.showSnackbar("已上传 " + name)
-                    load(path, quiet = true)
-                }
-            } catch (failure: Exception) {
-                snackbar.showSnackbar(failure.message ?: "上传失败")
-            }
-            busy = false
-            busyLabel = ""
-        }
+        val directory = pickerDirectory
+        pickerDirectory = null
+        if (uri != null && directory != null) startUpload(UploadFile(uri, directory))
+    }
+
+    fun chooseUpload() {
+        if (uploadJob != null || pickerDirectory != null || loading || path.isBlank()) return
+        pickerDirectory = path
+        uploadLauncher.launch(arrayOf("*/*"))
     }
 
     // The picker returns after the sheet has closed, so the entry has to be
@@ -395,10 +445,11 @@ fun FilesScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("上传文件") },
+                                    enabled = uploadJob == null && pickerDirectory == null && !loading && path.isNotBlank(),
                                     leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
                                     onClick = {
                                         overflow = false
-                                        uploadLauncher.launch(arrayOf("*/*"))
+                                        chooseUpload()
                                     },
                                 )
                                 DropdownMenuItem(
@@ -569,8 +620,9 @@ fun FilesScreen(
                     icon = Icons.Rounded.Upload,
                     label = "上传",
                     active = false,
+                    enabled = uploadJob == null && pickerDirectory == null && !loading && path.isNotBlank(),
                     cardColor = cardColor,
-                    onClick = { uploadLauncher.launch(arrayOf("*/*")) },
+                    onClick = { chooseUpload() },
                 )
                 FileQuickPill(
                     icon = Icons.Rounded.CreateNewFolder,
@@ -595,6 +647,59 @@ fun FilesScreen(
                     cardColor = cardColor,
                     onClick = { showHidden = !showHidden },
                 )
+            }
+
+            uploadFile?.let { file ->
+                Surface(
+                    color = cardColor,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(file.name.ifBlank { "准备上传…" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    file.directory,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (uploadJob != null) {
+                                TextButton(onClick = { uploadJob?.cancel() }) { Text("取消") }
+                            } else {
+                                if (!uploadComplete) {
+                                    TextButton(onClick = { startUpload(file) }) { Text("重试") }
+                                }
+                                TextButton(onClick = { uploadFile = null }) { Text("关闭") }
+                            }
+                        }
+                        Text(
+                            uploadMessage ?: when {
+                                file.name.isBlank() -> "正在读取文件信息…"
+                                file.size >= 0 && uploadedBytes >= file.size -> "正在等待服务器确认…"
+                                file.size > 0 -> "${formatSize(uploadedBytes)} / ${formatSize(file.size)} · ${(uploadedBytes * 100 / file.size).coerceIn(0, 100)}%"
+                                else -> "已发送 ${formatSize(uploadedBytes)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uploadMessage != null && !uploadComplete) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (uploadJob != null) {
+                            if (file.size > 0 && uploadedBytes < file.size) {
+                                LinearProgressIndicator(
+                                    progress = { (uploadedBytes.toFloat() / file.size).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
             }
 
             Box(Modifier.fillMaxSize()) {
@@ -932,10 +1037,12 @@ private fun FileQuickPill(
     label: String,
     active: Boolean,
     cardColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(50),
         color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else cardColor,
         border = BorderStroke(
@@ -1114,6 +1221,15 @@ private fun formatSize(bytes: Long): String {
         index++
     }
     return String.format("%.1f %s", value, units[index])
+}
+
+private fun queryUploadSize(context: android.content.Context, uri: Uri): Long {
+    val column = android.provider.OpenableColumns.SIZE
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L).coerceAtLeast(-1L)
 }
 
 private fun queryName(context: android.content.Context, uri: Uri): String? {

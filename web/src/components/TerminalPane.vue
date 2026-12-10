@@ -30,10 +30,7 @@ import { nativeTerminalText, terminalFontFamily } from "../terminalRendering";
 import type { Preferences, TerminalSession } from "../types";
 import { terminalXtermTheme } from "../themePresets";
 import { reconnectDelay } from "../reconnect";
-import {
-  terminalOutputSettleDelay,
-  type TerminalAttentionEvent,
-} from "../terminalAttention";
+import { type TerminalAttentionEvent } from "../terminalAttention";
 import { normalizeTerminalWheelDelta } from "../terminalWheel";
 import { terminalClipboardFiles, terminalFileReference, terminalUploadName } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
@@ -78,6 +75,7 @@ const searchOpen = ref(false);
 const searchText = ref("");
 const bellActive = ref(false);
 const hasNewOutput = ref(false);
+const newOutputCount = ref(0);
 const historyLocked = ref(false);
 const remoteHistorySize = ref(0);
 const remoteHistoryPosition = ref(0);
@@ -145,7 +143,6 @@ let conversationMode = false;
 const connectionRecoveryOpen = ref(false);
 let attaching = false;
 let lastConnectionNotice = "";
-let outputSettleTimer: number | undefined;
 let resizeFrame: number | undefined;
 let resizeSettleTimer: number | undefined;
 let resizeSocketTimer: number | undefined;
@@ -164,6 +161,8 @@ let floatingResize: {
 } | undefined;
 let pendingWrites = 0;
 let pendingReplayWrites = 0;
+let streamOutputFrame: number | undefined;
+let streamOutputQueue: Array<{ data: Uint8Array; offset: number }> = [];
 let selectingTerminalText = false;
 let applicationClickStart: { x: number; y: number; row: number; column: number } | undefined;
 let applicationHoverEvent: MouseEvent | undefined;
@@ -519,6 +518,7 @@ function sendRemoteHistoryPosition(position: number, immediate = false) {
 		terminal?.scrollToBottom();
 		historyLocked.value = false;
 		hasNewOutput.value = false;
+		newOutputCount.value = 0;
 		historyRequestPosition = pendingHistoryPosition;
 		historyRequestSequence++;
 		historyRequestInFlight = historyRequestSequence;
@@ -727,6 +727,7 @@ function resumeOutputFollow(smooth = false) {
 	leaveRemoteHistoryMode();
 	historyLocked.value = false;
   hasNewOutput.value = false;
+        newOutputCount.value = 0;
   if (!smooth || !terminal) {
     terminal?.scrollToBottom();
     return;
@@ -753,6 +754,28 @@ function resumeOutputFollow(smooth = false) {
   scrollFrame = requestAnimationFrame(step);
 }
 
+function flushStreamOutput() {
+  streamOutputFrame = undefined;
+  if (!streamOutputQueue.length) return;
+  const queue = streamOutputQueue;
+  streamOutputQueue = [];
+  const total = queue.reduce((size, item) => size + item.data.byteLength, 0);
+  const data = new Uint8Array(total);
+  let offset = 0;
+  for (const item of queue) {
+    data.set(item.data, offset);
+    offset += item.data.byteLength;
+  }
+  const lastOffset = queue.at(-1)?.offset;
+  writeTerminal(data, () => {
+    if (Number.isFinite(lastOffset)) streamOffset = lastOffset!;
+  });
+}
+function queueStreamOutput(data: Uint8Array, offset: number) {
+  streamOutputQueue.push({ data, offset });
+  if (streamOutputFrame === undefined)
+    streamOutputFrame = window.setTimeout(flushStreamOutput, props.visible ? 16 : 100);
+}
 function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false) {
   if (!terminal) return callback?.();
   // A callback for bytes queued before the geometry ACK must not complete a
@@ -762,6 +785,7 @@ function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false
   if (!resizingAtBottom && (historyLocked.value || !isAtBottom())) {
     historyLocked.value = true;
     hasNewOutput.value = true;
+    newOutputCount.value = Math.min(999, newOutputCount.value + 1);
   }
   // xterm keeps ydisp aligned with ybase when already at the bottom and
   // preserves the viewport when the user has scrolled up.
@@ -784,6 +808,7 @@ function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false
       if (resizeFollowingBottom) {
         historyLocked.value = false;
         hasNewOutput.value = false;
+        newOutputCount.value = 0;
         terminal?.scrollToBottom();
       }
       if (floatingResize) {
@@ -1120,6 +1145,7 @@ function connectSocket() {
       if (!replayResumesCurrentTerminal) {
         historyLocked.value = false;
         hasNewOutput.value = false;
+        newOutputCount.value = 0;
       }
       terminalInitialized = true;
       status.value = message.status || "attached";
@@ -1196,12 +1222,9 @@ function connectSocket() {
         outputOffset >= replayPreviewedOffset
       )
         replayPreviewedOffset = 0;
-      writeTerminal(output, () => {
-        if (Number.isFinite(outputOffset)) streamOffset = outputOffset;
-      });
+      queueStreamOutput(output, outputOffset);
       emit("attention", props.session.id, "activity");
       scheduleHistoryStateRefresh();
-      scheduleOutputSettledAttention();
 		} else if (message.type === "history_state") {
 			updateRemoteHistoryState(message);
 			if (!remoteHistoryMode.value) {
@@ -1238,7 +1261,6 @@ function connectSocket() {
       !controlPromptOpen
     ) {
       controlPromptOpen = true;
-      clearTimeout(outputSettleTimer);
       if (!props.visible) emit("attention", props.session.id, "bell");
       ElMessageBox.confirm(
         "另一台设备请求接管此终端。允许后，当前设备会立即变为只读。",
@@ -1799,7 +1821,6 @@ function sendInputNow(data: string) {
     scrollingSelection?.clear();
     resumeOutputFollow();
   }
-  clearTimeout(outputSettleTimer);
   emit("attention", props.session.id, "clear");
   socket.send(JSON.stringify({ type: "input", data: bytesToBase64(data) }));
 }
@@ -2130,7 +2151,6 @@ function downloadText() {
 function ringBell() {
   if (replaying) return;
   if (!props.visible) {
-    clearTimeout(outputSettleTimer);
     emit("attention", props.session.id, "bell");
   }
   if (props.preferences.visualBell) {
@@ -2154,16 +2174,8 @@ function ringBell() {
     } catch {}
   }
 }
-function scheduleOutputSettledAttention() {
-  clearTimeout(outputSettleTimer);
-  if (props.visible || replaying) return;
-  outputSettleTimer = window.setTimeout(() => {
-    emit("attention", props.session.id, "settled");
-  }, terminalOutputSettleDelay);
-}
 function notifyOscAttention() {
   if (replaying || props.visible) return;
-  clearTimeout(outputSettleTimer);
   emit("attention", props.session.id, "bell");
 }
 onMounted(() => {
@@ -2279,6 +2291,7 @@ onMounted(() => {
     if (smoothScrolling) return;
     historyLocked.value = !isAtBottom();
     if (!historyLocked.value) hasNewOutput.value = false;
+        newOutputCount.value = 0;
   });
   terminal.buffer.onBufferChange(buffer => {
     // Alternate-screen applications redraw the viewport before xterm invokes
@@ -2342,8 +2355,7 @@ watch(
   () => props.visible,
   (visible) => {
     if (visible) {
-      clearTimeout(outputSettleTimer);
-      emit("attention", props.session.id, "clear");
+          emit("attention", props.session.id, "clear");
       resize();
     }
   },
@@ -2405,7 +2417,6 @@ onBeforeUnmount(() => {
   window.removeEventListener("pagehide", handlePageHide);
   window.removeEventListener("pageshow", handlePageShow);
   clearTimeout(reconnectTimer);
-  clearTimeout(outputSettleTimer);
   clearTimeout(resizeSettleTimer);
 	clearTimeout(resizeSocketTimer);
 	clearTimeout(historySendTimer);
@@ -2413,6 +2424,9 @@ onBeforeUnmount(() => {
 	clearTimeout(historyRefreshTimer);
   clearInterval(heartbeatTimer);
 	if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
+	if (streamOutputFrame !== undefined) clearTimeout(streamOutputFrame);
+	streamOutputFrame = undefined;
+	streamOutputQueue = [];
 	if (historyPositionFrame !== undefined)
 		cancelAnimationFrame(historyPositionFrame);
 	disposeHistoryTransitionSnapshot();
@@ -2454,7 +2468,7 @@ defineExpose({
         ><strong>{{ session.name }}</strong
         ><span>{{ statusLabel }}</span
         ><span
-          v-if="terminalLatency !== undefined"
+          v-if="terminalLatency !== undefined && latencyTone !== 'good'"
           class="terminal-latency"
           :class="latencyTone"
           title="终端网络往返延迟"
@@ -2554,7 +2568,7 @@ defineExpose({
       @click="resumeOutputFollow(true)"
     >
       <ArrowDown :size="14" />
-      <span>有新消息</span>
+      <span>{{ newOutputCount > 0 ? `有新输出（${newOutputCount}）` : '有新输出' }}</span>
     </button>
     <div v-if="!connected && statusMessage && !connectionRecoveryOpen" class="terminal-error">
       <strong>{{ statusLabel }}</strong
@@ -2633,7 +2647,23 @@ defineExpose({
 </style>
 
 <style scoped>
-.terminal-reconnect-strip { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--line); color: var(--muted); background: var(--surface); font-size: 11px; }
+.terminal-reconnect-strip {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 27px;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  font-size: 11px;
+}
 .terminal-reconnect-strip > span { flex: 1; min-width: 0; }
 .terminal-reconnect-strip button { border: 0; background: transparent; color: var(--accent); font: inherit; cursor: pointer; padding: 2px; }
 </style>

@@ -36,6 +36,8 @@ const firstRef = ref<any>(),
   secondRef = ref<any>(),
   terminalRef = ref<any>();
 let resizeFrame: number | undefined;
+let dragFrame: number | undefined;
+let cancelDrag: (() => void) | undefined;
 
 const session = computed(() => {
   const node = props.node;
@@ -91,6 +93,7 @@ function collectLeafIDs(node: PaneNode): string[] {
 function startResize(event: PointerEvent) {
   if (props.node.type !== "split") return;
   event.preventDefault();
+  cancelDrag?.();
   const split = props.node;
   const host = (event.currentTarget as HTMLElement).parentElement!;
   const rect = host.getBoundingClientRect();
@@ -99,24 +102,40 @@ function startResize(event: PointerEvent) {
     ? "gridTemplateColumns"
     : "gridTemplateRows";
   let nextRatio = split.ratio;
+  let pendingRatio = nextRatio;
+  const resizer = event.currentTarget as HTMLElement;
   document.body.classList.add("is-resizing-panes");
+  resizer.setPointerCapture?.(event.pointerId);
+  const applyRatio = () => {
+    dragFrame = undefined;
+    const first = `${pendingRatio}fr`;
+    const second = `${1 - pendingRatio}fr`;
+    host.style[styleProperty] = horizontal
+      ? `minmax(280px, ${first}) 9px minmax(280px, ${second})`
+      : `minmax(180px, ${first}) 9px minmax(180px, ${second})`;
+  };
   const move = (next: PointerEvent) => {
     const raw =
       horizontal
         ? (next.clientX - rect.left) / rect.width
         : (next.clientY - rect.top) / rect.height;
     nextRatio = Math.min(0.82, Math.max(0.18, raw));
-    const first = `${nextRatio}fr`;
-    const second = `${1 - nextRatio}fr`;
-    host.style[styleProperty] = horizontal
-      ? `minmax(280px, ${first}) 9px minmax(280px, ${second})`
-      : `minmax(180px, ${first}) 9px minmax(180px, ${second})`;
+    pendingRatio = nextRatio;
+    // Pointer events can arrive faster than the browser can paint. Keep the
+    // latest position, but perform at most one grid write per frame so the
+    // streaming terminal renderer does not compete with repeated reflows.
+    if (dragFrame === undefined) dragFrame = requestAnimationFrame(applyRatio);
   };
   const stop = () => {
     document.body.classList.remove("is-resizing-panes");
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", stop);
     window.removeEventListener("pointercancel", stop);
+    if (cancelDrag === stop) cancelDrag = undefined;
+    resizer.releasePointerCapture?.(event.pointerId);
+    if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
+    dragFrame = undefined;
+    applyRatio();
     if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     emit("ratio", split.id, nextRatio);
     // Keep the direct CSS value until Vue has committed the final ratio. This
@@ -126,6 +145,7 @@ function startResize(event: PointerEvent) {
       resizeFrame = requestAnimationFrame(resize);
     });
   };
+  cancelDrag = stop;
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", stop);
   window.addEventListener("pointercancel", stop);
@@ -140,7 +160,10 @@ function resize() {
   terminalRef.value?.resize?.();
 }
 onBeforeUnmount(() => {
+  cancelDrag?.();
+  document.body.classList.remove("is-resizing-panes");
   if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
+  if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
 });
 function sendKey(key: string) {
   if (props.node.type === "leaf") {

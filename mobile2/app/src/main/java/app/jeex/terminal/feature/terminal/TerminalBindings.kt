@@ -142,7 +142,22 @@ class TerminalBindings(private val context: Context) :
         onCopyModeChanged(copyMode)
     }
 
-    override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: RemoteTerminalSession?): Boolean = false
+    override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: RemoteTerminalSession?): Boolean {
+        // Preserve Ctrl+C as the terminal interrupt; desktop-style copy/paste
+        // uses Ctrl+Shift so external keyboards do not send accidental commands.
+        if (e == null || !e.isCtrlPressed || !e.isShiftPressed || e.isAltPressed || e.isMetaPressed) return false
+        return when (keyCode) {
+            KeyEvent.KEYCODE_C -> {
+                if (e.repeatCount == 0) copyToClipboard(view?.selectedText)
+                true
+            }
+            KeyEvent.KEYCODE_V -> {
+                if (e.repeatCount == 0) pasteClipboard()
+                true
+            }
+            else -> false
+        }
+    }
 
     override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
 

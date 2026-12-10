@@ -620,6 +620,14 @@ button {
   flex: 1;
   min-height: 0;
   padding: 0;
+  /* The terminal is a selectable text surface. Keep the I-beam over the
+     screen even when xterm's internal layers are the event target. */
+  cursor: text;
+}
+.terminal-canvas .xterm,
+.terminal-canvas .xterm-screen,
+.terminal-canvas .xterm-rows {
+  cursor: text;
 }
 .terminal-canvas .xterm {
   height: 100%;
@@ -1589,6 +1597,12 @@ button {
 .is-resizing-panes * {
   cursor: grabbing !important;
   user-select: none !important;
+}
+/* Pane geometry is updated once per paint while dragging. Keep each split in
+   its own compositing path so a streaming xterm repaint does not invalidate
+   the neighboring pane on every pointer event. */
+body.is-resizing-panes .split-node {
+  will-change: grid-template-columns, grid-template-rows;
 }
 .terminal-pane {
   transition:

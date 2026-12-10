@@ -126,6 +126,81 @@ class AiTaskMonitorProtocolTest {
     }
 
     @Test
+    fun identicalUpdatesAndReconnectSnapshotsDoNotRepostAnAlert() {
+        val state = AiTaskNotificationState()
+        val task = MonitorTask("s1", state = "awaiting_input", pendingTitle = "运行测试？")
+        state.observe(task)
+        assertTrue(state.shouldPost(task, false, null))
+        state.markPosted(task)
+        repeat(3) {
+            state.retainTasks(setOf(task.id))
+            state.observe(task)
+            assertFalse(state.shouldPost(task, false, null))
+        }
+        // Changes unrelated to notification content do not trigger an IPC update.
+        assertFalse(state.shouldPost(task.copy(directory = "/new/path"), false, null))
+        val changed = task.copy(pendingTitle = "允许部署？")
+        assertTrue(state.shouldPost(changed, false, null))
+        state.markPosted(changed)
+        assertFalse(state.shouldPost(changed, false, null))
+    }
+
+    @Test
+    fun muteAppliesOnlyUntilTheTaskLeavesItsCurrentState() {
+        val state = AiTaskNotificationState()
+        val waiting = MonitorTask("s1", state = "awaiting_input")
+        state.observe(waiting)
+        assertTrue(state.mute(waiting.id, waiting.state))
+        state.observe(waiting.copy(pendingTitle = "新提示"))
+        assertFalse(state.shouldPost(waiting, false, null))
+        state.observe(waiting.copy(state = "running"))
+        assertFalse(state.mute(waiting.id, waiting.state))
+        state.observe(waiting)
+        assertTrue(state.shouldPost(waiting, false, null))
+    }
+
+    @Test
+    fun aNewTurnCanNotifyCompletionAgainWithIdenticalContent() {
+        val state = AiTaskNotificationState()
+        val done = MonitorTask("s1", state = "idle", lastMessage = "完成")
+        state.observe(done)
+        state.markPosted(done)
+        assertFalse(state.shouldPost(done, false, null))
+        state.observe(done.copy(state = "running"))
+        assertFalse(state.shouldPost(done.copy(state = "running"), false, null))
+        state.observe(done)
+        assertTrue(state.shouldPost(done, false, null))
+    }
+
+    @Test
+    fun taskRemovalClearsMuteAndDeliveryHistoryWithoutAffectingOtherTasks() {
+        val state = AiTaskNotificationState()
+        val first = MonitorTask("Aa", state = "awaiting_input")
+        val second = first.copy(id = "BB")
+        assertEquals(first.id.hashCode(), second.id.hashCode())
+        state.observe(first)
+        state.observe(second)
+        state.markPosted(first)
+        assertTrue(state.shouldPost(second, false, null))
+        state.markPosted(second)
+        state.mute(first.id, first.state)
+        state.retainTasks(setOf(second.id))
+        state.observe(first)
+        assertTrue(state.shouldPost(first, false, null))
+        assertFalse(state.shouldPost(second, false, null))
+    }
+
+    @Test
+    fun foregroundSuppressionDoesNotConsumeAnUndeliveredAlert() {
+        val state = AiTaskNotificationState()
+        val waiting = MonitorTask("s1", state = "awaiting_input")
+        state.observe(waiting)
+        assertFalse(state.shouldPost(waiting, true, waiting.id))
+        assertTrue(state.shouldPost(waiting, false, waiting.id))
+        assertTrue(state.shouldPost(waiting, true, "s2"))
+    }
+
+    @Test
     fun turnDurationFormatting() {
         assertEquals("0 秒", formatAiTurnDuration(0))
         assertEquals("0 秒", formatAiTurnDuration(-5))

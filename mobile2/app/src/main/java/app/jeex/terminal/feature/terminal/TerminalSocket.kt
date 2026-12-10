@@ -2,6 +2,7 @@ package app.jeex.terminal.feature.terminal
 
 import android.util.Base64
 import android.util.Log
+import android.os.SystemClock
 import app.jeex.terminal.core.net.JeexApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -60,6 +61,7 @@ class TerminalSocket(
     @Volatile private var lastActivityAt = 0L
     @Volatile private var clientId = ""
     @Volatile private var controlled = false
+    @Volatile private var reconnectBlocked = false
 
     private var generation = 0
     private var streamId = ""
@@ -75,6 +77,7 @@ class TerminalSocket(
         this.cols = cols
         this.rows = rows
         stopped = false
+        reconnectBlocked = false
         attempt = 0
         open()
     }
@@ -86,11 +89,11 @@ class TerminalSocket(
      * stale socket immediately and resumes from [streamId]/[liveOffset].
      */
     fun ensureConnected(force: Boolean = false) {
-        if (stopped) return
+        if (stopped || reconnectBlocked) return
         val shouldReconnect = synchronized(this) {
             if (stopped) return
             val stale = connected && lastActivityAt > 0L &&
-                System.currentTimeMillis() - lastActivityAt > 15_000L
+                SystemClock.elapsedRealtime() - lastActivityAt > 15_000L
             force || (!connected && !connecting) || stale
         }
         if (shouldReconnect) {
@@ -191,7 +194,7 @@ class TerminalSocket(
         val currentGen: Int
         val previous: WebSocket?
         synchronized(this) {
-            if (stopped) return
+            if (stopped || reconnectBlocked) return
             pendingReconnect?.cancel(false)
             pendingReconnect = null
             generation += 1
@@ -226,21 +229,27 @@ class TerminalSocket(
                 }
                 connected = true
                 connecting = false
-                lastActivityAt = System.currentTimeMillis()
+                lastActivityAt = SystemClock.elapsedRealtime()
                 listener.onStatus("已连接")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (stopped || currentGen != generation) return
-                lastActivityAt = System.currentTimeMillis()
+                lastActivityAt = SystemClock.elapsedRealtime()
                 handle(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (stopped || currentGen != generation) return
+                if (stopped || reconnectBlocked || currentGen != generation) return
                 connected = false
                 connecting = false
                 Log.w("JeexTerminal", "terminal socket failed", t)
+                if (response?.code == 401 || response?.code == 403) {
+                    reconnectBlocked = true
+                    listener.onControlled(false)
+                    listener.onStatus("登录已失效或无访问权限，请返回后重新连接")
+                    return
+                }
                 if (response?.code == 409) {
                     listener.onStatus("正在恢复会话…")
                     listener.onNeedRestore()
@@ -250,8 +259,12 @@ class TerminalSocket(
                 scheduleReconnect()
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (stopped || currentGen != generation) return
+                if (stopped || reconnectBlocked || currentGen != generation) return
                 connected = false
                 connecting = false
                 listener.onStatus("连接已断开，正在重连…")
@@ -268,7 +281,7 @@ class TerminalSocket(
     }
 
     private fun scheduleReconnect() {
-        if (stopped) return
+        if (stopped || reconnectBlocked) return
         val delay = when (attempt) {
             0 -> 800L
             1 -> 1600L
@@ -375,6 +388,14 @@ class TerminalSocket(
                 requestControl(false)
             }
             "finished", "closed" -> {
+                reconnectBlocked = true
+                connected = false
+                controlled = false
+                synchronized(this) {
+                    pendingResize?.cancel(false)
+                    pendingReconnect?.cancel(false)
+                }
+                listener.onControlled(false)
                 listener.onFinished(obj.string("status"), obj.string("message"))
             }
             "history_state" -> {

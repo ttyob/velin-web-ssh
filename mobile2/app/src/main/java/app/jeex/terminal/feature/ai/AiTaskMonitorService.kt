@@ -8,10 +8,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -48,7 +50,6 @@ class AiTaskMonitorService : Service() {
         private const val ALERT_CHANNEL = "ai_task_alerts"
         private const val SERVICE_NOTIFICATION_ID = 8401
         private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
-        private const val PING_INTERVAL = 25_000L
         private const val IDLE_TICK = 60_000L
 
         fun start(context: Context) {
@@ -74,8 +75,9 @@ class AiTaskMonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val tasks = mutableMapOf<String, MonitorTask>()
-    private val muted = mutableMapOf<String, String>()
-    private val postedAlerts = mutableSetOf<Int>()
+    private val notificationState = AiTaskNotificationState()
+    private val postedAlerts = mutableSetOf<String>()
+    private var lastServiceText: String? = null
     private val api: JeexApi by lazy { JeexApi(AuthStore(this)) }
 
     private var socket: WebSocket? = null
@@ -89,18 +91,13 @@ class AiTaskMonitorService : Service() {
         if (!stopping) connect()
     }
 
-    private val pingRunnable = object : Runnable {
-        override fun run() {
-            if (stopping) return
-            socket?.send("""{"type":"ping"}""")
-            handler.postDelayed(this, PING_INTERVAL)
-        }
-    }
+    // JeexApi's OkHttp client already provides protocol-level ping/pong and
+    // detects dead sockets. A second application-level heartbeat adds no liveness.
 
     private val idleRunnable = object : Runnable {
         override fun run() {
             if (stopping) return
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (AppVisibility.foreground) {
                 backgroundSince = 0L
             } else {
@@ -127,7 +124,7 @@ class AiTaskMonitorService : Service() {
         stopping = false
         AiMonitorState.running.value = true
         AiMonitorState.error.value = null
-        lastEventAt = System.currentTimeMillis()
+        lastEventAt = SystemClock.elapsedRealtime()
         createChannels()
         if (!startForegroundCompat(serviceNotification("正在连接服务器…"))) {
             AiMonitorState.error.value = "系统不允许后台监控，请检查通知权限"
@@ -145,10 +142,7 @@ class AiTaskMonitorService : Service() {
                 shutdown()
                 return START_NOT_STICKY
             }
-            ACTION_MUTE -> {
-                muteTask(intent)
-                return START_STICKY
-            }
+            ACTION_MUTE -> muteTask(intent)
         }
         val auth = AuthStore(this)
         if (!auth.aiMonitorEnabled) {
@@ -203,8 +197,12 @@ class AiTaskMonitorService : Service() {
 
     private fun cancelAlerts() {
         val manager = NotificationManagerCompat.from(this)
-        postedAlerts.forEach { manager.cancel(it) }
+        postedAlerts.forEach { manager.cancel(it, 0) }
         postedAlerts.clear()
+    }
+
+    private fun cancelAlert(id: String) {
+        if (postedAlerts.remove(id)) NotificationManagerCompat.from(this).cancel(id, 0)
     }
 
     private fun createChannels() {
@@ -266,9 +264,10 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun updateServiceNotification(text: String) {
-        if (stopping) return
+        if (stopping || text == lastServiceText) return
         runCatching {
             NotificationManagerCompat.from(this).notify(SERVICE_NOTIFICATION_ID, serviceNotification(text))
+            lastServiceText = text
         }
     }
 
@@ -279,11 +278,12 @@ class AiTaskMonitorService : Service() {
             shutdown()
             return
         }
+        handler.removeCallbacks(reconnectRunnable)
         connecting = true
         val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 handler.post {
-                    if (stopping) {
+                    if (stopping || socket !== webSocket) {
                         webSocket.close(1000, "service stopped")
                         return@post
                     }
@@ -292,20 +292,18 @@ class AiTaskMonitorService : Service() {
                     attempt = 0
                     AiMonitorState.error.value = null
                     updateServiceNotification("已连接，等待任务状态")
-                    handler.removeCallbacks(pingRunnable)
-                    handler.postDelayed(pingRunnable, PING_INTERVAL)
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handler.post { handleFrame(text) }
+                handler.post { if (socket === webSocket) handleFrame(text) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 handler.post {
+                    if (socket !== webSocket) return@post
                     socket = null
                     connecting = false
-                    handler.removeCallbacks(pingRunnable)
                     if (stopping) return@post
                     if (response?.code == 401 || response?.code == 403) {
                         AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
@@ -317,11 +315,15 @@ class AiTaskMonitorService : Service() {
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 handler.post {
+                    if (socket !== webSocket) return@post
                     socket = null
                     connecting = false
-                    handler.removeCallbacks(pingRunnable)
                     if (!stopping) scheduleReconnect()
                 }
             }
@@ -349,9 +351,17 @@ class AiTaskMonitorService : Service() {
         if (stopping) return
         when (val frame = parseAiTaskFrame(json, text)) {
             is AiTaskFrame.Snapshot -> {
+                val next = frame.tasks.associateBy { it.id }
+                postedAlerts.toList().filter { id ->
+                    val task = next[id]
+                    task == null || tasks[id]?.state != task.state || aiTaskAlert(task.state) == null
+                }.forEach { cancelAlert(it) }
+                notificationState.retainTasks(next.keys)
+                // Identical reconnect snapshots are not new activity.
+                if (tasks != next) lastEventAt = SystemClock.elapsedRealtime()
                 tasks.clear()
-                frame.tasks.forEach { tasks[it.id] = it }
-                lastEventAt = System.currentTimeMillis()
+                tasks.putAll(next)
+                tasks.values.forEach { notificationState.observe(it) }
                 updateServiceNotification(serviceText())
                 // A task already waiting when the monitor starts is still worth
                 // one alert; old completions are not.
@@ -360,8 +370,12 @@ class AiTaskMonitorService : Service() {
             }
             is AiTaskFrame.Update -> {
                 val task = frame.task
+                if (tasks[task.id]?.state != task.state || aiTaskAlert(task.state) == null) {
+                    cancelAlert(task.id)
+                }
+                notificationState.observe(task)
+                if (tasks[task.id] != task) lastEventAt = SystemClock.elapsedRealtime()
                 tasks[task.id] = task
-                lastEventAt = System.currentTimeMillis()
                 updateServiceNotification(serviceText())
                 handleTransition(task, frame.previous)
             }
@@ -370,14 +384,7 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun handleTransition(task: MonitorTask, previous: String) {
-        if (task.state == "running" || task.state == "pending" || task.state == "error") {
-            // A new turn makes the previous completion/approval alert obsolete.
-            postedAlerts.remove(alertId(task.id))
-            NotificationManagerCompat.from(this).cancel(alertId(task.id))
-            return
-        }
         if (aiTaskAlert(task.state) == null) return
-        if (muted[task.id] != null && muted[task.id] != task.state) muted.remove(task.id)
         if (previous == task.state) {
             // Same state with a new approval prompt: refresh silently rather
             // than buzzing twice for one question.
@@ -388,27 +395,28 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun notifyAlert(task: MonitorTask) {
-        val allowed = shouldNotifyAiTask(
+        val allowed = notificationState.shouldPost(
+            task = task,
             appForeground = AppVisibility.foreground,
             visibleSessionId = AiVisibleSession.sessionId,
-            mutedState = muted[task.id],
-            task = task,
         )
         if (!allowed) return
         val title = aiTaskAlertTitle(task)
         val body = aiTaskAlertBody(task)
         val open = PendingIntent.getActivity(
             this,
-            alertId(task.id),
+            0,
             Intent(this, MainActivity::class.java)
+                .setData(taskIntentUri(task.id, "open"))
                 .putExtra(AiTaskNavigation.EXTRA_SESSION, task.id)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val mute = PendingIntent.getService(
             this,
-            alertId(task.id) + 1,
+            0,
             Intent(this, AiTaskMonitorService::class.java)
+                .setData(taskIntentUri(task.id, "mute/${task.state}"))
                 .setAction(ACTION_MUTE)
                 .putExtra(EXTRA_SESSION, task.id)
                 .putExtra(EXTRA_STATE, task.state),
@@ -418,7 +426,7 @@ class AiTaskMonitorService : Service() {
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL)
             .setSmallIcon(R.drawable.ic_ai_task)
             .setContentTitle(title)
-            .setContentText(where.ifBlank { body })
+            .setContentText(body.lineSequence().filter { it.isNotBlank() }.joinToString(" · "))
             .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { where }))
             .setContentIntent(open)
             .setAutoCancel(true)
@@ -429,17 +437,16 @@ class AiTaskMonitorService : Service() {
             .addAction(0, "静音本次", mute)
             .build()
         runCatching {
-            NotificationManagerCompat.from(this).notify(alertId(task.id), notification)
-            postedAlerts.add(alertId(task.id))
+            NotificationManagerCompat.from(this).notify(task.id, 0, notification)
+            postedAlerts.add(task.id)
+            notificationState.markPosted(task)
         }
     }
 
     private fun muteTask(intent: Intent) {
         val id = intent.getStringExtra(EXTRA_SESSION) ?: return
         val state = intent.getStringExtra(EXTRA_STATE) ?: return
-        muted[id] = state
-        postedAlerts.remove(alertId(id))
-        NotificationManagerCompat.from(this).cancel(alertId(id))
+        if (notificationState.mute(id, state)) cancelAlert(id)
     }
 
     private fun serviceText(): String {
@@ -453,7 +460,13 @@ class AiTaskMonitorService : Service() {
         }
     }
 
-    private fun alertId(sessionId: String): Int =
-        0x2000_0000 or (sessionId.hashCode() and 0x0FFF_FFFF)
+    // Extras are not part of PendingIntent identity. Use the complete session
+    // ID in encoded URI segments so even hash-colliding IDs open their own task.
+    private fun taskIntentUri(sessionId: String, action: String): Uri = Uri.Builder()
+        .scheme("jeex-ai-task")
+        .authority("notification")
+        .appendPath(sessionId)
+        .appendPath(action)
+        .build()
 }
 

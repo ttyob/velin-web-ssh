@@ -70,6 +70,46 @@ internal fun monitorTaskFrom(obj: JsonObject): MonitorTask? {
     )
 }
 
+/** Tracks notification episodes independently of repeated updates and reconnect snapshots. */
+internal class AiTaskNotificationState {
+    private data class Content(val state: String, val title: String, val body: String)
+
+    private val states = mutableMapOf<String, String>()
+    private val muted = mutableMapOf<String, String>()
+    private val posted = mutableMapOf<String, Content>()
+
+    fun observe(task: MonitorTask) {
+        if (states[task.id] != task.state) {
+            muted.remove(task.id)
+            posted.remove(task.id)
+        }
+        states[task.id] = task.state
+    }
+
+    fun retainTasks(ids: Set<String>) {
+        states.keys.retainAll(ids)
+        muted.keys.retainAll(ids)
+        posted.keys.retainAll(ids)
+    }
+
+    fun mute(id: String, state: String): Boolean {
+        // An action from an obsolete notification must not mute a newer state.
+        if (states[id] != state) return false
+        muted[id] = state
+        return true
+    }
+
+    fun shouldPost(task: MonitorTask, appForeground: Boolean, visibleSessionId: String?): Boolean =
+        shouldNotifyAiTask(appForeground, visibleSessionId, muted[task.id], task) &&
+            posted[task.id] != content(task)
+
+    fun markPosted(task: MonitorTask) {
+        posted[task.id] = content(task)
+    }
+
+    private fun content(task: MonitorTask) = Content(task.state, aiTaskAlertTitle(task), aiTaskAlertBody(task))
+}
+
 internal enum class AiTaskAlert { AWAITING, FINISHED, EXITED }
 
 internal fun aiTaskAlert(state: String): AiTaskAlert? = when (state) {

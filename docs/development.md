@@ -145,11 +145,13 @@ unset VELIN_SCREENSHOT_PASSWORD
 
 ## 发布
 
-[GitHub Actions](../.github/workflows/container.yml) 在 `main` 更新后执行测试、构建并验证 Windows 客户端，发布 Docker `edge` 镜像。推送 `v*` 版本标签后，执行测试、构建双架构 Docker 镜像及 fnOS 安装包、构建支持窗口 / 服务两种模式的 Windows 单 EXE，最后统一创建 GitHub Release 和校验文件。
+发布分成服务端与 Android 两条独立通道，互不覆盖版本号。
 
-正式镜像的 `latest` 跟随版本标签，发行版同时提供固定版本镜像地址。
+**服务端（`v*` 标签）**：[container.yml](../.github/workflows/container.yml) 在 `main` 更新后执行测试、构建并验证 Windows 客户端，发布 Docker `edge` 镜像。推送 `v*` 版本标签后，执行测试、构建双架构 Docker 镜像、构建支持窗口 / 服务两种模式的 Windows 单 EXE，创建 GitHub Release，并生成只包含 Windows EXE 的 `checksums.txt`。正式镜像的 `latest` 跟随版本标签；发布不再附带飞牛 `.fpk`，fnOS 包用 `packaging/fnos/build.sh` 按需手动构建。
 
-Android 客户端目前不在工作流内：发布时执行 `mobile2` 的 `assembleRelease`，把 `jeex-terminal-<版本>-release.apk` 和 `.sha256` 手动挂到对应 Release，并把 APK 的校验行合并进 `checksums.txt`。文件名必须带 `release`，应用内更新器优先挑含该词的 APK 资源。APK 用 `CN=Jeex Terminal` 正式证书签名，与历史调试签名不同，升级前要先卸载。
+**Android（`android-v*` 标签）**：[android.yml](../.github/workflows/android.yml) 运行 `mobile2` 单元测试并构建 `assembleRelease`，把 `jeex-terminal-<版本>-release.apk`、`.sha256` 与 `checksums.txt` 挂到独立的 `android-v<版本>` Release。版本号从标签注入 `JEEX_VERSION_NAME`，本地构建前先修改 `mobile2/app/build.gradle.kts` 里的默认值。CI 需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 四个 Secret，缺失时直接失败，不会发布调试签名包。
+
+服务端与 Android 的应用内更新各自只跟随自己的标签线：服务端读取 `v*` 发布并跳过 `android-v*`，Android 只挑 `android-v*`（旧版合并发布仍可回退识别）。APK 用 `CN=Jeex Terminal` 正式证书签名，与历史调试签名不同，升级前要先卸载。
 
 ## Android 客户端（mobile2）
 
@@ -160,7 +162,7 @@ cd mobile2
 ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 ```
 
-产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`（R8 混淆 + 资源压缩），交付副本和校验文件放在 `artifacts/android/`。签名从 `JEEX_KEY_PROPERTIES` 指向的属性文件读取，默认 `/root/velin-release/key.properties`（证书 `CN=Jeex Terminal`）；文件缺失时会退回调试签名，只适合本机验证。正式签名与调试签名不同，旧安装首次切换正式包要先卸载。验证 release 运行时可以先复制一份重新用调试证书签名安装，这样不影响已登录的数据。
+产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`（R8 混淆 + 资源压缩），交付副本和校验文件放在 `dist/android/`。签名从 `JEEX_KEY_PROPERTIES` 指向的属性文件读取，默认 `/root/velin-release/key.properties`（证书 `CN=Jeex Terminal`）；文件缺失时会退回调试签名，只适合本机验证。正式签名与调试签名不同，旧安装首次切换正式包要先卸载。验证 release 运行时可以先复制一份重新用调试证书签名安装，这样不影响已登录的数据。
 
 真机联调时 ADB 可能被 scrcpy-web 占用（默认 5037 看不到设备），改用 `ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 adb ...`。截图、日志和测试库副本留在 `artifacts/tmp/mobile2-terminal-crash/`。
 

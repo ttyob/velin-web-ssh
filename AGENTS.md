@@ -28,5 +28,6 @@
 - `make clean-tmp` / `make clean`：清理 `.tmp/` / `dist/`（永不触碰 `data/` 与 `.env`）
 
 ## 关键约定
+- 发布分两条线：服务端 `v*` 标签只发布 Docker 镜像与 Windows EXE；Android 用 `android-v*` 标签单独发布 APK。飞牛 `.fpk` 不再随版本发布，需要时执行 `packaging/fnos/build.sh` 本地构建。
 - 移动端与 Web 端向会话上传的图片/附件必须保存到 `<当前项目目录>/clipboard/clipboard-<ts>-<name>`，禁止写入系统 `/tmp`。
 - 远程执行辅助脚本或读取 SQLite（如 Codex 会话数据库）必须只读打开（`mode=ro`）并通过 `shellQuote` 安全传参，防止命令/SQL 注入。

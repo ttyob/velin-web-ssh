@@ -21,6 +21,9 @@ const val GITHUB_REPO = "ttyob/velin-web-ssh"
 const val GITHUB_RELEASES_PAGE = "https://github.com/$GITHUB_REPO/releases"
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=10"
 
+/** Android artifacts ship on their own `android-v<version>` tag line. */
+private const val ANDROID_TAG_PREFIX = "android-"
+
 @Serializable
 internal data class GitHubReleaseAsset(
     val name: String = "",
@@ -73,8 +76,15 @@ private val updateClient: OkHttpClient by lazy {
         .build()
 }
 
-internal fun normalizeVersion(raw: String): String =
-    raw.trim().removePrefix("v").removePrefix("V")
+internal fun normalizeVersion(raw: String): String {
+    val trimmed = raw.trim()
+    val withoutStream = if (trimmed.startsWith(ANDROID_TAG_PREFIX, ignoreCase = true)) {
+        trimmed.substring(ANDROID_TAG_PREFIX.length)
+    } else {
+        trimmed
+    }
+    return withoutStream.removePrefix("v").removePrefix("V")
+}
 
 /**
  * Compares two semantic version strings (e.g. "0.1.0" vs "v0.3.76").
@@ -105,8 +115,11 @@ internal fun selectBestRelease(
     val stable = releases.filter { !it.draft && !it.prerelease && it.tagName.isNotBlank() }
     if (stable.isEmpty()) return null
 
-    // Prefer the newest stable release that actually attaches an APK; otherwise fall back to the newest release.
-    val chosen = stable.firstOrNull { pickApkAsset(it.assets) != null } ?: stable.first()
+    // Android has its own release line; fall back to any release carrying an APK so
+    // older combined releases keep working, then to the newest release.
+    val chosen = stable.firstOrNull { isAndroidRelease(it) }
+        ?: stable.firstOrNull { pickApkAsset(it.assets) != null }
+        ?: stable.first()
     val apk = pickApkAsset(chosen.assets)
     val latest = normalizeVersion(chosen.tagName)
     val current = normalizeVersion(currentVersion)
@@ -125,6 +138,10 @@ internal fun selectBestRelease(
         hasUpdate = hasUpdate,
     )
 }
+
+private fun isAndroidRelease(release: GitHubReleaseDto): Boolean =
+    release.tagName.startsWith(ANDROID_TAG_PREFIX, ignoreCase = true) &&
+        pickApkAsset(release.assets) != null
 
 internal fun pickApkAsset(assets: List<GitHubReleaseAsset>): GitHubReleaseAsset? {
     val apks = assets.filter { asset ->

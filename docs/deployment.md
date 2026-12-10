@@ -83,18 +83,18 @@ docker compose run --rm --no-deps \
 
 ## 下载发行版
 
-[Releases](https://github.com/ttyob/velin-web-ssh/releases) 提供飞牛 fnOS 安装包、Windows 单 EXE 及校验文件：
+服务端 Releases（`v*` 标签）提供 Windows 单 EXE 及校验文件，不再附带飞牛 `.fpk` 与 Android APK：
 
-- `velin-web-ssh-fnos-native-amd64-<版本号>.fpk`
-- `velin-web-ssh-fnos-native-arm64-<版本号>.fpk`
 - `velin-web-ssh-windows-gui-amd64-v<版本号>.exe`
 - `checksums.txt`
 
-Docker 镜像发布到 `ghcr.io/ttyob/velin-web-ssh`，支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` 版本标签后，工作流会完成测试、Docker 镜像推送、飞牛安装包和 Windows 单 EXE 构建，再统一发布 GitHub Release。发布说明提供对应版本的 Docker 镜像地址；`latest` 跟随版本标签，`main` 分支构建发布为 `edge`。
+Android 客户端在独立的 `android-v*` 标签发布，可在 [Releases 的 Android 版本](https://github.com/ttyob/velin-web-ssh/releases?q=android-v)下载 `jeex-terminal-<版本号>-release.apk`、`.sha256` 与 `checksums.txt`。
+
+Docker 镜像发布到 `ghcr.io/ttyob/velin-web-ssh`，支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` 版本标签后，工作流会完成测试、Docker 镜像推送和 Windows 单 EXE 构建，再统一发布 GitHub Release。发布说明提供对应版本的 Docker 镜像地址；`latest` 跟随版本标签，`main` 分支构建发布为 `edge`。
 
 ## 飞牛 fnOS 原生应用包
 
-仓库提供不依赖 Docker 的飞牛 fnOS `.fpk` 原生应用包。包内直接运行 Jeex Terminal Go 服务和 guacd，数据保存到 fnOS 应用数据目录，不影响现有 Compose 部署。升级请在飞牛应用中心安装新 `.fpk`，由应用中心执行停服、替换和启动流程：
+仓库提供不依赖 Docker 的飞牛 fnOS `.fpk` 原生应用包，但该包已不再随版本自动发布，需要时按下面的命令自行构建。包内直接运行 Jeex Terminal Go 服务和 guacd，数据保存到 fnOS 应用数据目录，不影响现有 Compose 部署。升级请在飞牛应用中心安装新 `.fpk`，由应用中心执行停服、替换和启动流程：
 
 ```bash
 packaging/fnos/build.sh

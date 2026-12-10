@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh
 
 安装完成后会显示访问地址和初始管理员账号、密码。默认端口 **8377**，首次登录需修改密码。
 
-管理员可在「设置 → 版本更新」中检查并一键升级。Docker 安装版、Windows 桌面版与 Android 客户端均支持应用内更新；Windows 会校验下载文件并在启动失败时恢复旧程序。首次升级到包含更新器的 Windows 版本仍需手动下载安装。飞牛 fnOS 请通过应用中心升级 `.fpk`。
+管理员可在「设置 → 版本更新」中检查并一键升级。Docker 安装版、Windows 桌面版与 Android 客户端均支持应用内更新；Windows 会校验下载文件并在启动失败时恢复旧程序。首次升级到包含更新器的 Windows 版本仍需手动下载安装。飞牛 fnOS 原生包不再随版本发布，需要时按 [fnOS 打包说明](packaging/fnos/README.md)自行构建，再通过应用中心安装。
 
 也可以使用命令升级（默认 root 安装目录）：
 
@@ -73,11 +73,12 @@ curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh
 | 平台 | 获取方式 | 说明 |
 | --- | --- | --- |
 | **Docker Web** | [容器镜像](https://github.com/ttyob/velin-web-ssh/pkgs/container/velin-web-ssh) | `amd64` / `arm64`，浏览器访问 |
-| **飞牛 fnOS** | [下载 `.fpk`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 原生应用，NAS 无需安装 Docker |
 | **Windows** | [下载 `.exe`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 启动时选择窗口 / 服务模式，需要 WebView2 Runtime |
-| **Android** | [下载 `.apk`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 原生客户端（Android 8.0+），支持终端、AI 对话、文件管理与内网 Web 代理，可在设置中检查更新 |
+| **Android** | [下载 `.apk`](https://github.com/ttyob/velin-web-ssh/releases?q=android-v) | 独立发布（`android-v*` 标签），原生客户端（Android 8.0+），支持终端、AI 对话、文件管理与内网 Web 代理，可在设置中检查更新 |
 
 Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:latest`。固定版本可使用对应版本标签，开发构建使用 `edge`。
+
+飞牛 fnOS 的 `.fpk` 已从自动发布中移除，需要时自行执行 `packaging/fnos/build.sh` 构建。
 
 ## 文档
 

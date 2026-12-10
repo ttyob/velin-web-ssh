@@ -1,4 +1,4 @@
-name: Build and publish Docker, fnOS and Windows
+name: Build and publish Docker and Windows
 
 on:
   push:
@@ -161,44 +161,9 @@ jobs:
           path: release/velin-web-ssh-windows-gui-amd64-*.exe
           if-no-files-found: error
 
-  fnos-package:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.27.3"
-          cache: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "18.20.4"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build frontend
-        working-directory: web
-        run: |
-          npm ci
-          npm run build
-      - name: Build fnOS application package
-        env:
-          VELIN_FNOS_VERSION: ${{ github.ref_name }}
-          VELIN_FNOS_ARCH: ${{ matrix.arch }}
-        run: packaging/fnos/build.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: velin-web-ssh-fnos-package-${{ matrix.arch }}
-          path: dist/fnos/velin-web-ssh-fnos-native-*.fpk
-          if-no-files-found: error
-
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, publish, fnos-package, windows-desktop]
+    needs: [test, publish, windows-desktop]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -207,17 +172,12 @@ jobs:
         with:
           name: velin-web-ssh-windows-desktop-release
           path: release
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: velin-web-ssh-fnos-package-*
-          path: release
-          merge-multiple: true
       - name: Generate release checksums
         shell: bash
         run: |
           set -euo pipefail
           cd release
-          sha256sum velin-web-ssh-fnos-native-*.fpk velin-web-ssh-windows-gui-amd64-*.exe > checksums.txt
+          sha256sum velin-web-ssh-windows-gui-amd64-*.exe > checksums.txt
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -226,12 +186,9 @@ jobs:
           body: |
             Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:${{ github.ref_name }}`，支持 `linux/amd64` 和 `linux/arm64`。
 
-            飞牛 fnOS 原生应用：下载对应架构的 `.fpk` 安装包，使用 `checksums.txt` 校验文件完整性。
-
             Windows x64：下载 `windows-gui` EXE，启动时选择窗口模式或服务模式。管理员可在设置中一键更新；程序会校验 EXE 并在启动失败时回滚。请将 EXE 放在当前用户可写的目录。服务模式保留小型管理窗口，支持服务启停、开机自启和密码管理；浏览器默认访问 `http://127.0.0.1:8377`。网页资源已内嵌，需要 WebView2 Runtime。
 
-            Android 原生客户端：下载 `jeex-terminal-*-release.apk`（Android 8.0+），使用 `checksums.txt` 校验文件完整性；安装后可在「设置 → 检查更新」直接获取后续版本。正式版使用 `CN=Jeex Terminal` 证书签名，从调试签名版切换时需先卸载旧包。
+            Android 原生客户端单独发布，安装包与校验文件在 `android-v*` 标签的 Release 中；安装后可在「设置 → 检查更新」直接获取后续版本。
           files: |
-            release/velin-web-ssh-fnos-native-*.fpk
             release/velin-web-ssh-windows-gui-amd64-*.exe
             release/checksums.txt

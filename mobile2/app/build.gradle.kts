@@ -13,10 +13,10 @@ if (keystoreFile.exists()) {
     keystoreFile.inputStream().use { keystoreProperties.load(it) }
 }
 
-// The APK ships from the same release as the server, so its version tracks the
-// Git tag (v0.3.86 -> 0.3.86). The in-app updater compares this value with the
-// newest release tag, so the two must stay in step.
-val appVersionName = "0.3.86"
+// Android ships on its own `android-v*` release line, independent of server
+// releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
+// fall back to the value below, so bump it before tagging.
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.3.86"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }

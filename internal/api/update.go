@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,9 @@ import (
 )
 
 const (
-	defaultReleaseURL = "https://api.github.com/repos/" + version.Repository + "/releases/latest"
+	// 安卓客户端走独立的 android-v* 标签线，服务端自更新只认 v* 服务端发布，
+	// 因此这里读取发布列表并按标签过滤，不能再依赖 /releases/latest。
+	defaultReleaseURL = "https://api.github.com/repos/" + version.Repository + "/releases?per_page=30"
 	updateCacheTTL    = 15 * time.Minute
 )
 
@@ -35,6 +38,8 @@ type githubRelease struct {
 	Name        string `json:"name"`
 	HTMLURL     string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
 }
 
 type updateInfo struct {
@@ -130,6 +135,50 @@ func compareReleaseVersions(left, right releaseVersion) int {
 	return 1
 }
 
+var errNoServerRelease = errors.New("发布列表中没有服务端版本")
+
+// decodeReleasePayload 接受发布列表（当前默认接口）或单个 release 对象，
+// 兼容仍指向旧版 /releases/latest 的自定义端点。
+func decodeReleasePayload(reader io.Reader) (githubRelease, error) {
+	payload, err := io.ReadAll(reader)
+	if err != nil {
+		return githubRelease{}, fmt.Errorf("解析 GitHub release 失败: %w", err)
+	}
+	trimmed := bytes.TrimSpace(payload)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		var releases []githubRelease
+		if err := json.Unmarshal(trimmed, &releases); err != nil {
+			return githubRelease{}, fmt.Errorf("解析 GitHub release 失败: %w", err)
+		}
+		var best githubRelease
+		var bestVersion releaseVersion
+		found := false
+		for _, release := range releases {
+			if release.Draft || release.Prerelease || !validReleaseImageTag(release.TagName) {
+				continue
+			}
+			version, ok := parseReleaseVersion(release.TagName)
+			if !ok {
+				continue
+			}
+			if !found || compareReleaseVersions(version, bestVersion) > 0 {
+				best = release
+				bestVersion = version
+				found = true
+			}
+		}
+		if found {
+			return best, nil
+		}
+		return githubRelease{}, errNoServerRelease
+	}
+	var release githubRelease
+	if err := json.Unmarshal(trimmed, &release); err != nil {
+		return githubRelease{}, fmt.Errorf("解析 GitHub release 失败: %w", err)
+	}
+	return release, nil
+}
+
 func fetchLatestRelease(ctx context.Context, client *http.Client, endpoint, current string) (updateInfo, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -145,9 +194,9 @@ func fetchLatestRelease(ctx context.Context, client *http.Client, endpoint, curr
 	if response.StatusCode != http.StatusOK {
 		return updateInfo{}, fmt.Errorf("GitHub 返回 HTTP %d", response.StatusCode)
 	}
-	var release githubRelease
-	if err := json.NewDecoder(io.LimitReader(response.Body, 256*1024)).Decode(&release); err != nil {
-		return updateInfo{}, fmt.Errorf("解析 GitHub release 失败: %w", err)
+	release, err := decodeReleasePayload(io.LimitReader(response.Body, 512*1024))
+	if err != nil {
+		return updateInfo{}, err
 	}
 	latest, ok := parseReleaseVersion(release.TagName)
 	if !ok || !validReleaseImageTag(release.TagName) {

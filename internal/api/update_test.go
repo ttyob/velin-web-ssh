@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ttyob/velin-web-ssh/internal/config"
@@ -66,6 +68,46 @@ func TestFetchLatestRelease(t *testing.T) {
 	}
 	if !got.VersionKnown || !got.UpdateAvailable || got.LatestVersion != "v0.3.36" || got.ReleaseURL == "" {
 		t.Fatalf("unexpected update result: %+v", got)
+	}
+}
+
+func TestFetchLatestReleaseSkipsAndroidReleases(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"tag_name":"android-v0.3.90","html_url":"https://github.com/ttyob/velin-web-ssh/releases/tag/android-v0.3.90"},{"tag_name":"v0.3.86","name":"v0.3.86","html_url":"https://github.com/ttyob/velin-web-ssh/releases/tag/v0.3.86"}]`))
+	}))
+	defer server.Close()
+
+	got, err := fetchLatestRelease(context.Background(), server.Client(), server.URL, "v0.3.85")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LatestVersion != "v0.3.86" || !got.UpdateAvailable {
+		t.Fatalf("unexpected update result: %+v", got)
+	}
+}
+
+func TestDecodeReleasePayloadRejectsAndroidOnlyList(t *testing.T) {
+	_, err := decodeReleasePayload(strings.NewReader(`[{"tag_name":"android-v0.3.90"}]`))
+	if !errors.Is(err, errNoServerRelease) {
+		t.Fatalf("err = %v, want errNoServerRelease", err)
+	}
+}
+
+func TestDecodeReleasePayloadPicksHighestStableVersion(t *testing.T) {
+	payload := `[
+		{"tag_name":"v0.3.85","html_url":"https://github.com/ttyob/velin-web-ssh/releases/tag/v0.3.85"},
+		{"tag_name":"v0.3.90-beta.1","prerelease":true},
+		{"tag_name":"android-v0.4.1"},
+		{"tag_name":"v0.3.88","draft":true},
+		{"tag_name":"v0.3.87","html_url":"https://github.com/ttyob/velin-web-ssh/releases/tag/v0.3.87"}
+	]`
+	release, err := decodeReleasePayload(strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release.TagName != "v0.3.87" {
+		t.Fatalf("tag = %q, want v0.3.87", release.TagName)
 	}
 }
 

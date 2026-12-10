@@ -145,13 +145,11 @@ unset VELIN_SCREENSHOT_PASSWORD
 
 ## 发布
 
-发布分成服务端与 Android 两条独立通道，互不覆盖版本号。
+发布分成服务端 `v*` 与 Android `android-v*` 两条独立通道，互不覆盖版本号。完整流程、标签约定、签名密钥、发布后校验与旧版本清理见 [发布流程](release.md)。开发侧只需要记住三点：
 
-**服务端（`v*` 标签）**：[container.yml](../.github/workflows/container.yml) 在 `main` 更新后执行测试、构建并验证 Windows 客户端，发布 Docker `edge` 镜像。推送 `v*` 版本标签后，执行测试、构建双架构 Docker 镜像、构建支持窗口 / 服务两种模式的 Windows 单 EXE，创建 GitHub Release，并生成只包含 Windows EXE 的 `checksums.txt`。正式镜像的 `latest` 跟随版本标签；发布不再附带飞牛 `.fpk`，fnOS 包用 `packaging/fnos/build.sh` 按需手动构建。
-
-**Android（`android-v*` 标签）**：[android.yml](../.github/workflows/android.yml) 运行 `mobile2` 单元测试并构建 `assembleRelease`，把 `jeex-terminal-<版本>-release.apk`、`.sha256` 与 `checksums.txt` 挂到独立的 `android-v<版本>` Release。版本号从标签注入 `JEEX_VERSION_NAME`，本地构建前先修改 `mobile2/app/build.gradle.kts` 里的默认值。CI 需要 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 四个 Secret，缺失时直接失败，不会发布调试签名包。
-
-服务端与 Android 的应用内更新各自只跟随自己的标签线：服务端读取 `v*` 发布并跳过 `android-v*`，Android 只挑 `android-v*`（旧版合并发布仍可回退识别）。APK 用 `CN=Jeex Terminal` 正式证书签名，与历史调试签名不同，升级前要先卸载。
+- 服务端 `v*` 只发布 Docker 镜像与 Windows EXE，`checksums.txt` 里也只有 EXE；飞牛 `.fpk` 不再随版本发布，需要时执行 `packaging/fnos/build.sh` 本地构建后手动分发。
+- Android 用 `android-v*` 单独发布，版本号由标签经 `JEEX_VERSION_NAME` 注入，签名密钥来自仓库 Secrets。
+- 两条线的应用内更新各自只跟随自己的标签线：服务端跳过 `android-v*`，Android 优先 `android-v*`。
 
 ## Android 客户端（mobile2）
 

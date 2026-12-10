@@ -2,7 +2,7 @@
 
 本文档记录 Jeex Terminal 各版本的主要功能演进、修复内容与升级提示。完整安装包与校验文件请前往 [GitHub Releases](https://github.com/ttyob/velin-web-ssh/releases)。
 
-发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。
+发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
 ## v0.3.84
 

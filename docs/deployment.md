@@ -90,6 +90,8 @@ docker compose run --rm --no-deps \
 
 Android 客户端在独立的 `android-v*` 标签发布，可在 [Releases 的 Android 版本](https://github.com/ttyob/velin-web-ssh/releases?q=android-v)下载 `jeex-terminal-<版本号>-release.apk`、`.sha256` 与 `checksums.txt`。
 
+标签命名、签名密钥与发布后校验见[发布流程](release.md)。
+
 Docker 镜像发布到 `ghcr.io/ttyob/velin-web-ssh`，支持 `linux/amd64` 和 `linux/arm64`。推送 `v*` 版本标签后，工作流会完成测试、Docker 镜像推送和 Windows 单 EXE 构建，再统一发布 GitHub Release。发布说明提供对应版本的 Docker 镜像地址；`latest` 跟随版本标签，`main` 分支构建发布为 `edge`。
 
 ## 飞牛 fnOS 原生应用包

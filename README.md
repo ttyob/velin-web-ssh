@@ -46,7 +46,7 @@
 | **运维扩展** | Telegram 会话进度、需求回复、状态通知与项目文件传输（按用户授权），可选 AI Agent 与专用代理 |
 | **AI CLI 对话与托管** | 支持 Claude Code / Codex / Antigravity CLI 会话绑定与一键启动，实时流式对话、Markdown 渲染、思考过程拆分、工具调用展示、Token/费用统计、模型切换、终端审批交互，以及服务端任务中心与状态通知 |
 | **原生 Android 客户端** | 基于 Kotlin + Jetpack Compose，支持原生 SSH 终端（CJK 字符与 tmux 滚动）、AI CLI 实时对话、SFTP 文件管理与代码编辑、内网 Web 代理浏览器、主机监控、应用锁与应用内更新 |
-| **安全与备份** | TOTP 两步验证、PIN / 生物识别锁屏、主机指纹校验、加密备份，Docker / Windows / fnOS / Android 均支持便捷升级 |
+| **安全与备份** | TOTP 两步验证、PIN / 生物识别锁屏、主机指纹校验、加密备份，Docker / Windows / Android 支持应用内升级，fnOS 通过应用中心安装自建包 |
 
 ## 快速安装
 
@@ -85,6 +85,7 @@ Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:latest`。固定版本可使用对�
 - [更新日志 / 发布说明](CHANGELOG.md)：各版本核心变更与升级提示
 - [安装与配置](docs/deployment.md)：Docker / fnOS / Windows、环境变量、密码重置与备份
 - [开发与构建](docs/development.md)：本地开发、测试、打包与发布
+ - [发布流程](docs/release.md)：标签约定、产物清单、签名密钥与发布后校验
 - [Telegram 配置与使用](docs/telegram-bot-development.md)
 - [fnOS 打包说明](packaging/fnos/README.md)
 - [问题反馈](https://github.com/ttyob/velin-web-ssh/issues)

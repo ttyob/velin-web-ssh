@@ -89,6 +89,22 @@ export function createRemoteGit(hostID: string) {
   function command(repository: string, args: string, signal?: AbortSignal) {
     return execute(`git --no-optional-locks -C ${shellQuote(repository)} --literal-pathspecs ${args}`, signal);
   }
+  async function commandPaths(repository: string, args: string, paths: string[]) {
+    const prefix = `git --no-optional-locks -C ${shellQuote(repository)} --literal-pathspecs ${args} -- `;
+    const encoder = new TextEncoder(), limit = 5800, batches: string[][] = [];
+    let batch: string[] = [], bytes = encoder.encode(prefix).length;
+    for (const path of new Set(paths)) {
+      if (!path || path.includes('\0')) throw new Error('Git 文件路径无效');
+      const quoted = shellQuote(path), size = encoder.encode(quoted).length + 1;
+      if (encoder.encode(prefix).length + size > limit) throw new Error('Git 文件路径过长，无法批量处理');
+      if (bytes + size > limit) { batches.push(batch); batch = []; bytes = encoder.encode(prefix).length; }
+      batch.push(quoted); bytes += size;
+    }
+    if (batch.length) batches.push(batch);
+    const output: string[] = [];
+    for (const paths of batches) output.push(await command(repository, `${args} -- ${paths.join(' ')}`));
+    return output.join('\n');
+  }
   return {
     async connect() {
       const status = await api<AgentStatus>(base);
@@ -116,6 +132,14 @@ export function createRemoteGit(hostID: string) {
     resolveMerge: (repository: string, input: { path: string; resolution: "content" | "ours" | "theirs" | "delete"; content?: string; expectedVersion?: string; expectedStages: GitMergeStages; expectedFingerprint?: string }) => api<{ ok: boolean }>(`${base}/git-merge/resolve`, { method: "POST", body: json({ repository, ...input }) }),
     fileInfo: (repository: string, path: string, revision: "HEAD" | "0") => api<DiffFileInfo>(`${base}/git-text?${new URLSearchParams({ repository, path, revision, mode: "info" })}`),
     imageURL: (repository: string, path: string, revision: "HEAD" | "0") => `${base}/git-text?${new URLSearchParams({ repository, path, revision, mode: "image" })}`,
+    stagePaths: (root: string, paths: string[]) => commandPaths(root, 'add', paths),
+    async unstagePaths(root: string, paths: string[], restoreSupported = true) {
+      if (!paths.length) return '';
+      try { await command(root, 'rev-parse --verify HEAD'); }
+      catch { return commandPaths(root, 'rm -r --cached', paths); }
+      return commandPaths(root, restoreSupported ? 'restore --staged' : 'reset HEAD', paths);
+    },
+    restoreWorktreePaths: (root: string, paths: string[], restoreSupported = true) => commandPaths(root, restoreSupported ? 'restore --worktree' : 'checkout', paths),
     stage: (root: string, path?: string) => command(root, path ? `add -- ${shellQuote(path)}` : "add -A"),
     async unstage(root: string, path?: string) {
       const spec = path ? shellQuote(path) : ".";

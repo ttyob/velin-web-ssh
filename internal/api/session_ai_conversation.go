@@ -324,7 +324,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		}
 		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
 		if errors.Is(err, errAITranscriptPending) {
-			writeAIPendingStream(w, cli, label, directory)
+			writeAIPendingStreamOrHistoryReset(w, r, cli, label, directory)
 			return
 		}
 		if err != nil {
@@ -332,15 +332,37 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	messages, transcriptPath, turnState, err := readAICLITranscript(ctx, sftpClient, cli, directory, scope, record, lines, processRecord)
+	snapshot, err := readAICLITranscriptSnapshot(ctx, sftpClient, cli, directory, scope, record, lines, processRecord)
 	if errors.Is(err, errAITranscriptPending) {
-		writeAIPendingStream(w, cli, label, directory)
+		writeAIPendingStreamOrHistoryReset(w, r, cli, label, directory)
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 		return
 	}
+	if before := strings.TrimSpace(r.URL.Query().Get("before")); before != "" {
+		if len(before) > 8192 {
+			writeError(w, http.StatusBadRequest, "invalid_ai_history_cursor", "历史分页游标无效")
+			return
+		}
+		if !aiHistorySourceMatches(r, snapshot) {
+			writeError(w, http.StatusConflict, "ai_history_reset", "会话记录已更新，请重新同步后加载历史")
+			return
+		}
+		page, pageErr := readAITranscriptHistory(ctx, sftpClient, snapshot.Path, cli, before, scope)
+		if errors.Is(pageErr, errAIHistoryReset) || (pageErr == nil && page.Generation != snapshot.Generation) {
+			writeError(w, http.StatusConflict, "ai_history_reset", "会话记录已更新，请重新同步后加载历史")
+			return
+		}
+		if pageErr != nil {
+			writeError(w, http.StatusBadGateway, "ai_history_unavailable", "读取更早消息失败，请重试")
+			return
+		}
+		writeAITranscriptHistoryPage(w, r, page)
+		return
+	}
+	messages, transcriptPath, turnState := snapshot.Messages, snapshot.Path, snapshot.State
 	activity, activityErr := readAITranscriptActivity(sftpClient, transcriptPath, cli, scope)
 	if activityErr != nil {
 		activity = aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
@@ -348,29 +370,57 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	messages = filterFinalAITranscriptMessages(messages, activity)
 	activityVersion := activitySignature(activity)
 	turnState = aiLiveTurnState(ctx, live, cli, turnState)
-	since := strings.TrimSpace(r.URL.Query().Get("since"))
-	signature := transcriptSignature(messages)
-	sameRecord := record == filepath.Base(transcriptPath)
-	changed := signature != since || !sameRecord
 	response := map[string]any{
-		"changed": changed, "signature": signature, "cli": cli,
-		"replace": false,
-		"label":   label, "directory": directory, "count": len(messages),
-		"record": filepath.Base(transcriptPath), "turnState": turnState.String(),
-		"activitySignature": activityVersion,
+		"cli": cli, "label": label, "directory": directory,
+		"turnState": turnState.String(), "activitySignature": activityVersion,
 	}
 	if activityVersion != strings.TrimSpace(r.URL.Query().Get("activitySince")) {
 		response["activity"] = activity.Activities
 	}
-	if usage, usageErr := readAISessionUsage(sftpClient, transcriptPath, cli, scope); usageErr == nil && usage.TotalTokens > 0 {
-		response["usage"] = usage
+	if !snapshot.CatchingUp {
+		if usage, usageErr := readAISessionUsage(sftpClient, transcriptPath, cli, scope); usageErr == nil && usage.TotalTokens > 0 {
+			response["usage"] = usage
+		}
 	}
+	writeAITranscriptStream(w, r, messages, transcriptPath, response, snapshot)
+}
+
+// writeAITranscriptStream applies the HTTP cursor contract to the visible history.
+func writeAITranscriptStream(w http.ResponseWriter, r *http.Request, messages []aiTranscriptMessage, transcriptPath string, response map[string]any, windows ...aiTranscriptSnapshot) {
+	if messages == nil {
+		messages = []aiTranscriptMessage{}
+	}
+	since := strings.TrimSpace(r.URL.Query().Get("since"))
+	signature := transcriptSignature(messages)
+	record := filepath.Base(transcriptPath)
+	sameRecord := strings.TrimSpace(r.URL.Query().Get("record")) == record
+	changed := signature != since || !sameRecord
+	generation := strings.TrimSpace(r.URL.Query().Get("generation"))
+	if len(windows) > 0 {
+		addAITranscriptWindow(response, windows[0])
+		changed = changed || generation != windows[0].Generation
+	}
+	response["changed"], response["signature"] = changed, signature
+	response["record"], response["count"], response["replace"] = record, len(messages), false
 	// The client keeps its own history, so an unchanged transcript is
 	// acknowledged without resending it on every poll.
 	if changed {
 		after := strings.TrimSpace(r.URL.Query().Get("after"))
-		response["replace"] = !aiTranscriptCanAppend(messages, after, since, sameRecord)
-		response["messages"] = aiTranscriptDelta(messages, after, since, sameRecord)
+		canAppend := aiTranscriptCanAppend(messages, after, since, sameRecord)
+		if len(windows) > 0 {
+			scope := aiTranscriptReplaceScope(windows[0], generation, sameRecord || strings.TrimSpace(r.URL.Query().Get("record")) == "")
+			response["replaceScope"] = scope
+			if scope == "all" {
+				canAppend = false
+				response["resetReason"] = "source_changed"
+			}
+		}
+		response["replace"] = !canAppend
+		if canAppend {
+			response["messages"] = aiTranscriptDelta(messages, after, since, true)
+		} else {
+			response["messages"] = messages
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -382,7 +432,8 @@ func writeAIPendingStream(w http.ResponseWriter, cli, label, directory string) {
 	empty := aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changed": true, "signature": transcriptSignature(nil), "cli": cli,
-		"replace": true, "pending": true,
+		"replace": true, "replaceScope": "all", "pending": true,
+		"generation": "", "historyCursor": "", "hasMoreHistory": false, "catchingUp": false,
 		"label": label, "directory": directory, "count": 0, "record": "",
 		"turnState": aiTurnIdle.String(), "activitySignature": activitySignature(empty),
 		"messages": []aiTranscriptMessage{}, "activity": []aiTranscriptActivity{},
@@ -422,12 +473,15 @@ func transcriptSignature(messages []aiTranscriptMessage) string {
 	for _, message := range messages {
 		_, _ = io.WriteString(hash, message.ID)
 		_, _ = io.WriteString(hash, "\x00")
+		_, _ = io.WriteString(hash, message.Role)
+		_, _ = io.WriteString(hash, "\x00")
 		_, _ = io.WriteString(hash, message.Content)
 		_, _ = io.WriteString(hash, "\x00")
 		_, _ = io.WriteString(hash, message.Timestamp)
 		_, _ = io.WriteString(hash, "\x00")
 		_, _ = io.WriteString(hash, message.Model)
 		_, _ = io.WriteString(hash, "\x00"+strconv.Itoa(message.Tokens)+"\x00")
+		_, _ = io.WriteString(hash, strconv.FormatInt(message.SourceOffset, 10)+"\x00")
 	}
 	return strconv.FormatUint(hash.Sum64(), 10)
 }

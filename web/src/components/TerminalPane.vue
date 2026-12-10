@@ -33,7 +33,7 @@ import { detectTuiScrollMetrics, type DetectedTuiScroll } from "../terminalAppSc
 import { terminalClipboardFiles, terminalFileReference, terminalUploadName } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
 import { normalizeTerminalSelection, attachScrollingSelection } from "../terminalSelection";
-import { createTerminalLinkProvider } from "../terminalLinks";
+import { activateTerminalLinkAt, createTerminalLinkProvider } from "../terminalLinks";
 import { detectTerminalImagePanel } from "../terminalImagePreview";
 import ImagePreviewDialog from "./ImagePreviewDialog.vue";
 import TerminalResourceStrip from "./TerminalResourceStrip.vue";
@@ -2690,8 +2690,12 @@ onMounted(() => {
     interceptMouse: () => Boolean(
       terminal && (terminal.modes.mouseTrackingMode !== "none" || hasApplicationMouseCapture()),
     ),
-    onInterceptedClick: (cell) => {
-      if (!terminal || !controller.value || socket?.readyState !== WebSocket.OPEN) return;
+    onInterceptedClick: (cell, event) => {
+      if (!terminal) return;
+      if (activateTerminalLinkAt(terminal, cell.column, cell.row, event, activateTerminalLink)) {
+        return;
+      }
+      if (!controller.value || socket?.readyState !== WebSocket.OPEN) return;
       const col = Math.max(1, Math.min(terminal.cols, cell.column + 1));
       const row = Math.max(1, Math.min(terminal.rows, cell.row + 1));
       if (terminal.modes.mouseTrackingMode !== "none") {

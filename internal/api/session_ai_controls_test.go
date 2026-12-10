@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,27 +173,132 @@ func TestAgyModelChoicesCollapse(t *testing.T) {
 	}
 }
 
-func TestClaudeSettingsEffortPerModel(t *testing.T) {
+func claudeControlRow(text string) string {
+	data, _ := json.Marshal(map[string]any{
+		"type": "user", "message": map[string]any{"content": text},
+	})
+	return string(data) + "\n"
+}
+
+func claudeEffortCommandRow(level string) string {
+	return claudeControlRow("<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>" + level + "</command-args>")
+}
+
+func TestClaudeControlStateUsesSessionEvidence(t *testing.T) {
+	old := `{"type":"assistant","effort":"low","message":{"model":"old-model","usage":{"input_tokens":10}}}` + "\n"
+	ack := claudeControlRow("<local-command-stdout>Set effort level to max (session only)</local-command-stdout>")
+	cases := []struct {
+		name, tail, model, effort, source string
+	}{
+		{"session-only max", claudeEffortCommandRow("max") + ack, "old-model", "max", "cli_local_command"},
+		{"new model without effort", `{"type":"assistant","message":{"model":"new-model","usage":{"input_tokens":20}}}` + "\n", "new-model", "", ""},
+		{"model command invalidates old state", claudeControlRow("<command-name>/model</command-name><command-args>sonnet</command-args>"), "", "", ""},
+		{"request alone is not confirmation", claudeEffortCommandRow("high"), "old-model", "", ""},
+		{"environment wins", claudeEffortCommandRow("high") + claudeControlRow("<local-command-stdout>Not applied: CLAUDE_CODE_EFFORT_LEVEL=low overrides effort this session</local-command-stdout>"), "old-model", "", "cli_rejection"},
+		{"next turn is authoritative", ack + `{"type":"assistant","effort":"low","message":{"model":"routed-model"}}` + "\n", "routed-model", "low", "last_turn"},
+		{"sidechain cannot change current level", `{"type":"assistant","isSidechain":true,"effort":"high","message":{"model":"other-model"}}` + "\n", "old-model", "low", "last_turn"},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			state := parseAIControlState([]byte(old+item.tail), "claude")
+			if state.model != item.model || state.effort != item.effort || state.effortSource != item.source {
+				t.Fatalf("state=%+v want model=%q effort=%q source=%q", state, item.model, item.effort, item.source)
+			}
+		})
+	}
+}
+
+func TestClaudeEffortReplyRejectsOverridesAndUnknownOutput(t *testing.T) {
+	cases := []struct {
+		text, level string
+	}{
+		{"Set effort level to high", "high"},
+		{"Set effort level to \x1b[1mxhigh\x1b[22m (saved as your default for new sessions)", "xhigh"},
+		{"Set effort level to max (session only)", "max"},
+		{"Not applied: CLAUDE_CODE_EFFORT_LEVEL=low overrides effort this session", ""},
+		{"Set effort level to high, but capped at low by your organization", ""},
+		{"Couldn't set effort level: private-details-must-not-be-returned", ""},
+		{"Unknown option: Usage: /effort <low|medium|high>", ""},
+		{"Effort changed somehow", ""},
+	}
+	for _, item := range cases {
+		level, reason, seen := claudeEffortReply("<local-command-stdout>" + item.text + "</local-command-stdout>")
+		if !seen || level != item.level || (reason != "") != (item.level == "") {
+			t.Fatalf("text=%q level=%q reason=%q seen=%v", item.text, level, reason, seen)
+		}
+		if strings.Contains(reason, "private-details") {
+			t.Fatal("raw CLI output leaked into API error")
+		}
+	}
+	for _, text := range []string{"Set effort level to high", "<local-command-stdout>Set effort level to high"} {
+		if _, _, seen := claudeEffortReply(text); seen {
+			t.Fatalf("ordinary or incomplete text must not confirm a local command: %q", text)
+		}
+	}
+	_, reason, _ := claudeEffortReply("<local-command-stdout>Not applied: CLAUDE_CODE_EFFORT_LEVEL=low overrides effort this session</local-command-stdout>")
+	if !strings.Contains(reason, "CLAUDE_CODE_EFFORT_LEVEL=low") || !strings.Contains(reason, "未应用") {
+		t.Fatalf("known environment override needs an actionable cause: %q", reason)
+	}
+}
+
+func TestClaudeEffortConfirmationRequiresMatchingCommand(t *testing.T) {
+	ack := claudeControlRow("<local-command-stdout>Set effort level to high</local-command-stdout>")
+	for _, data := range []string{
+		ack,
+		claudeEffortCommandRow("low") + ack,
+		claudeEffortCommandRow("high") + claudeControlRow("<command-name>/model</command-name>") + ack,
+	} {
+		if level, _, seen := claudeEffortConfirmation([]byte(data), "high"); seen || level != "" {
+			t.Fatalf("unrelated reply confirmed: %q", data)
+		}
+	}
+	if level, reason, seen := claudeEffortConfirmation([]byte(claudeEffortCommandRow("high")+ack), "high"); level != "high" || reason != "" || !seen {
+		t.Fatalf("level=%q reason=%q seen=%v", level, reason, seen)
+	}
+	if level, reason, seen := claudeEffortConfirmation([]byte(claudeEffortCommandRow("low")+ack), "low"); level != "" || reason == "" || !seen {
+		t.Fatalf("mismatch level=%q reason=%q seen=%v", level, reason, seen)
+	}
+}
+
+func TestWaitClaudeEffortConfirmationOnlyReadsNewCompleteRows(t *testing.T) {
 	client, home := transcriptTestClient(t)
-	name := filepath.Join(home, ".claude/settings.json")
-	if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
-		t.Fatal(err)
+	name := filepath.Join(home, "controls.jsonl")
+	old := claudeEffortCommandRow("high") + claudeControlRow("<local-command-stdout>Set effort level to high</local-command-stdout>")
+	fresh := claudeEffortCommandRow("high") + claudeControlRow("<local-command-stdout>Not applied: CLAUDE_CODE_EFFORT_LEVEL=low overrides effort this session</local-command-stdout>")
+	for _, item := range []struct {
+		name, tail, wantLevel string
+		wantReason            bool
+	}{
+		{"old acknowledgement", "", "", false},
+		{"partial row", strings.TrimSuffix(fresh, "\n"), "", false},
+		{"new rejection", fresh, "", true},
+		{"new acknowledgement", old, "high", false},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			if err := os.WriteFile(name, []byte(old+item.tail), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // One read suffices; don't wait for a CLI in this regression.
+			level, reason := waitClaudeEffortConfirmation(ctx, client, name, int64(len(old)), "high")
+			if level != item.wantLevel || (reason != "") != item.wantReason {
+				t.Fatalf("level=%q reason=%q", level, reason)
+			}
+		})
 	}
-	body := `{"modelSettings":{"claude-sonnet-5-5":{"effortLevel":"high"},"claude-opus-5-5":{"effortLevel":"max"}}}`
-	if err := os.WriteFile(name, []byte(body), 0600); err != nil {
-		t.Fatal(err)
+}
+
+func TestClaudeControlResultDoesNotEchoRequestAsApplied(t *testing.T) {
+	result := claudeControlResult("/effort high", "effort", "old-model", "high", "")
+	if result["success"] != false || result["confirmed"] != false || result["submitted"] != true || result["model"] != "" || result["effort"] != "" {
+		t.Fatalf("unconfirmed result=%v", result)
 	}
-	if got := claudeSettingsEffort(client, home, "claude-sonnet-5-5"); got != "high" {
-		t.Fatalf("per-model effort=%q", got)
+	if result["requestedEffort"] != "high" || result["status"] != "submitted" {
+		t.Fatalf("request metadata=%v", result)
 	}
-	if got := claudeSettingsEffort(client, home, "group/routed"); got != "" {
-		t.Fatalf("unmatched effort=%q", got)
-	}
-	if err := os.WriteFile(name, []byte(`{"effortLevel":"low"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if got := claudeSettingsEffort(client, home, "sonnet"); got != "low" {
-		t.Fatalf("top-level effort=%q", got)
+	result = claudeControlResult("/effort high", "effort", "old-model", "high", "high")
+	if result["confirmed"] != true || result["effort"] != "high" || result["effectiveEffortConfirmed"] != false || result["model"] != "" {
+		t.Fatalf("CLI confirmation must not claim upstream verification: %v", result)
 	}
 }
 

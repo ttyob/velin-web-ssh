@@ -1,5 +1,6 @@
 package app.jeex.terminal.core.net
 
+import app.jeex.terminal.core.model.*
 import app.jeex.terminal.core.model.AiControlResult
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiInfo
@@ -28,6 +29,7 @@ import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.Snippet
 import app.jeex.terminal.core.model.User
 import app.jeex.terminal.core.model.WebService
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -164,8 +166,10 @@ class JeexApi(val auth: AuthStore) {
     }
 
     /** Runs the whole exchange off the main thread, including reading the body. */
-    private suspend fun executeText(request: Request): Pair<Int, String> = withContext(Dispatchers.IO) {
-        client.newCall(request).execute().use { response ->
+    private suspend fun executeText(request: Request, timeoutMillis: Long = 0): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val call = client.newCall(request)
+        if (timeoutMillis > 0) call.timeout().timeout(timeoutMillis, TimeUnit.MILLISECONDS)
+        call.execute().use { response ->
             response.code to response.body?.string().orEmpty()
         }
     }
@@ -205,11 +209,11 @@ class JeexApi(val auth: AuthStore) {
         return token
     }
 
-    private suspend fun raw(path: String, method: String, body: RequestBody? = null): String {
-        var (code, text) = executeText(buildRequest(path, method, body))
+    private suspend fun raw(path: String, method: String, body: RequestBody? = null, timeoutMillis: Long = 0): String {
+        var (code, text) = executeText(buildRequest(path, method, body), timeoutMillis)
         if (code == 403 && text.contains("csrf_rejected")) {
             ensureCsrf(force = true)
-            val retry = executeText(buildRequest(path, method, body))
+            val retry = executeText(buildRequest(path, method, body), timeoutMillis)
             code = retry.first
             text = retry.second
         }
@@ -225,6 +229,64 @@ class JeexApi(val auth: AuthStore) {
         withContext(Dispatchers.Default) { json.decodeFromString<T>(text) }
 
     private fun emptyBody(): RequestBody = "{}".toRequestBody(jsonMedia)
+
+    suspend fun quickChat(): QuickChatState = decode(raw("/api/ai/chat", "GET"))
+
+    suspend fun quickChatModels(): QuickChatModels = decode(raw("/api/agent/models", "GET"))
+
+    suspend fun clearQuickChat(revision: Long): QuickChat {
+        ensureCsrf()
+        return decode(raw("/api/ai/chat", "DELETE", "{\"revision\":$revision}".toRequestBody(jsonMedia)))
+    }
+
+    suspend fun uploadQuickChatImage(bytes: ByteArray, name: String): QuickChatImage {
+        ensureCsrf()
+        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("image", name, bytes.toRequestBody("application/octet-stream".toMediaType())).build()
+        return decode(raw("/api/ai/chat/images", "POST", body))
+    }
+
+    suspend fun quickChatImage(id: String): ByteArray = withContext(Dispatchers.IO) {
+        client.newCall(buildRequest("/api/ai/chat/images/$id", "GET")).execute().use { response ->
+            if (!response.isSuccessful) throw decodeError(response.code, response.body?.string().orEmpty())
+            response.body?.bytes() ?: throw IOException("图片为空")
+        }
+    }
+
+    suspend fun streamQuickChat(input: QuickChatRequest, onEvent: suspend (String, String) -> Unit) = kotlinx.coroutines.coroutineScope {
+        ensureCsrf(force = true)
+        val request = buildRequest("/api/ai/chat/stream", "POST", encode(input), mapOf("Accept" to "text/event-stream"))
+        val call = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build().newCall(request)
+        val cancellation = launch(Dispatchers.IO) {
+            try { kotlinx.coroutines.awaitCancellation() } finally { call.cancel() }
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw decodeError(response.code, response.body?.string().orEmpty())
+                    val source = response.body?.source() ?: throw IOException("回复为空")
+                    var event = "message"
+                    val data = mutableListOf<String>()
+                    var done = false
+                    suspend fun flush() {
+                        if (data.isNotEmpty()) {
+                            onEvent(event, data.joinToString("\n"))
+                            if (event == "done") done = true
+                        }
+                        data.clear(); event = "message"
+                    }
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8LineStrict(2L * 1024 * 1024)
+                        if (line.isEmpty()) flush()
+                        else if (line.startsWith("event:")) event = line.substring(6).trim()
+                        else if (line.startsWith("data:")) data += line.substring(5).trimStart()
+                    }
+                    flush()
+                    if (!done) throw IOException("连接中断，请刷新后重试")
+                }
+            }
+        } finally { cancellation.cancel() }
+    }
 
     fun openWebSocket(path: String, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
         client.newWebSocket(Request.Builder().url(webSocketUrl(path)).build(), listener)
@@ -307,8 +369,8 @@ class JeexApi(val auth: AuthStore) {
         raw("/api/sessions/$id/restore", "POST", emptyBody())
     }
 
-    suspend fun aiInfo(sessionId: String): AiInfo =
-        decode(raw("/api/sessions/$sessionId/ai-conversation", "GET"))
+    suspend fun aiInfo(sessionId: String, timeoutMillis: Long = 0): AiInfo =
+        decode(raw("/api/sessions/$sessionId/ai-conversation", "GET", timeoutMillis = timeoutMillis))
 
     suspend fun aiInteraction(sessionId: String): app.jeex.terminal.core.model.AiTerminalInteraction =
         decode(raw("/api/sessions/$sessionId/ai-conversation/interaction", "GET"))
@@ -332,15 +394,23 @@ class JeexApi(val auth: AuthStore) {
         after: String = "",
         record: String = "",
         activitySince: String = "",
+        generation: String = "",
     ): AiStream {
         val query = buildList {
             if (since.isNotBlank()) add("since=" + encodeQuery(since))
             if (after.isNotBlank()) add("after=" + encodeQuery(after))
             if (record.isNotBlank()) add("record=" + encodeQuery(record))
             if (activitySince.isNotBlank()) add("activitySince=" + encodeQuery(activitySince))
+            if (generation.isNotBlank()) add("generation=" + encodeQuery(generation))
         }
         val suffix = if (query.isEmpty()) "" else "?" + query.joinToString("&")
         return decode(raw("/api/sessions/$sessionId/ai-conversation/stream$suffix", "GET"))
+    }
+
+    suspend fun aiHistory(sessionId: String, before: String, generation: String, record: String): AiHistoryPage {
+        val query = "before=" + encodeQuery(before) + "&generation=" + encodeQuery(generation) +
+            "&record=" + encodeQuery(record)
+        return decode(raw("/api/sessions/$sessionId/ai-conversation/stream?$query", "GET"))
     }
 
     suspend fun aiSend(sessionId: String, text: String) {

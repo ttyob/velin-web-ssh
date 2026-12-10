@@ -49,6 +49,7 @@ import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.ai.QuickChatScreen
 import app.jeex.terminal.feature.ai.AiScreen
 import app.jeex.terminal.feature.ai.AiBinding
 import app.jeex.terminal.feature.ai.AiBindingStore
@@ -69,9 +70,13 @@ import app.jeex.terminal.ui.theme.ThemePalette
 private enum class HomeTab(val label: String, val icon: ImageVector) {
     Sessions("会话", Icons.AutoMirrored.Rounded.Chat),
     Ai("AI", Icons.Rounded.AutoAwesome),
+    Chat("问答", Icons.Rounded.AutoAwesome),
     Hosts("主机", Icons.Rounded.Dns),
     Settings("设置", Icons.Rounded.Settings),
 }
+
+// Keep standalone chat available for the upcoming AI page merge, but hide its entry.
+private val homeNavigationTabs = HomeTab.entries.filter { it != HomeTab.Chat }
 
 @Composable
 fun HomeScreen(
@@ -94,8 +99,8 @@ fun HomeScreen(
     onAiTaskOpen: () -> Unit = {},
 ) {
     var selected by rememberSaveable { mutableStateOf(HomeTab.Sessions.name) }
-    val tab = HomeTab.entries.firstOrNull { it.name == selected } ?: HomeTab.Sessions
-    val conversation = tab == HomeTab.Ai
+    val tab = homeNavigationTabs.firstOrNull { it.name == selected } ?: HomeTab.Sessions
+    val conversation = tab == HomeTab.Ai || tab == HomeTab.Chat
     val visited = remember { mutableStateListOf(tab) }
     val context = LocalContext.current
     var creating by remember { mutableStateOf(false) }
@@ -207,8 +212,14 @@ fun HomeScreen(
                             onBack = { selected = HomeTab.Sessions.name },
                             openSession = openAiSession,
                             openSessionId = openAiSessionId,
-                            onOpenSessionConsumed = { openAiSessionId = null },
+                            onOpenSessionConsumed = { openAiSessionId = null; openAiSession = null },
                             onCreateSession = { creating = true },
+                        )
+
+                        HomeTab.Chat -> QuickChatScreen(
+                            api = api,
+                            active = visible && active,
+                            onBack = { selected = HomeTab.Sessions.name },
                         )
 
                         HomeTab.Hosts -> HostsScreen(
@@ -270,7 +281,7 @@ fun HomeScreen(
                                 sessionId = session.id, hostId = host.id,
                                 hostName = host.name.ifBlank { host.address }, title = session.name,
                                 cli = info.cli, label = info.label, directory = info.directory,
-                                boundAt = now, lastUsedAt = now,
+                                boundAt = now, lastUsedAt = now, favorite = false,
                             ))
                             openAiSession = session
                             sessionRefresh++
@@ -305,7 +316,7 @@ private fun FloatingTabBar(
             modifier = Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HomeTab.entries.forEach { entry ->
+            homeNavigationTabs.forEach { entry ->
                 val selected = tab == entry
                 Surface(
                     onClick = { onSelect(entry) },

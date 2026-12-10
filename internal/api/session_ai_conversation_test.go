@@ -30,14 +30,136 @@ func TestParseCodexTranscriptKeepsUserProseAndFinalReply(t *testing.T) {
 	}
 }
 
+func TestAITranscriptFiltersMachineEnvelopesAndKeepsUserQuotations(t *testing.T) {
+	for _, test := range []struct {
+		name, text string
+		visible    bool
+	}{
+		{"task notification", "<task-notification>Worker result: implementation finished</task-notification>", false},
+		{"subagent notification", "<subagent_notification>Assistant-generated result</subagent_notification>", false},
+		{"system reminder", "<system-reminder>Assistant-generated summary</system-reminder>", false},
+		{"environment", "<environment_context>known wrapper</environment_context>", false},
+		{"developer context", "<developer_instructions>machine context</developer_instructions>", false},
+		{"attributes", "<task-notification task-id=\"worker-1\">done</task-notification>", false},
+		{"multiple envelopes", " \n<system-reminder>context</system-reminder>\n<subagent_notification>done</subagent_notification> ", false},
+		{"local command", "<command-name>/model</command-name>\n<command-args>test</command-args>\n<local-command-stdout>done</local-command-stdout>", false},
+		{"ordinary prompt", "继续", true},
+		{"inline quotation", "请解释 <task-notification>done</task-notification>", true},
+		{"fenced quotation", "```xml\n<system-reminder>context</system-reminder>\n```", true},
+		{"blockquote", "> <subagent_notification>done</subagent_notification>", true},
+		{"wrapper then question", "<system-reminder>context</system-reminder>\n这段标签是什么意思？", true},
+		{"environment then question", "<environment_context>example</environment_context>\n请解释这段上下文。", true},
+		{"similar tag", "<system-reminder-example>user example</system-reminder-example>", true},
+		{"unclosed example", "<system-reminder>请补齐这个 XML 示例", true},
+	} {
+		for _, cli := range []string{"codex", "claude"} {
+			t.Run(cli+"/"+test.name, func(t *testing.T) {
+				record := codexUserTranscriptRecord("t", "user", "", test.text)
+				if cli == "claude" {
+					record = map[string]any{"type": "user", "uuid": "user", "message": map[string]any{"content": test.text}}
+				}
+				messages := parseAITranscriptLine([]byte(transcriptRecordJSON(t, record)), cli)
+				if !test.visible {
+					if len(messages) != 0 {
+						t.Fatalf("machine context exported as user: %+v", messages)
+					}
+				} else if len(messages) != 1 || messages[0].Role != "user" || messages[0].Content != test.text {
+					t.Fatalf("user quotation was changed or lost: %+v", messages)
+				}
+				if cli == "codex" {
+					record = map[string]any{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": test.text}}
+				}
+				wantState := aiTurnUnknown
+				if test.visible {
+					wantState = aiTurnRunning
+				}
+				if state := aiTurnStateForRecord(record, cli); state != wantState {
+					t.Fatalf("state=%s want=%s", state, wantState)
+				}
+			})
+		}
+	}
+	// Assistant prose that explains an envelope is still an assistant reply.
+	for _, cli := range []string{"codex", "claude", "agy"} {
+		t.Run(cli+"/assistant envelope", func(t *testing.T) {
+			text := "<system-reminder>example</system-reminder>"
+			record := map[string]any{"type": "event_msg", "payload": map[string]any{"type": "task_complete", "turn_id": "turn", "last_agent_message": text}}
+			if cli == "claude" {
+				record = map[string]any{"type": "assistant", "uuid": "reply", "message": map[string]any{"content": text}}
+			} else if cli == "agy" {
+				record = map[string]any{"type": "PLANNER_RESPONSE", "step_index": 1, "content": text}
+			}
+			messages := parseAITranscriptLine([]byte(transcriptRecordJSON(t, record)), cli)
+			if len(messages) != 1 || messages[0].Role != "assistant" || messages[0].Content != text {
+				t.Fatalf("assistant reply lost: %+v", messages)
+			}
+		})
+	}
+}
+
+func TestAITranscriptContextFlagsSuppressMessagesAndTurnBoundaries(t *testing.T) {
+	for _, flag := range []string{"isSidechain", "isMeta", "isCompactSummary"} {
+		for _, test := range []struct {
+			name, cli string
+			record    string
+		}{
+			{"codex user", "codex", `{"type":"response_item","payload":{"type":"message","role":"user","content":"internal"}}`},
+			{"codex completion", "codex", `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","last_agent_message":"internal"}}`},
+			{"codex commentary", "codex", `{"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"internal"}}`},
+			{"claude user", "claude", `{"type":"user","message":{"content":"internal"}}`},
+			{"claude assistant", "claude", `{"type":"assistant","message":{"stop_reason":"end_turn","content":"internal"}}`},
+		} {
+			t.Run(test.name+"/"+flag, func(t *testing.T) {
+				var record map[string]any
+				if err := json.Unmarshal([]byte(test.record), &record); err != nil {
+					t.Fatal(err)
+				}
+				record[flag] = true
+				if messages := parseAITranscriptRecord(record, test.cli); len(messages) != 0 {
+					t.Fatalf("flagged context exported: %+v", messages)
+				}
+				if state := aiTurnStateForRecord(record, test.cli); state != aiTurnUnknown {
+					t.Fatalf("flagged context changed turn state: %s", state)
+				}
+				if test.cli == "codex" {
+					delete(record, flag)
+					payload := record["payload"].(map[string]any)
+					payload[flag] = true
+					if len(parseAITranscriptRecord(record, test.cli)) != 0 || aiTurnStateForRecord(record, test.cli) != aiTurnUnknown {
+						t.Fatal("payload context flag was ignored")
+					}
+					payload[flag] = false
+				} else {
+					record[flag] = false
+				}
+				wantMessages := 1
+				if test.name == "codex commentary" {
+					wantMessages = 0 // Progress belongs only to the activity stream.
+				}
+				if messages := parseAITranscriptRecord(record, test.cli); len(messages) != wantMessages {
+					t.Fatalf("false flag changed message visibility: %+v", messages)
+				}
+			})
+		}
+	}
+}
+
 func TestParseClaudeTranscriptFiltersToolsAndThinking(t *testing.T) {
-	line := `{"type":"assistant","uuid":"assistant-1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secret"},{"type":"tool_use","name":"read"},{"type":"text","text":"Markdown reply"}]}}`
+	line := `{"type":"assistant","uuid":"assistant-1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secret"},{"type":"text","text":"Markdown reply"}]}}`
 	messages, err := parseAITranscript(strings.NewReader(line), "claude", 100, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(messages) != 1 || messages[0].Content != "Markdown reply" || messages[0].ID != "claude:assistant-1" {
 		t.Fatalf("unexpected messages: %#v", messages)
+	}
+	for _, record := range []string{
+		`{"type":"assistant","uuid":"process","message":{"stop_reason":"tool_use","content":"checking"}}`,
+		`{"type":"assistant","uuid":"process","message":{"content":[{"type":"text","text":"checking"},{"type":"tool_use","name":"Read"}]}}`,
+	} {
+		if process := parseAITranscriptLine([]byte(record), "claude"); len(process) != 0 {
+			t.Fatalf("tool progress entered main history: %+v", process)
+		}
 	}
 }
 
@@ -75,7 +197,7 @@ func TestClaudeTranscriptIncludesActualUsageAndModel(t *testing.T) {
 	}
 }
 
-func TestCodexProgressIsVisibleButReasoningAndDuplicateFinalAreNot(t *testing.T) {
+func TestCodexMainHistoryExcludesProgressReasoningAndDuplicateFinal(t *testing.T) {
 	lines := []string{
 		`{"timestamp":"2026-12-03T08:00:00Z","type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"正在检查登录逻辑"}}`,
 		`{"type":"event_msg","payload":{"type":"agent_reasoning","message":"private"}}`,
@@ -83,7 +205,7 @@ func TestCodexProgressIsVisibleButReasoningAndDuplicateFinalAreNot(t *testing.T)
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"完成"}}`,
 	}
 	messages, err := parseAITranscript(strings.NewReader(strings.Join(lines, "\n")), "codex", 100, 1<<20)
-	if err != nil || len(messages) != 2 || messages[0].Content != "正在检查登录逻辑" || messages[1].Content != "完成" {
+	if err != nil || len(messages) != 1 || messages[0].Content != "完成" {
 		t.Fatalf("unexpected progress transcript: %#v, %v", messages, err)
 	}
 }

@@ -1,6 +1,7 @@
 package app.jeex.terminal.feature.ai
 
 import android.net.Uri
+import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.util.Linkify
 import android.util.TypedValue
@@ -45,7 +46,7 @@ import org.commonmark.node.Node
 import org.commonmark.node.Document
 
 internal sealed interface AiMarkdownBlock {
-    data class Content(val node: Node) : AiMarkdownBlock
+    data class Content(val node: Node, val rendered: Spanned? = null) : AiMarkdownBlock
     data class Code(val language: String, val code: String) : AiMarkdownBlock
 }
 
@@ -161,6 +162,11 @@ internal fun AiMarkdownText(
 @Composable
 private fun AiMarkdownNode(markwon: Markwon, node: Node, textColor: Color, modifier: Modifier = Modifier) {
     val rendered = remember(markwon, node) { markwon.render(node) }
+    AiMarkdownRendered(markwon, rendered, textColor, modifier)
+}
+
+@Composable
+internal fun AiMarkdownRendered(markwon: Markwon, rendered: Spanned, textColor: Color, modifier: Modifier = Modifier) {
     AndroidView(
         factory = { context ->
             TextView(context).apply {
@@ -173,7 +179,13 @@ private fun AiMarkdownNode(markwon: Markwon, node: Node, textColor: Color, modif
             }
         },
         modifier = modifier,
-        onReset = null,
+        onReset = { view ->
+            AsyncDrawableScheduler.unschedule(view)
+            view.clearFocus()
+            view.scrollTo(0, 0)
+            view.text = ""
+            view.tag = null
+        },
         onRelease = { AsyncDrawableScheduler.unschedule(it) },
         update = { view ->
             view.setTextColor(textColor.toArgb())
@@ -200,11 +212,13 @@ internal fun AiMarkdownBlockView(
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val tableWidth = maxOf(maxWidth, (cells * 110).dp)
                     Box(Modifier.horizontalScroll(rememberScrollState())) {
-                        AiMarkdownNode(markwon, block.node, textColor, Modifier.width(tableWidth))
+                        if (block.rendered != null) AiMarkdownRendered(markwon, block.rendered, textColor, Modifier.width(tableWidth))
+                        else AiMarkdownNode(markwon, block.node, textColor, Modifier.width(tableWidth))
                     }
                 }
             } else {
-                AiMarkdownNode(markwon, block.node, textColor, Modifier.fillMaxWidth())
+                if (block.rendered != null) AiMarkdownRendered(markwon, block.rendered, textColor, Modifier.fillMaxWidth())
+                else AiMarkdownNode(markwon, block.node, textColor, Modifier.fillMaxWidth())
             }
         }
     }

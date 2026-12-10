@@ -107,6 +107,9 @@ const FileManagerDialog = defineAsyncComponent(
 const WebProxyDialog = defineAsyncComponent(
   () => import("../components/WebProxyDialog.vue"),
 );
+const quickChatEntryEnabled = false;
+const quickChatOpen = ref(false);
+const QuickAIChat = defineAsyncComponent(() => import('../components/QuickAIChat.vue'));
 const AgentDialog = defineAsyncComponent(
   () => import("../components/AgentDialog.vue"),
 );
@@ -2790,6 +2793,9 @@ const paletteItems = computed<PaletteItem[]>(() => {
       hint: service.targetURL,
       run: () => openSavedWebService(service),
     });
+  if (quickChatEntryEnabled) {
+    items.push({ id: "act-quick-ai", group: "操作", title: "AI 聊天", run: () => (quickChatOpen.value = true) });
+  }
   items.push(
     { id: "act-new-host", group: "操作", title: "新增主机", run: () => editHost() },
     { id: "act-web-panel", group: "操作", title: "打开内网 Web 面板", run: () => showPanel("web") },
@@ -2864,6 +2870,7 @@ watch(
   },
 );
 onMounted(() => {
+  if (route.query.settings === "ai") settingsOpen.value = true;
   try {
     const savedWidth = Number(localStorage.getItem("velin-sidebar-width"));
     if (Number.isFinite(savedWidth) && savedWidth > 0)
@@ -2934,6 +2941,15 @@ onBeforeUnmount(() => {
         >
           <Globe2 :size="18" />
           <span v-if="webServices.length" class="rail-badge muted">{{ webServices.length }}</span>
+        </button>
+        <button
+          v-if="quickChatEntryEnabled"
+          class="rail-btn"
+          title="AI 聊天"
+          aria-label="AI 聊天"
+          @click="quickChatOpen = true"
+        >
+          <Bot :size="18" />
         </button>
         <button
           class="rail-btn"
@@ -4021,6 +4037,9 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </el-dialog>
+    <el-dialog v-model="quickChatOpen" title="AI 聊天" width="min(1380px, 96vw)" top="4vh" :show-close="false" :close-on-click-modal="false" destroy-on-close class="quick-ai-dialog" :class="{ 'is-suspended': locked }">
+      <QuickAIChat v-if="quickChatOpen && !locked" @close="quickChatOpen = false" @settings="quickChatOpen = false; settingsOpen = true" />
+    </el-dialog>
     <AgentDialog
       v-model="agentOpen"
       :host="agentHost"
@@ -4056,3 +4075,7 @@ onBeforeUnmount(() => {
     </Transition>
   </main>
 </template>
+
+<style>
+.quick-ai-dialog .el-dialog__header{display:none}.quick-ai-dialog .el-dialog__body{height:86dvh;padding:0;overflow:hidden}.quick-ai-dialog{padding:0!important;overflow:hidden;border-radius:16px!important}
+</style>

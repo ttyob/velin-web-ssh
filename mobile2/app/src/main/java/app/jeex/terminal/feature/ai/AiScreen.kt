@@ -18,6 +18,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -55,6 +56,7 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,10 +115,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -131,6 +136,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -154,6 +162,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiControls
+import app.jeex.terminal.core.model.AiTaskSummary
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiMessage
 import app.jeex.terminal.core.model.AiSessionUsage
@@ -166,6 +175,16 @@ import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -198,61 +217,59 @@ fun AiScreen(
 ) {
     val context = LocalContext.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
-    var bindings by remember { mutableStateOf(store.load()) }
+    val snapshotStore = remember(api) {
+        AiConversationStore(context.cacheDir, api.json, api.auth.serverUrl + "\u0000" + api.auth.lastUsername)
+    }
+    val screenScope = rememberCoroutineScope()
+    var preferences by remember { mutableStateOf(store.load()) }
     var sessions by remember { mutableStateOf<List<SessionRecord>>(emptyList()) }
     var hosts by remember { mutableStateOf<List<Host>>(emptyList()) }
+    var tasks by remember { mutableStateOf<List<AiTaskSummary>>(emptyList()) }
+    var probes by remember { mutableStateOf<Map<String, AiInfo>>(emptyMap()) }
+    var detecting by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var currentId by remember {
-        mutableStateOf(bindings.maxByOrNull { it.lastUsedAt }?.sessionId.orEmpty())
+        mutableStateOf(openSessionId?.takeIf { it.isNotBlank() } ?: openSession?.id
+            ?: preferences.filter { it.lastUsedAt > 0 }.maxByOrNull { it.lastUsedAt }?.sessionId.orEmpty())
     }
-    var showBind by remember { mutableStateOf(bindings.isEmpty()) }
+    var showSessions by remember { mutableStateOf(currentId.isBlank()) }
+    var restorePending by remember {
+        mutableStateOf(currentId.isNotBlank() && openSession == null && openSessionId.isNullOrBlank())
+    }
+    val sessionListState = rememberLazyListState()
+    val bindings = remember(sessions, hosts, tasks, probes, preferences, currentId) {
+        discoveredAiSessions(sessions, hosts, tasks, probes, preferences, currentId)
+    }
+    val liveTaskStates by AiMonitorState.sessionStates.collectAsState()
+    val taskStates = remember(tasks, liveTaskStates) { tasks.associate { it.sessionID to it.state } + liveTaskStates }
+    val usableIds = remember(sessions, tasks, probes) { usableAiSessionIds(sessions, tasks, probes) }
     var switchOpen by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     var chromeVisible by remember { mutableStateOf(true) }
     var inForeground by remember { mutableStateOf(true) }
-    val scope = rememberCoroutineScope()
+    BackHandler(enabled = active && !showSessions, onBack = onBack)
 
     LaunchedEffect(openSession?.id) {
         openSession?.let { session ->
-            bindings = store.load()
+            restorePending = false
+            preferences = store.load()
             sessions = sessions.filterNot { it.id == session.id } + session
             currentId = session.id
-            showBind = false
+            showSessions = false
             refreshKey++
+            onOpenSessionConsumed?.invoke()
         }
     }
 
-    // Notification taps carry only a session id. Reuse the existing binding
-    // when there is one, otherwise create it so the conversation can open
-    // without a manual trip through the binding screen.
+    // Notification navigation fixes the target id directly; no local favorite
+    // or binding is needed, and discovery must never replace this selection.
     LaunchedEffect(openSessionId, loading) {
         val id = openSessionId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (loading) return@LaunchedEffect
-        bindings = store.load()
-        if (bindings.none { it.sessionId == id }) {
-            val session = sessions.firstOrNull { it.id == id }
-            val info = runCatching { api.aiInfo(id) }.getOrNull()
-            val host = hosts.firstOrNull { it.id == session?.hostId }
-            val now = System.currentTimeMillis()
-            bindings = store.upsert(
-                AiBinding(
-                    sessionId = id,
-                    hostId = session?.hostId.orEmpty(),
-                    hostName = host?.name ?: session?.hostId.orEmpty(),
-                    title = session?.name?.takeIf { it.isNotBlank() }
-                        ?: info?.label?.takeIf { it.isNotBlank() }
-                        ?: "AI 会话",
-                    cli = info?.cli.orEmpty(),
-                    label = info?.label.orEmpty(),
-                    directory = info?.directory.orEmpty(),
-                    boundAt = now,
-                    lastUsedAt = now,
-                ),
-            )
-        }
+        restorePending = false
         currentId = id
-        showBind = false
+        showSessions = false
         onOpenSessionConsumed?.invoke()
     }
 
@@ -283,54 +300,132 @@ fun AiScreen(
         if (sessions.isEmpty() || error != null) refreshKey++
     }
 
-    LaunchedEffect(refreshKey) {
-        loading = true
-        try {
-            sessions = api.sessions()
-                .filter { it.isActive }
-                .sortedByDescending { it.updatedAt }
-            hosts = runCatching { api.hosts() }.getOrDefault(emptyList())
-            error = null
-        } catch (failure: Exception) {
-            error = failure.message ?: "读取会话失败"
-        } finally {
-            loading = false
-        }
+    // Host labels and task badges are supplementary. They must never gate
+    // opening the last conversation or its first transcript frame.
+    LaunchedEffect(refreshKey, active, inForeground, showSessions) {
+        if (!active || !inForeground) return@LaunchedEffect
+        do {
+            coroutineScope {
+                launch {
+                    runCatching { api.hosts() }.onSuccess {
+                        if (showSessions) snapshotFlow { sessionListState.isScrollInProgress }.first { idle -> !idle }
+                        hosts = it
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+                launch {
+                    runCatching { api.aiTasks() }.onSuccess {
+                        if (showSessions) snapshotFlow { sessionListState.isScrollInProgress }.first { idle -> !idle }
+                        tasks = it
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+            }
+            if (!showSessions) break
+            delay(30_000)
+        } while (isActive)
     }
 
-    LaunchedEffect(bindings, currentId) {
-        if (bindings.isEmpty()) {
-            showBind = true
-            currentId = ""
-        } else if (bindings.none { it.sessionId == currentId }) {
-            currentId = bindings.maxByOrNull { it.lastUsedAt }?.sessionId.orEmpty()
+    LaunchedEffect(refreshKey, active, inForeground, showSessions) {
+        if (!active || !inForeground) return@LaunchedEffect
+        suspend fun waitForScrollIdle() {
+            if (showSessions) snapshotFlow { sessionListState.isScrollInProgress }.first { !it }
         }
+        suspend fun probe(id: String): AiInfo? = withContext(Dispatchers.IO) {
+            try { withTimeoutOrNull(4_000) { api.aiInfo(id, timeoutMillis = 4_000) } }
+            catch (failure: CancellationException) { throw failure }
+            catch (_: Exception) { null }
+        }
+        do {
+            waitForScrollIdle()
+            try {
+                val freshSessions = withContext(Dispatchers.IO) {
+                    api.sessions().filter { it.isActive }.sortedByDescending { it.updatedAt }
+                }
+                waitForScrollIdle()
+                sessions = freshSessions
+                error = null
+                if (restorePending) {
+                    val checked = mutableMapOf<String, AiInfo>()
+                    var retryCurrent = false
+                    for (id in recentAiSessionCandidates(preferences, sessions)) {
+                        val detected = probe(id)
+                        // A timeout is not proof that the last conversation ended.
+                        // Keep its preview while its own stream retries connecting.
+                        if (detected == null && id == currentId) {
+                            retryCurrent = true
+                            break
+                        }
+                        val info = detected ?: AiInfo(reason = "暂时无法连接")
+                        checked[id] = info
+                        if (info.cli.isNotBlank()) break
+                    }
+                    probes = probes + checked
+                    if (!retryCurrent) currentId = restorableAiSessionId(preferences, sessions, tasks, probes).orEmpty()
+                    restorePending = false
+                    showSessions = currentId.isBlank()
+                }
+                loading = false
+                detecting = showSessions
+                val targets = if (showSessions) sessions.filter { it.status == "attached" }
+                    else emptyList() // The selected conversation is validated by its stream.
+                // Publish one immutable snapshot instead of sorting/recomposing
+                // the whole list separately for every terminal that replies.
+                for (batch in targets.chunked(6)) {
+                    waitForScrollIdle()
+                    val results = withContext(Dispatchers.IO) {
+                        val limit = Semaphore(3)
+                        coroutineScope {
+                            batch.map { session -> async {
+                                limit.acquire()
+                                try { session.id to (probe(session.id) ?: AiInfo(reason = "暂时无法检测，请刷新重试")) }
+                                finally { limit.release() }
+                            } }.awaitAll().toMap()
+                        }
+                    }
+                    waitForScrollIdle()
+                    probes = probes + results
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                error = failure.message ?: "读取会话失败"
+            } finally {
+                loading = false
+                detecting = false
+            }
+            if (!showSessions) break
+            delay(30_000)
+        } while (isActive)
     }
 
-    LaunchedEffect(currentId, showBind) {
-        if (!showBind && currentId.isNotBlank()) {
-            val updated = store.touch(currentId)
-            if (updated != bindings) bindings = updated
+    LaunchedEffect(currentId, showSessions, loading, restorePending) {
+        if (!showSessions && !loading && !restorePending && currentId.isNotBlank()) {
+            val entry = bindings.firstOrNull { it.sessionId == currentId }
+                ?: AiBinding(sessionId = currentId, title = "AI 会话", favorite = false)
+            // This effect runs on navigation, not every frame. Record exact
+            // recency so switching twice within a minute restores the last one.
+            preferences = store.upsert(entry)
         }
     }
     LaunchedEffect(currentId) { chromeVisible = true }
 
     val current = remember(bindings, currentId) {
         bindings.firstOrNull { it.sessionId == currentId }
-            ?: bindings.maxByOrNull { it.lastUsedAt }
+            ?: currentId.takeIf { it.isNotBlank() }?.let { AiBinding(sessionId = it, title = "AI 会话", favorite = false) }
     }
-    val selected = remember(current, sessions) {
-        current?.let { binding -> sessions.firstOrNull { it.id == binding.sessionId } }
+    val selected = remember(currentId, sessions, current, loading, restorePending, error) {
+        sessions.firstOrNull { it.id == currentId }
+            ?: current?.takeIf { (loading || restorePending || error != null) && it.hostId.isNotBlank() }?.let {
+                // Display cached history immediately. This placeholder never
+                // grants a connection or input permission.
+                SessionRecord(id = it.sessionId, hostId = it.hostId, name = it.title, status = "cached")
+            }
     }
-    val activeIds = remember(sessions) { sessions.mapTo(HashSet()) { it.id } }
+    val activeIds = usableIds
 
-    fun unbind(sessionId: String) {
-        val remaining = store.remove(sessionId)
-        bindings = remaining
-        if (currentId == sessionId) {
-            currentId = remaining.maxByOrNull { it.lastUsedAt }?.sessionId.orEmpty()
-        }
-        if (remaining.isEmpty()) showBind = true
+    fun forget(sessionId: String) {
+        preferences = store.remove(sessionId)
+        screenScope.launch(Dispatchers.IO) { snapshotStore.remove(sessionId) }
+        if (currentId == sessionId) { currentId = ""; showSessions = true }
     }
 
     Scaffold(
@@ -338,9 +433,9 @@ fun AiScreen(
         topBar = {
             Column {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-                if (showBind) {
-                    BindingTopBar(
-                        boundCount = bindings.size,
+                if (showSessions) {
+                    SessionListTopBar(
+                        sessionCount = usableIds.size,
                         onBack = onBack,
                         onRefresh = { refreshKey++ },
                         onCreate = onCreateSession,
@@ -355,6 +450,7 @@ fun AiScreen(
                             binding = current,
                             bindings = bindings,
                             activeIds = activeIds,
+                            taskStates = taskStates,
                             selectedId = currentId,
                             switchOpen = switchOpen,
                             onSwitchOpen = { switchOpen = it },
@@ -364,9 +460,9 @@ fun AiScreen(
                             },
                             onManage = {
                                 switchOpen = false
-                                showBind = true
+                                showSessions = true
                             },
-                            onOpenTerminal = selected?.let { sess ->
+                            onOpenTerminal = selected?.takeIf { it.status != "cached" }?.let { sess ->
                                 onOpenTerminal?.let { opener -> { opener(sess) } }
                             },
                             onRefresh = { refreshKey++ },
@@ -379,54 +475,44 @@ fun AiScreen(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
-                loading && sessions.isEmpty() -> LoadingBlock("正在读取会话")
-                error != null && sessions.isEmpty() -> ErrorBlock(error.orEmpty()) {
+                loading && sessions.isEmpty() && selected == null -> LoadingBlock("正在读取会话")
+                error != null && sessions.isEmpty() && selected == null -> ErrorBlock(error.orEmpty()) {
                     refreshKey++
                 }
 
-                showBind -> AiBindingScreen(
-                    api = api,
+                restorePending && selected == null -> LoadingBlock("正在恢复上次对话")
+
+                showSessions -> AiSessionListScreen(
+                    listState = sessionListState,
+                    usableIds = usableIds,
                     sessions = sessions,
                     hosts = hosts,
-                    bindings = bindings,
-                    initialHostId = current?.hostId.orEmpty(),
-                    refreshKey = refreshKey,
+                    entries = bindings,
+                    states = taskStates,
+                    detecting = detecting,
+                    error = error,
                     onOpen = { id ->
                         currentId = id
-                        showBind = false
+                        showSessions = false
                     },
-                    onBind = { session, info ->
-                        val now = System.currentTimeMillis()
-                        val binding = AiBinding(
-                            sessionId = session.id,
-                            hostId = session.hostId,
-                            hostName = hosts.firstOrNull { it.id == session.hostId }?.name
-                                ?: session.hostId,
-                            title = session.name.ifBlank {
-                                info.label.ifBlank { "未命名会话" }
-                            },
-                            cli = info.cli,
-                            label = info.label,
-                            directory = info.directory,
-                            boundAt = now,
-                            lastUsedAt = now,
-                        )
-                        bindings = store.upsert(binding)
-                        currentId = session.id
-                        showBind = false
+                    onFavorite = { entry ->
+                        preferences = store.upsert(entry.copy(favorite = !entry.favorite), markUsed = false)
                     },
-                    onUnbind = { unbind(it) },
+                    onPin = { entry ->
+                        preferences = store.upsert(entry.copy(pinned = !entry.pinned), markUsed = false)
+                    },
+                    onForget = { forget(it) },
                 )
 
                 current == null -> EmptyBlock(
-                    "还没有绑定 AI 会话",
-                    "先绑定一个正在运行 Codex、Claude Code 或 Antigravity 的终端会话",
+                    "选择一个 AI 会话",
+                    "返回会话列表，或新建 AI 会话后直接进入",
                 )
 
-                selected == null -> StaleBindingNotice(
+                selected == null -> UnavailableSessionNotice(
                     binding = current,
-                    onRebind = { showBind = true },
-                    onUnbind = { unbind(current.sessionId) },
+                    onRebind = { showSessions = true },
+                    onUnbind = { forget(current.sessionId) },
                 )
 
                 else -> {
@@ -440,21 +526,29 @@ fun AiScreen(
                             }
                         }
                     }
-                    AiConversation(
-                        api = api,
-                        session = selected,
-                        active = active && inForeground,
-                        chromeVisible = chromeVisible,
-                        onChromeVisibilityChange = { chromeVisible = it },
-                        onOpenTerminal = onOpenTerminal?.let { open -> { open(selected) } },
-                        onOpenFiles = onOpenFiles?.let { open ->
-                            val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
-                            val handler: (String) -> Unit = { dir ->
-                                open(selected.hostId, hostLabel, selected.id, dir)
-                            }
-                            handler
-                        },
-                    )
+                    key(selected.id) {
+                        AiConversation(
+                            api = api,
+                            session = selected,
+                            snapshotStore = snapshotStore,
+                            initialInfo = probes[selected.id] ?: AiInfo(
+                                cli = current.cli, label = current.label, directory = current.directory,
+                            ),
+                            sessionVerified = selected.status != "cached" && !restorePending,
+                            entryError = error,
+                            active = active && inForeground,
+                            chromeVisible = chromeVisible,
+                            onChromeVisibilityChange = { chromeVisible = it },
+                            onOpenTerminal = onOpenTerminal?.takeIf { selected.status != "cached" }?.let { open -> { open(selected) } },
+                            onOpenFiles = onOpenFiles?.let { open ->
+                                val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
+                                val handler: (String) -> Unit = { dir ->
+                                    open(selected.hostId, hostLabel, selected.id, dir)
+                                }
+                                handler
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -463,7 +557,7 @@ fun AiScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun BindingTopBar(boundCount: Int, onBack: () -> Unit, onRefresh: () -> Unit, onCreate: (() -> Unit)? = null) {
+private fun SessionListTopBar(sessionCount: Int, onBack: () -> Unit, onRefresh: () -> Unit, onCreate: (() -> Unit)? = null) {
     TopAppBar(
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
@@ -475,11 +569,7 @@ private fun BindingTopBar(boundCount: Int, onBack: () -> Unit, onRefresh: () -> 
             Column {
                 Text("AI 会话")
                 Text(
-                    text = if (boundCount > 0) {
-                        "已绑定 " + boundCount + " 个 · 可继续绑定"
-                    } else {
-                        "选择要绑定的终端"
-                    },
+                    text = if (sessionCount > 0) "$sessionCount 个会话 · 点击直接进入" else "自动发现运行 AI 的终端",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -504,6 +594,7 @@ private fun ConversationTopBar(
     binding: AiBinding?,
     bindings: List<AiBinding>,
     activeIds: Set<String>,
+    taskStates: Map<String, String>,
     selectedId: String,
     switchOpen: Boolean,
     onSwitchOpen: (Boolean) -> Unit,
@@ -513,7 +604,6 @@ private fun ConversationTopBar(
     onRefresh: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val taskStates by AiMonitorState.sessionStates.collectAsState()
     TopAppBar(
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
@@ -547,7 +637,7 @@ private fun ConversationTopBar(
                     expanded = switchOpen,
                     onDismissRequest = { onSwitchOpen(false) },
                 ) {
-                    bindings.sortedByDescending { it.lastUsedAt }.forEach { item ->
+                    bindings.forEach { item ->
                         DropdownMenuItem(
                             text = {
                                 Column {
@@ -617,7 +707,7 @@ private fun ConversationTopBar(
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("管理绑定 / 绑定新会话") },
+                        text = { Text("全部会话 / 收藏与置顶") },
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         onClick = onManage,
                     )
@@ -636,7 +726,7 @@ private fun ConversationTopBar(
 }
 
 @Composable
-private fun StaleBindingNotice(
+private fun UnavailableSessionNotice(
     binding: AiBinding,
     onRebind: () -> Unit,
     onUnbind: () -> Unit,
@@ -673,8 +763,8 @@ private fun StaleBindingNotice(
             modifier = Modifier.padding(top = 6.dp),
         )
         Row(Modifier.padding(top = 16.dp)) {
-            TextButton(onClick = onRebind) { Text("重新绑定") }
-            TextButton(onClick = onUnbind) { Text("解绑") }
+            TextButton(onClick = onRebind) { Text("查看其他会话") }
+            TextButton(onClick = onUnbind) { Text("移除记录") }
         }
     }
 }
@@ -683,6 +773,10 @@ private fun StaleBindingNotice(
 private fun AiConversation(
     api: JeexApi,
     session: SessionRecord,
+    snapshotStore: AiConversationStore,
+    initialInfo: AiInfo,
+    sessionVerified: Boolean,
+    entryError: String?,
     active: Boolean,
     chromeVisible: Boolean,
     onChromeVisibilityChange: (Boolean) -> Unit,
@@ -695,9 +789,16 @@ private fun AiConversation(
     val context = LocalContext.current
     val density = LocalDensity.current
 
-    var info by remember(sessionId) { mutableStateOf<AiInfo?>(null) }
+    var info by remember(sessionId) { mutableStateOf<AiInfo?>(initialInfo.copy(
+        available = false, inputAvailable = false, sessionDetected = false,
+    )) }
+    var connectionVerified by remember(sessionId) { mutableStateOf(false) }
+    var cachedPosition by remember(sessionId) { mutableStateOf<AiConversationSnapshot?>(null) }
+    val streamMutex = remember(sessionId) { Mutex() }
     val markdownLinkHandler = rememberAiMarkdownLinkHandler(api, session, info?.directory.orEmpty(), onOpenFiles)
     val markdown = rememberAiMarkdown(api, session.hostId, sessionId, info?.directory.orEmpty(), markdownLinkHandler)
+    val backgroundMarkdown = rememberAiMarkdown(api, session.hostId, sessionId, info?.directory.orEmpty(), markdownLinkHandler)
+    val renderCache = remember(markdown, backgroundMarkdown) { AiMessageRenderCache(markdown, backgroundMarkdown) }
     var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
     var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
     var sessionUsage by remember(sessionId) { mutableStateOf<AiSessionUsage?>(null) }
@@ -706,6 +807,23 @@ private fun AiConversation(
     val typedMessageIds = remember(sessionId) { HashSet<String>() }
     var typingMessageId by remember(sessionId) { mutableStateOf<String?>(null) }
     var typingScrollTick by remember(sessionId) { mutableStateOf(0) }
+    var followOutput by remember(sessionId) { mutableStateOf(true) }
+    var historyBrowsing by remember(sessionId) { mutableStateOf(false) }
+    var initialScrollDone by remember(sessionId) { mutableStateOf(false) }
+    var forceScrollBottom by remember(sessionId) { mutableStateOf(false) }
+    val transcriptScrollConnection = remember(sessionId) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    followOutput = false
+                    if (available.y < 0f) historyBrowsing = false
+                    forceScrollBottom = false
+                    initialScrollDone = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
     // A reconnect or returning to this screen restores an already completed
     // transcript. Its final answer should appear immediately; only replies
     // arriving after the restored snapshot use the typing animation.
@@ -717,6 +835,10 @@ private fun AiConversation(
     var signature by remember(sessionId) { mutableStateOf("") }
     var after by remember(sessionId) { mutableStateOf("") }
     var record by remember(sessionId) { mutableStateOf("") }
+    var history by remember(sessionId) { mutableStateOf(AiConversationHistory()) }
+    var historyLoading by remember(sessionId) { mutableStateOf(false) }
+    var historyError by remember(sessionId) { mutableStateOf<String?>(null) }
+    var catchingUp by remember(sessionId) { mutableStateOf(false) }
     var pollTick by remember(sessionId) { mutableStateOf(0) }
     var lastSentAt by remember(sessionId) { mutableStateOf(0L) }
     var localSeq by remember(sessionId) { mutableStateOf(0) }
@@ -744,8 +866,8 @@ private fun AiConversation(
     var controlsError by remember(sessionId) { mutableStateOf<String?>(null) }
     var controlsAt by remember(sessionId) { mutableStateOf(0L) }
     var controlBusy by remember(sessionId) { mutableStateOf("") }
-    // Codex / Claude / agy only re-log their model on the next turn, so a
-    // successful switch is shown optimistically until the record catches up.
+    // Codex / agy re-log their model on the next turn. Keep their accepted
+    // selection until that record catches up; Claude requires a CLI acknowledgement.
     var appliedModel by remember(sessionId) { mutableStateOf("") }
     var appliedEffort by remember(sessionId) { mutableStateOf("") }
     var appliedAt by remember(sessionId) { mutableStateOf(0L) }
@@ -796,10 +918,68 @@ private fun AiConversation(
         }
     }
 
+    LaunchedEffect(sessionId) {
+        val snapshot = withContext(Dispatchers.IO) { snapshotStore.load(sessionId) }
+        if (snapshot != null && !initialSnapshotSeen && messages.isEmpty()) {
+            if (snapshot.directory == info?.directory) {
+                withContext(Dispatchers.Default) { snapshot.messages.takeLast(4).forEach { renderCache.prepare(it) } }
+            }
+            // A live snapshot may have arrived while the cache was being read.
+            streamMutex.withLock {
+                if (!initialSnapshotSeen && messages.isEmpty()) {
+                    cachedPosition = snapshot
+                    info = info?.copy(cli = snapshot.cli, label = snapshot.label, directory = snapshot.directory)
+                    messages = snapshot.messages
+                    history = history.copy(generation = snapshot.generation)
+                    // Generation is source identity only. Never resume signature/after
+                    // from this bounded display snapshot.
+                    wsSocket?.updateCursors(signature, after, record, history.generation)
+                    snapshot.messages.forEach { typedMessageIds.add(it.id) }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(sessionId, active) {
+        if (!active) return@LaunchedEffect
+        snapshotFlow {
+            AiConversationSnapshot(sessionId = sessionId, cli = info?.cli.orEmpty(),
+                label = info?.label.orEmpty(), directory = info?.directory.orEmpty(),
+                generation = history.generation, messages = messages,
+                anchorId = messages.getOrNull(listState.firstVisibleItemIndex)?.id.orEmpty(),
+                anchorOffset = listState.firstVisibleItemScrollOffset, atBottom = followOutput)
+                .takeIf { initialSnapshotSeen && connectionVerified && (initialScrollDone || messages.isEmpty()) }
+        }.collectLatest { snapshot ->
+            if (snapshot != null) {
+                delay(700)
+                withContext(Dispatchers.IO) { runCatching { snapshotStore.save(snapshot) } }
+            }
+        }
+    }
+
     suspend fun applyStream(stream: AiStream) {
+        val previousGeneration = history.generation
+        val reset = stream.replacesAll(previousGeneration)
+        val nextHistory = history.afterStream(stream)
+        val sameDirectory = info?.directory == stream.directory
+        if (history.cursorInvalidated && !nextHistory.cursorInvalidated) historyError = null
+        if (reset) {
+            after = ""
+            historyError = null
+            if (stream.generation != previousGeneration) {
+                typedMessageIds.clear()
+                typingMessageId = null
+                cachedPosition = null
+                activities = emptyList()
+                sessionUsage = null
+                interruptedGuardSig = null
+            }
+        }
+        catchingUp = stream.catchingUp
         // The server reports the CLI's live turn boundary on every push, so the
         // badge follows Codex / Claude / Antigravity even when no message changed.
-        if (stream.cli.isNotEmpty() && (info?.available != true || info?.inputAvailable != true || info?.cli != stream.cli)) {
+        if (stream.cli.isNotEmpty() && (info?.available != true || info?.inputAvailable != true ||
+            info?.cli != stream.cli || info?.directory != stream.directory)) {
             info = AiInfo(
                 available = true,
                 cli = stream.cli,
@@ -839,7 +1019,7 @@ private fun AiConversation(
                 ?.let { parseAiTimestamp(it) }
                 ?: System.currentTimeMillis()
         }
-        if (stream.changed) {
+        if (stream.changed || reset) {
             val currentMessages = messages
             val (merged, hasNewAssistant, userEchoed) = withContext(Dispatchers.Default) {
                 val previousAssistant = if (pendingSend) {
@@ -850,7 +1030,10 @@ private fun AiConversation(
                     emptySet()
                 }
                 val hadPendingLocal = pendingSend && currentMessages.any { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-                val result = mergeAiTranscript(currentMessages, stream)
+                val result = mergeAiTranscript(currentMessages, stream, previousGeneration)
+                // Only the bottom viewport blocks first paint. Older rows warm
+                // after publication; never parse 600 messages before showing one.
+                if (sameDirectory) result.messages.takeLast(4).forEach { renderCache.prepare(it) }
                 val replied = pendingSend && result.messages.any {
                     it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
                 }
@@ -876,10 +1059,16 @@ private fun AiConversation(
                     typingMessageId = unseenAssistants.last().id
                 }
             }
-            messages = merged.messages
-            if (merged.lastTranscriptId.isNotEmpty() && after != merged.lastTranscriptId) {
-                after = merged.lastTranscriptId
+            // A send can add/remove a local echo while background rendering
+            // yields. Keep those UI changes without reviving failed sends.
+            messages = if (messages === currentMessages) merged.messages else {
+                val pendingNow = messages.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+                val pendingIds = pendingNow.mapTo(HashSet()) { it.id }
+                val previousIds = currentMessages.mapTo(HashSet()) { it.id }
+                merged.messages.filter { !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) || it.id in pendingIds } +
+                    pendingNow.filter { it.id !in previousIds }
             }
+            if (after != merged.lastTranscriptId) after = merged.lastTranscriptId
             if (stream.turnState == "running" || hasNewAssistant || (userEchoed && stream.turnState == "idle")) {
                 pendingSend = false
                 pendingSendIsSlash = false
@@ -897,7 +1086,20 @@ private fun AiConversation(
             pendingSend = false
             pendingSendIsSlash = false
         }
-        wsSocket?.updateCursors(signature, after, record)
+        history = nextHistory
+        connectionVerified = true
+        wsSocket?.updateCursors(signature, after, record, history.generation)
+    }
+
+    LaunchedEffect(renderCache, messages, active) {
+        if (!active || messages.isEmpty()) return@LaunchedEffect
+        delay(180)
+        // Keep newest/nearby rows warm without delaying first paint or making
+        // the bounded cache thrash through the entire 600-message transcript.
+        for (message in messages.asReversed().take(160)) {
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+            withContext(Dispatchers.Default) { renderCache.prepare(message) }
+        }
     }
 
     ObserveNetworkRecovery(enabled = active) {
@@ -922,20 +1124,19 @@ private fun AiConversation(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(sessionId, active, wsFallback) {
-        if (!active || wsFallback) {
-            restoreReady = false
-        } else {
-            restoreReady = false
-            runCatching { api.aiInfo(sessionId) }
-                .recoverCatching { failure ->
-                    if (failure is ApiException && failure.code == "session_not_attached") {
-                        api.restoreSession(sessionId)
-                        api.aiInfo(sessionId)
-                    } else throw failure
-                }
-                .onFailure { error = it.message ?: "恢复终端会话失败" }
+    LaunchedEffect(sessionId, active, wsFallback, sessionVerified) {
+        restoreReady = false
+        connectionVerified = false
+        if (!active || wsFallback || !sessionVerified) return@LaunchedEffect
+        try {
+            // The session list already tells us whether restore is necessary;
+            // the stream performs the authoritative CLI/transcript inspection.
+            if (session.status != "attached") api.restoreSession(sessionId)
             restoreReady = true
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            error = failure.message ?: "恢复终端会话失败"
+            loading = false
         }
     }
 
@@ -953,16 +1154,19 @@ private fun AiConversation(
             listener = object : AiConversationSocket.Listener {
                 override fun onStream(stream: AiStream) {
                     scope.launch {
-                        applyStream(stream)
-                        error = null
-                        loading = false
+                        streamMutex.withLock {
+                            applyStream(stream)
+                            error = null
+                            loading = false
+                        }
                     }
                 }
 
                 override fun onStatus(nextInfo: AiInfo) {
                     scope.launch {
-                        info = nextInfo
-                        error = null
+                        info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
+                        connectionVerified = nextInfo.inputAvailable
+                        error = nextInfo.reason.takeIf { it.isNotBlank() }
                         loading = false
                     }
                 }
@@ -976,12 +1180,14 @@ private fun AiConversation(
                 override fun onError(code: String, message: String) {
                     scope.launch {
                         if (message.isNotBlank()) error = message
+                        connectionVerified = false
                         loading = false
                     }
                 }
 
                 override fun onNeedRestore() {
                     scope.launch {
+                        connectionVerified = false
                         if (System.currentTimeMillis() - lastRestoreAt > 5_000) {
                             lastRestoreAt = System.currentTimeMillis()
                             restoreTries += 1
@@ -1005,7 +1211,7 @@ private fun AiConversation(
             },
         )
         wsSocket = socket
-        socket.start(since = signature, after = after, record = record)
+        socket.start(since = signature, after = after, record = record, generation = history.generation)
         onDispose {
             socket.stop()
             if (wsSocket === socket) wsSocket = null
@@ -1014,8 +1220,8 @@ private fun AiConversation(
 
     // Legacy HTTP polling fallback used only if the server does not expose
     // /ws/sessions/{id}/ai-conversation.
-    LaunchedEffect(sessionId, pollTick, active, wsFallback) {
-        if (!active || !wsFallback) return@LaunchedEffect
+    LaunchedEffect(sessionId, pollTick, active, wsFallback, sessionVerified) {
+        if (!active || !wsFallback || !sessionVerified) return@LaunchedEffect
         error = null
         while (isActive) {
             try {
@@ -1029,9 +1235,12 @@ private fun AiConversation(
                         since = signature,
                         after = after,
                         record = record,
+                        generation = history.generation,
                     )
-                    applyStream(stream)
-                    error = null
+                    streamMutex.withLock {
+                        applyStream(stream)
+                        error = null
+                    }
                 }
             } catch (failure: ApiException) {
                 error = failure.message
@@ -1069,7 +1278,7 @@ private fun AiConversation(
 
     fun mergeControls(fresh: AiControls) {
         var merged = fresh
-        if (appliedAt > 0 && System.currentTimeMillis() - appliedAt < 10 * 60_000) {
+        if (fresh.cli != "claude" && appliedAt > 0 && System.currentTimeMillis() - appliedAt < 10 * 60_000) {
             if (appliedModel.isNotEmpty()) {
                 if (fresh.model == appliedModel) appliedModel = "" else merged = merged.copy(model = appliedModel)
             }
@@ -1100,48 +1309,54 @@ private fun AiConversation(
         if (controlBusy.isNotEmpty()) return
         scope.launch {
             controlBusy = action
+            controlsError = null
             try {
-                val result = api.aiControl(sessionId, action, model, effort)
+                val rawResult = api.aiControl(sessionId, action, model, effort)
+                val result = rawResult.copy(cli = rawResult.cli.ifBlank {
+                    controls?.cli?.takeIf { it.isNotBlank() } ?: info?.cli.orEmpty()
+                })
                 if (action == "model" || action == "effort") {
-                    val nextModel = result.model.ifBlank { model }.ifBlank { controls?.model.orEmpty() }
-                    val nextEffort = result.effort.ifBlank { effort }
-                    appliedModel = nextModel
-                    appliedEffort = nextEffort
-                    appliedAt = System.currentTimeMillis()
-                    val efforts = controls?.models?.firstOrNull { it.id == nextModel }?.efforts
-                        ?.takeIf { it.isNotEmpty() } ?: controls?.efforts.orEmpty()
-                    controls = controls?.copy(model = nextModel, effort = nextEffort, efforts = efforts)
-                    val message = if (action == "model") {
-                        "已切换到 " + (controls?.models?.firstOrNull { it.id == nextModel }?.name ?: nextModel)
+                    controls = controls?.let { aiControlsAfterResult(it, result) }
+                    if (result.cli != "claude" && aiControlConfirmed(result)) {
+                        appliedModel = result.model
+                        appliedEffort = result.effort
+                        appliedAt = System.currentTimeMillis()
                     } else {
-                        "推理强度已设为 " + aiEffortLabel(nextEffort)
+                        // Requested values are never evidence that Claude applied
+                        // them. Keep subsequent reads authoritative immediately.
+                        appliedModel = ""
+                        appliedEffort = ""
+                        appliedAt = 0
                     }
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "已请求压缩上下文", Toast.LENGTH_SHORT).show()
-                    wsSocket?.nudgeSync()
-                }
+                } else wsSocket?.nudgeSync()
+                val message = aiControlStatusMessage(result, action)
+                if (action == "compact") controls = controls?.copy(reason = message)
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                 controlsError = null
             } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
                 val message = failure.message ?: "操作失败"
                 controlsError = message
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             } finally {
                 controlBusy = ""
+                // A local command can be acknowledged after the POST deadline.
+                // Re-read session evidence, including explicit override/rejection
+                // reasons, instead of retaining the submitted selection.
+                if (controls?.cli == "claude" || info?.cli == "claude") {
+                    controlsAt = 0
+                    reloadControls()
+                }
             }
         }
     }
 
-    LaunchedEffect(sessionId) {
-        // Give the transcript probe a moment so a restored terminal is attached.
-        delay(900)
-        reloadControls()
-    }
-
-    LaunchedEffect(effectiveTurnState, controlsOpen) {
-        // Usage only moves when a turn ends; the sheet also refreshes on open.
-        if (controlsOpen || effectiveTurnState != "running") {
+    LaunchedEffect(active, connectionVerified, effectiveTurnState, controlsOpen) {
+        if (!active || !connectionVerified) return@LaunchedEffect
+        // Model catalogs/context controls are secondary to the first transcript.
+        if (controlsOpen || controls == null || effectiveTurnState != "running") {
             if (controls != null && System.currentTimeMillis() - controlsAt < 10_000) return@LaunchedEffect
+            if (!controlsOpen) delay(400)
             reloadControls()
         }
     }
@@ -1150,34 +1365,134 @@ private fun AiConversation(
     // first visible row by itself; programmatic scrolling does the same. Both
     // must stay out of the gesture detector.
     val quietUntil = remember { longArrayOf(0L) }
-    var initialScrollDone by remember(sessionId) { mutableStateOf(false) }
-    var forceScrollBottom by remember(sessionId) { mutableStateOf(false) }
-    val atBottom by remember(listState) {
+    val bottomTolerance = with(density) { 24.dp.roundToPx() }
+    val atBottom by remember(listState, bottomTolerance) {
         derivedStateOf {
             val layout = listState.layoutInfo
-            val total = layout.totalItemsCount
-            if (total == 0) true
-            else {
-                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
-            }
+            val last = layout.visibleItemsInfo.lastOrNull()
+            aiTranscriptNearBottom(layout.totalItemsCount, last?.index,
+                last?.let { it.offset + it.size }, layout.viewportEndOffset,
+                layout.afterContentPadding, bottomTolerance)
         }
     }
 
     val liveActivities = remember(activities) {
         activities.filter { it.messageIDs.isEmpty() }
     }
-    val liveExtraCount = if (effectiveTurnState == "running") 1 else 0
+    val liveExtraCount = if (effectiveTurnState == "running" || confirmation.waiting) 1 else 0
+    val historyTopVisible by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
+    }
 
-    LaunchedEffect(messages.size, effectiveTurnState, typingScrollTick, liveActivities.size, forceScrollBottom) {
+    fun resyncHistoryCursor() {
+        // The server sync frame forces fresh metadata even when no text changed.
+        if (wsFallback) pollTick++ else wsSocket?.nudgeSync()
+    }
+
+    fun loadOlderHistory() {
+        if (historyLoading || !history.initialized) return
+        if (history.cursorInvalidated) {
+            resyncHistoryCursor()
+            return
+        }
+        if (!history.hasMore || history.cursor.isBlank()) return
+        val request = history
+        historyLoading = true
+        historyError = null
+        historyBrowsing = true
+        followOutput = false
+        forceScrollBottom = false
+        scope.launch {
+            try {
+                // Never hold streamMutex over HTTP or while the reader is flinging.
+                val page = api.aiHistory(sessionId, request.cursor, request.generation, request.record)
+                var applied = false
+                var needsResync = false
+                while (!applied) {
+                    snapshotFlow { listState.isScrollInProgress }.first { !it }
+                    applied = streamMutex.withLock {
+                        when {
+                            !history.accepts(request) -> true
+                            listState.isScrollInProgress -> false
+                            else -> {
+                                val next = history.afterPage(request, page)
+                                if (next == null) {
+                                    history = history.invalidate(request)
+                                    historyError = "历史已变化，正在重新同步；点击重试"
+                                    needsResync = true
+                                } else if (page.hasMoreHistory &&
+                                    (page.historyCursor.isBlank() || page.historyCursor == request.cursor)) {
+                                    historyError = "历史游标未推进，点击重试"
+                                } else {
+                                    // Capture at publication time: the reader may have moved
+                                    // during HTTP. Stable keys + one requested measure keep
+                                    // the same visible message and pixel offset after prepend.
+                                    val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        messages.any { it.id == item.key }
+                                    }
+                                    val anchorId = visible?.key as? String
+                                    val anchorOffset = if (visible?.index == listState.firstVisibleItemIndex) {
+                                        listState.firstVisibleItemScrollOffset
+                                    } else visible?.offset?.let { (-it).coerceAtLeast(0) } ?: 0
+                                    val merged = mergeAiHistoryPage(messages, page, history.liveWindowStart)
+                                    val inserted = merged !== messages
+                                    val anchorIndex = merged.indexOfFirst { it.id == anchorId }
+                                    quietUntil[0] = System.currentTimeMillis() + 800L
+                                    page.messages.forEach { typedMessageIds.add(it.id) }
+                                    followOutput = false
+                                    forceScrollBottom = false
+                                    historyBrowsing = true
+                                    initialScrollDone = true
+                                    messages = merged
+                                    history = next
+                                    if (inserted) {
+                                        listState.requestScrollToItem(anchorIndex.coerceAtLeast(0),
+                                            if (anchorIndex >= 0) anchorOffset else 0)
+                                    }
+                                }
+                                true
+                            }
+                        }
+                    }
+                }
+                if (needsResync) resyncHistoryCursor()
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                val needsResync = streamMutex.withLock {
+                    if (!history.accepts(request)) false
+                    else if (failure is ApiException && aiHistoryNeedsResync(failure.status, failure.code)) {
+                        history = history.invalidate(request)
+                        historyError = "历史游标已过期，正在重新同步；点击重试"
+                        true
+                    } else {
+                        historyError = (failure.message ?: "读取历史失败") + "，点击重试"
+                        false
+                    }
+                }
+                if (needsResync) resyncHistoryCursor()
+            } finally {
+                historyLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, effectiveTurnState,
+        typingScrollTick, liveActivities.size, forceScrollBottom, followOutput) {
         val count = messages.size + liveExtraCount
-        if (count > 0 && (!initialScrollDone || atBottom || forceScrollBottom)) {
+        if (count > 0 && shouldFollowAiTranscript(initialScrollDone, followOutput, listState.isScrollInProgress, forceScrollBottom)) {
             quietUntil[0] = System.currentTimeMillis() + 800L
-            // Always pin to the bottom of the last item; animateScrollToItem(index)
-            // defaults to offset 0 (top of the item), which jumps long messages up
-            // the instant typing finishes.
-            listState.scrollToItem(count - 1, 100_000)
+            val position = cachedPosition?.takeIf { !initialScrollDone && !it.atBottom }
+            val anchor = position?.let { saved -> messages.indexOfFirst { it.id == saved.anchorId } } ?: -1
+            if (anchor >= 0 && position != null) {
+                listState.scrollToItem(anchor, position.anchorOffset)
+                followOutput = false
+            } else {
+                listState.scrollToItem(count - 1, 100_000)
+            }
+            // Don't expose the initial top-of-list measurement for a frame.
+            if (!initialScrollDone) withFrameNanos { }
             initialScrollDone = true
+            cachedPosition = null
             forceScrollBottom = false
         }
     }
@@ -1193,9 +1508,11 @@ private fun AiConversation(
         var lastOffset = listState.firstVisibleItemScrollOffset
         var lastDirection = 0
         var travelled = 0f
+        var requestedChrome: Boolean? = null
         snapshotFlow {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        }.collect { (index, offset) ->
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
+        }.collect { (index, offset, scrolling) ->
+            if (!scrolling && atBottom && !historyBrowsing && !historyLoading) followOutput = true
             if (System.currentTimeMillis() < quietUntil[0]) {
                 lastIndex = index
                 lastOffset = offset
@@ -1214,21 +1531,25 @@ private fun AiConversation(
                     abs((offset - lastOffset).toFloat())
                 }
                 if (travelled >= threshold) {
-                    val visible = direction < 0
-                    if (visible != chromeState.value) {
-                        onChromeChange.value(visible)
-                        quietUntil[0] = System.currentTimeMillis() + 350L
-                    }
+                    requestedChrome = direction < 0
                     travelled = 0f
                 }
                 lastDirection = direction
+            }
+            // Keep viewport height fixed through both the drag and its fling.
+            if (!scrolling) requestedChrome?.let { visible ->
+                if (visible != chromeState.value) {
+                    onChromeChange.value(visible)
+                    quietUntil[0] = System.currentTimeMillis() + 350L
+                }
+                requestedChrome = null
             }
             lastIndex = index
             lastOffset = offset
         }
     }
 
-    val inputEnabled = aiConversationInputEnabled(info, confirmation.waiting)
+    val inputEnabled = sessionVerified && connectionVerified && aiConversationInputEnabled(info, confirmation.waiting)
     val unavailable = when {
         info?.available == false && info?.cli == "agy" ->
             "无法确认 Antigravity 的会话记录"
@@ -1249,6 +1570,7 @@ private fun AiConversation(
         messages = messages + AiMessage(id = localId, role = "user", content = text)
         pendingSend = true
         pendingSendIsSlash = text.startsWith("/")
+        historyBrowsing = false
         forceScrollBottom = true
         // The request outlives this screen so leaving mid-send never loses the
         // message; the next entry re-reads the transcript from the server.
@@ -1308,19 +1630,28 @@ private fun AiConversation(
             } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
         )
+        // Reserve this line so connecting/retrying never shifts the transcript.
+        Row(Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val status = error?.takeIf { it.isNotBlank() } ?: entryError?.takeIf { !sessionVerified && it.isNotBlank() } ?: if (!connectionVerified) {
+                if (messages.isEmpty()) "正在连接对话…" else "正在同步，显示上次内容"
+            } else if (catchingUp) "正在追赶最新记录…" else ""
+            if (status.isNotBlank()) {
+                Text(status, style = MaterialTheme.typography.labelSmall,
+                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
 
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
-                loading && messages.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize().padding(bottom = composerHeightDp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
+                loading && messages.isEmpty() -> ConversationSkeleton(
+                    Modifier.fillMaxSize().padding(bottom = composerHeightDp),
+                )
 
                 unavailable != null && messages.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
                     ConversationNotice(
-                        title = if (info?.cli == "agy") "Antigravity 会话已绑定" else "还没有可用的对话",
+                        title = if (info?.cli == "agy") "Antigravity 会话已连接" else "还没有可用的对话",
                         message = unavailable,
                         cli = info?.cli.orEmpty(),
                     )
@@ -1362,11 +1693,13 @@ private fun AiConversation(
                     }
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().alpha(if (initialScrollDone) 1f else 0f)
+                            .nestedScroll(transcriptScrollConnection),
+                        userScrollEnabled = initialScrollDone,
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
-                            top = 4.dp,
+                            top = if (history.generation.isNotBlank()) 48.dp else 4.dp,
                             bottom = composerHeightDp + 12.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1382,10 +1715,11 @@ private fun AiConversation(
                             MessageBubble(
                                 message = message,
                                 markdown = markdown,
+                                renderCache = renderCache,
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
-                                animateTyping = shouldType,
+                                animateTyping = shouldType && followOutput,
                                 onTypingTick = { typingScrollTick++ },
                                 onTypingFinished = {
                                     typedMessageIds.add(message.id)
@@ -1408,13 +1742,55 @@ private fun AiConversation(
                 }
             }
 
-            if (!atBottom && messages.isNotEmpty()) {
+            if (!initialScrollDone && messages.isNotEmpty()) {
+                ConversationSkeleton(Modifier.fillMaxSize().padding(bottom = composerHeightDp))
+            }
+
+            // Overlay keeps message indices / snapshot anchors / bottom targets
+            // identical to the list data. Each click fetches at most one page.
+            if (history.initialized && history.generation.isNotBlank() &&
+                (initialScrollDone || messages.isEmpty()) && (messages.isEmpty() || historyTopVisible)) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    TextButton(
+                        onClick = { loadOlderHistory() },
+                        enabled = !historyLoading && (history.hasMore || history.cursorInvalidated || historyError != null),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    ) {
+                        if (historyLoading) {
+                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.5.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = when {
+                                historyLoading -> "正在读取更早记录…"
+                                historyError != null -> historyError.orEmpty()
+                                history.hasMore -> "加载更早记录"
+                                else -> "已到最早记录"
+                            },
+                            color = if (historyError != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            if (initialScrollDone && (!atBottom || historyBrowsing) && messages.isNotEmpty()) {
                 val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Surface(
                     onClick = {
                         val target = (messages.size + liveExtraCount - 1).coerceAtLeast(0)
                         quietUntil[0] = System.currentTimeMillis() + 800L
-                        scope.launch { listState.animateScrollToItem(target) }
+                        historyBrowsing = false
+                        followOutput = true
+                        scope.launch { listState.animateScrollToItem(target, 100_000) }
                     },
                     shape = RoundedCornerShape(50),
                     color = if (isDark) {
@@ -1671,6 +2047,7 @@ private fun AiConversation(
                     ""
                 }
                 val effort = when {
+                    controls?.cli == "claude" -> ""
                     suffixEffort.isNotEmpty() -> suffixEffort
                     choice == null -> ""
                     choice.efforts.contains(currentEffort) -> currentEffort
@@ -2765,6 +3142,7 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String,
 private fun MessageBubble(
     message: AiMessage,
     markdown: io.noties.markwon.Markwon,
+    renderCache: AiMessageRenderCache,
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
@@ -2788,9 +3166,9 @@ private fun MessageBubble(
                 modifier = Modifier.widthIn(max = 312.dp),
             ) {
                 SelectionContainer {
-                    AiMarkdownText(
+                    AiMarkdownRendered(
                         markwon = markdown,
-                        markdown = message.content,
+                        rendered = renderCache.user(message.id, message.content),
                         textColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
@@ -2798,15 +3176,17 @@ private fun MessageBubble(
             }
         }
     } else {
-        var visibleChars by remember(message.id) {
-            mutableStateOf(if (animateTyping) 0 else message.content.length)
+        val shouldAnimate = animateTyping && message.content.length <= 1_200
+        var visibleChars by rememberSaveable(message.id) {
+            mutableStateOf(if (shouldAnimate) 0 else message.content.length)
         }
         val latestOnTick by rememberUpdatedState(onTypingTick)
         val latestOnFinished by rememberUpdatedState(onTypingFinished)
-        LaunchedEffect(message.id, message.content) {
+        LaunchedEffect(message.id, message.content, shouldAnimate) {
             val total = message.content.length
-            if (!animateTyping || total == 0) {
+            if (!shouldAnimate || total == 0) {
                 if (visibleChars != total) visibleChars = total
+                latestOnFinished()
                 return@LaunchedEffect
             }
             if (visibleChars >= total) {
@@ -2836,7 +3216,10 @@ private fun MessageBubble(
         val shownContent = if (isTypingNow) message.content.substring(0, visibleChars) else message.content
         var fullscreenCode by remember { mutableStateOf<Pair<String, String>?>(null) }
         val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val blocks = remember(shownContent, markdown) { aiMarkdownBlocks(markdown.parse(shownContent)) }
+        val blocks = remember(shownContent, markdown, renderCache, isTypingNow) {
+            if (isTypingNow) aiMarkdownBlocks(markdown.parse(shownContent))
+            else renderCache.blocks(message.id, shownContent)
+        }
         val displaySender = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
         }

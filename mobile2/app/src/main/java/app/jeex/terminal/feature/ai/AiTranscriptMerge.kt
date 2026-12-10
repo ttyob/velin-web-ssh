@@ -1,5 +1,6 @@
 package app.jeex.terminal.feature.ai
 
+import app.jeex.terminal.core.model.AiHistoryPage
 import app.jeex.terminal.core.model.AiMessage
 import app.jeex.terminal.core.model.AiInfo
 import app.jeex.terminal.core.model.AiStream
@@ -23,51 +24,52 @@ internal data class AiTranscriptMerge(
     val lastTranscriptId: String = "",
 )
 
-/// Merges the stream into the rows already on screen. An append response starts
-/// at the acknowledged cursor, so history before it must be kept; a replacement
-/// response is authoritative because the CLI can reclassify earlier rows.
-internal fun mergeAiTranscript(current: List<AiMessage>, stream: AiStream): AiTranscriptMerge {
-    val lastKnown = current.lastOrNull { !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }?.id.orEmpty()
-    if (!stream.changed) return AiTranscriptMerge(current, lastKnown)
+internal fun AiStream.replacesAll(currentGeneration: String): Boolean =
+    generation != currentGeneration ||
+        (replace && (replaceScope != "window" || windowStart == null))
 
-    val pending = current
-        .filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-        .toMutableList()
-    val transcript = current
-        .filterNot { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-        .toMutableList()
-    val knownIds = transcript.mapTo(HashSet()) { it.id }
+/** A window is authoritative only from its byte offset onward. Missing window
+ * metadata retains the old full-replacement behavior; changing source always resets. */
+internal fun mergeAiTranscript(
+    current: List<AiMessage>,
+    stream: AiStream,
+    currentGeneration: String = "",
+): AiTranscriptMerge {
+    val reset = stream.replacesAll(currentGeneration)
+    val lastKnown = current.lastOrNull { !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }?.id.orEmpty()
+    if (!stream.changed && !reset) return AiTranscriptMerge(current, lastKnown)
+
+    val pending = current.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }.toMutableList()
+    val previous = current.filterNot { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }.associateBy { it.id }
+    val knownIds = if (stream.generation == currentGeneration) previous.keys else emptySet()
+    val incoming = stream.messages.filter { it.id.isNotEmpty() }
+    val incomingIds = incoming.mapTo(HashSet()) { it.id }
+    val transcript = when {
+        reset -> mutableListOf()
+        stream.replace -> current.filter {
+            !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) && it.sourceOffset != null &&
+                it.sourceOffset < stream.windowStart!! && it.id !in incomingIds
+        }.toMutableList()
+        else -> previous.values.toMutableList()
+    }
     val indexById = HashMap<String, Int>(transcript.size)
     transcript.forEachIndexed { index, message -> indexById[message.id] = index }
-
-    val incoming = stream.messages.filter { it.id.isNotEmpty() }
-    if (stream.replace) {
-        val previous = transcript.associateBy { it.id }
-        transcript.clear()
-        indexById.clear()
-        for (item in incoming) {
-            if (indexById.containsKey(item.id)) continue
-            val existing = previous[item.id]
+    for (item in incoming) {
+        val index = indexById[item.id]
+        val existing = if (stream.generation == currentGeneration) previous[item.id] else null
+        val updated = if (existing == null) item else mergeAiMessage(existing, item)
+        if (index == null) {
             indexById[item.id] = transcript.size
-            transcript += if (existing == null) item else mergeAiMessage(existing, item)
-        }
-    } else {
-        for (item in incoming) {
-            val index = indexById[item.id]
-            if (index == null) {
-                indexById[item.id] = transcript.size
-                transcript += item
-            } else {
-                transcript[index] = mergeAiMessage(transcript[index], item)
-            }
+            transcript += updated
+        } else {
+            transcript[index] = updated
         }
     }
 
     // Fold the bubble drawn while the send was in flight into the row the CLI
     // wrote, so the same message never appears twice.
     for (item in incoming) {
-        if (knownIds.contains(item.id)) continue
-        if (!item.role.equals("user", ignoreCase = true)) continue
+        if (item.id in knownIds || !item.role.equals("user", ignoreCase = true)) continue
         val text = normalizeAiText(item.content)
         val index = pending.indexOfFirst { normalizeAiText(it.content) == text }
         if (index >= 0) pending.removeAt(index)
@@ -79,15 +81,28 @@ internal fun mergeAiTranscript(current: List<AiMessage>, stream: AiStream): AiTr
     )
 }
 
+/** Merge against the rows present at completion, never the request-time snapshot.
+ * Existing rows win overlaps because live corrections can arrive while HTTP is in flight.
+ * The latest authoritative window also prevents a page from reviving deleted live rows. */
+internal fun mergeAiHistoryPage(
+    current: List<AiMessage>,
+    page: AiHistoryPage,
+    liveWindowStart: Long? = null,
+): List<AiMessage> {
+    val currentIds = current.mapTo(HashSet()) { it.id }
+    val older = page.messages.filter {
+        it.id.isNotEmpty() && !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) && it.id !in currentIds &&
+            (liveWindowStart == null || (it.sourceOffset != null && it.sourceOffset < liveWindowStart))
+    }.distinctBy { it.id }
+    if (older.isEmpty()) return current
+    val confirmed = current.filterNot { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+    val pending = current.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+    // A refreshed cursor can start in an already loaded region. Missing rows
+    // then belong between existing rows, rather than before the earliest one.
+    return (older + confirmed).sortedBy { it.sourceOffset ?: Long.MAX_VALUE } + pending
+}
+
 internal fun normalizeAiText(value: String): String = value.replace("\r\n", "\n").trim()
 
 internal fun mergeAiMessage(existing: AiMessage, incoming: AiMessage): AiMessage =
-    if (existing.content == incoming.content &&
-        existing.timestamp == incoming.timestamp &&
-        existing.model == incoming.model &&
-        existing.tokens == incoming.tokens
-    ) {
-        existing
-    } else {
-        incoming
-    }
+    if (existing == incoming) existing else incoming

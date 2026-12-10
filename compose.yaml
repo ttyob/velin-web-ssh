@@ -53,6 +53,7 @@ services:
       VELIN_AI_API_KEY: ${VELIN_AI_API_KEY:-}
     volumes:
       - ./data:/app/data
+      - ./clipboard:/app/clipboard
       - rdp-drives:/tmp/velin-rdp-drives
 
 volumes:

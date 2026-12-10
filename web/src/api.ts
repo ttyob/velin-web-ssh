@@ -34,7 +34,7 @@ function requiresCSRF(method = 'GET') {
   return !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
 }
 
-export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiResponse(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers)
   if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
   if (requiresCSRF(init.method)) headers.set('X-CSRF-Token', await getCSRFToken())
@@ -46,15 +46,19 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       response = await fetch(path, { ...init, headers, credentials: 'same-origin' })
     }
   }
-  const body = await response.json().catch(() => ({}))
   if (!response.ok) {
-    const errorBody = body as ApiErrorBody
+    const errorBody = await response.json().catch(() => ({})) as ApiErrorBody
     if (errorBody.code === 'session_locked' && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('velin:session-locked'))
     }
     throw new ApiError(response.status, errorBody)
   }
-  return body as T
+  return response
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await apiResponse(path, init)
+  return await response.json().catch(() => ({})) as T
 }
 
 export const json = (value: unknown) => JSON.stringify(value)

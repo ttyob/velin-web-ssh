@@ -248,7 +248,7 @@ try {
 	          const query = (url.searchParams.get('query') || '').toLowerCase(), files = execFileSync('git', ['-C', repository, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean), symbols = []
 	          for (const file of files.slice(0, 50)) { let content = ''; try { content = await readFile(join(repository, file), 'utf8') } catch { continue } for (const [index, line] of content.split('\n').entries()) { const match = line.match(/^\s*(?:export\s+)?(?:const|let|var|function|class|interface|type)\s+([A-Za-z_$][\w$]*)/); if (match && (!query || match[1].toLowerCase().includes(query))) symbols.push({ name: match[1], kind: 'variable', line: index + 1, column: 1, path: join(repository, file) }) } }
 	          body = { root: repository, version: 'fixture', symbols, limited: false, total: symbols.length }
-	        } else if (path.endsWith('/search')) {
+	        } else if (path.endsWith('/search') || path.endsWith('/search/stream')) {
           const input = request.postDataJSON(); searchRequests.push(input)
           const found = [], queue = [input.root]
           const re = new RegExp(input.regex ? input.query : input.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), input.caseSensitive ? 'g' : 'gi')
@@ -264,6 +264,7 @@ try {
             }
           }
           body = { matches: found, files: 10, skipped: 0, limited: false }
+          if (path.endsWith('/search/stream')) return route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: [{ type: 'start' }, { type: 'engine', engine: 'rg' }, { type: 'matches', matches: found }, { type: 'done', files: 10, limited: false, elapsedMs: 20 }].map(event => JSON.stringify(event)).join('\n') + '\n' })
         } else if (['/mkdir', '/rename', '/delete', '/upload', '/copy'].some(operation => path.endsWith(operation))) {
           const input = path.endsWith('/upload') ? { path: remotePath } : request.postDataJSON()
           fileOperations.push({ operation: path.split('/').at(-1), ...input })
@@ -722,11 +723,12 @@ try {
 
   // Full project content search sends filters and navigates to the exact line.
   await workspace.getByRole('button', { name: '项目全文搜索', exact: true }).click()
+  await workspace.getByRole('button', { name: '搜索范围与筛选', exact: true }).click()
   await workspace.getByRole('textbox', { name: '搜索项目内容', exact: true }).fill('setting260 = 1260')
   await workspace.getByRole('textbox', { name: '搜索目录', exact: true }).fill('src')
   await workspace.getByRole('textbox', { name: '包含文件类型', exact: true }).fill('*.ts')
-  await workspace.locator('.code-search-controls').getByRole('button', { name: '搜索', exact: true }).click()
-  await workspace.locator('.code-content-search-results button').first().click()
+  await workspace.getByRole('textbox', { name: '搜索项目内容', exact: true }).press('Enter')
+  await workspace.locator('.code-content-match-row button').first().click()
   await page.waitForFunction(path => window.codeTest.view(path)?.state.doc.lineAt(window.codeTest.view(path).state.selection.main.head).text.includes('setting260'), application)
   assert.equal(searchRequests.at(-1).root, join(repository, 'src'))
   assert.equal(searchRequests.at(-1).include, '*.ts')
@@ -754,9 +756,9 @@ try {
   await workspace.getByRole('textbox', { name: '搜索目录', exact: true }).fill('src')
   await workspace.getByRole('textbox', { name: '包含文件类型', exact: true }).fill('*.txt')
   await workspace.getByRole('button', { name: '使用正则表达式', exact: true }).click()
-  await workspace.locator('.code-search-controls').getByRole('button', { name: '搜索', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.code-search-summary')?.textContent?.includes('2 处匹配'))
-  await workspace.getByRole('button', { name: /替换选项/ }).click()
+  await workspace.getByRole('textbox', { name: '搜索项目内容', exact: true }).press('Enter')
+  await page.waitForFunction(() => document.querySelector('.search-results-toolbar')?.textContent?.includes('2 处'))
+  await workspace.getByRole('button', { name: '展开替换', exact: true }).click()
   await workspace.getByRole('textbox', { name: '项目替换为', exact: true }).fill('user:$1')
   await workspace.getByRole('button', { name: '预览替换 2 处', exact: true }).click()
   const replacementPreview = page.getByRole('dialog', { name: '预览项目替换', exact: true })
@@ -879,16 +881,19 @@ try {
   const diffDialog = page.getByRole('dialog', { name: /^文件变更对比 ·/ })
   const closeDiff = async () => { await diffDialog.getByRole('button', { name: 'Close this dialog', exact: true }).click(); await diffDialog.waitFor({ state: 'hidden' }) }
   await workspace.getByRole('button', { name: '源代码管理', exact: true }).click()
-  assert((await workspace.getByRole('button', { name: /的更多操作/ }).count()) > 0)
-  const firstChangeMore = workspace.getByRole('button', { name: /的更多操作/ }).first()
-  await firstChangeMore.click()
+  assert.equal(await workspace.locator('.code-change-action').count(), 0, 'file rows reserve no space for hover actions')
+  const firstChange = workspace.locator('.code-change-file').first()
+  await firstChange.focus(); await page.keyboard.press('Shift+F10')
   const gitFileMenu = page.getByRole('menu', { name: /Git 文件操作 ·/ })
   await gitFileMenu.waitFor()
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: '查看差异', exact: true }).count(), 1)
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: '打开文件', exact: true }).count(), 1)
+  assert.equal(await gitFileMenu.getByRole('menuitem', { name: '复制相对路径', exact: true }).count(), 1)
   assert.equal(await gitFileMenu.getByRole('menuitem', { name: /暂存更改|取消暂存/ }).count(), 1)
   assert.equal(await gitFileMenu.getByRole('menuitem', { name: /放弃更改/ }).count(), 1)
   assert.equal(await gitFileMenu.getByRole('menuitem', { name: /添加到 \.gitignore/ }).count(), 1)
-  await gitFileMenu.locator('button').first().focus(); await page.keyboard.press('Escape')
-  await gitFileMenu.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Escape'); await gitFileMenu.waitFor({ state: 'hidden' })
+  assert.equal(await firstChange.evaluate(el => document.activeElement === el), true, 'Escape restores focus to the changed file')
   // Exercise the destructive Git row actions against real files instead of
   // only checking that their menu items render.
   const stagedDiscardName = 'git-menu-staged.txt'
@@ -1829,7 +1834,7 @@ try {
 } catch (error) {
   const failedPage = browser?.contexts()[0]?.pages()[0]
   if (failedPage) {
-    await failedPage.screenshot({ path: fileURLToPath(new URL('../../artifacts/code-workspace/failure.png', import.meta.url)) })
+    await failedPage.screenshot({ path: fileURLToPath(new URL('../../.tmp/code-workspace-screenshots/failure.png', import.meta.url)) })
     console.error(await failedPage.evaluate(() => ({ dialogs: [...document.querySelectorAll('[role=dialog]')].map(el => ({ text: el.textContent?.slice(0, 250), display: getComputedStyle(el).display })), messages: [...document.querySelectorAll('.el-message')].map(el => el.textContent), tabs: [...document.querySelectorAll('.code-document-tab')].map(el => el.textContent) })))
   }
   throw error

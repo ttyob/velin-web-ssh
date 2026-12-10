@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises'
 import { chromium } from 'playwright-core'
 
 const html = await readFile(new URL('../../desktop/dist/launcher.html', import.meta.url), 'utf8')
-const artifacts = new URL('../../artifacts/desktop-launcher/', import.meta.url)
+const artifacts = new URL('../../.tmp/desktop-launcher/', import.meta.url)
 await mkdir(artifacts, { recursive:true })
 const server = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8')

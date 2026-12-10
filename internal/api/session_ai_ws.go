@@ -30,6 +30,39 @@ const (
 	aiWSWriteWait               = 10 * time.Second
 )
 
+var errAIUsageDeferred = errors.New("transcript catch-up in progress")
+
+// writeAIConversationWSFrames sends the filtered body before reading cumulative
+// usage, which can scan a large transcript on a cache miss. Both frames and the
+// usage read stay on the caller's goroutine so SFTP use and cleanup stay serial.
+func writeAIConversationWSFrames(payload map[string]any, sendBody bool, lastUsage *aiSessionUsage, readUsage func() (aiSessionUsage, error), writeJSON func(any) error) (*aiSessionUsage, error) {
+	if sendBody {
+		if err := writeJSON(payload); err != nil {
+			return lastUsage, err
+		}
+	}
+	usage, err := readUsage()
+	if err != nil || (lastUsage != nil && usage.equal(*lastUsage)) {
+		return lastUsage, nil
+	}
+
+	// Keep the body's signature, record and state, but never replay its delta or
+	// replacement when only usage changed. Do not mutate the already sent map.
+	usagePayload := make(map[string]any, len(payload)+1)
+	for key, value := range payload {
+		if key != "messages" && key != "activity" {
+			usagePayload[key] = value
+		}
+	}
+	usagePayload["changed"] = false
+	usagePayload["replace"] = false
+	usagePayload["usage"] = usage
+	if err := writeJSON(usagePayload); err != nil {
+		return lastUsage, err
+	}
+	return &usage, nil
+}
+
 // sessionAIConversationWS streams AI CLI conversation updates over WebSocket.
 // Instead of opening a fresh SFTP channel and scanning /proc on every HTTP poll,
 // one persistent SFTP client watches the bound transcript via lightweight Stat
@@ -136,13 +169,17 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 	lastSig := strings.TrimSpace(r.URL.Query().Get("since"))
 	lastAfter := strings.TrimSpace(r.URL.Query().Get("after"))
 	lastRecord := strings.TrimSpace(r.URL.Query().Get("record"))
+	lastGeneration := strings.TrimSpace(r.URL.Query().Get("generation"))
+	lastBefore := ""
+	lastWindowStart := int64(-1)
+	lastHasMore, lastCatchingUp := false, false
+	catchingUp := false
 	lastActivitySig := strings.TrimSpace(r.URL.Query().Get("activitySince"))
 	lastTurnState := ""
 	lastPending := false
 	lastStatusKey := ""
 	sentInitial := false
-	var lastUsage aiSessionUsage
-	var hasLastUsage bool
+	var lastUsage *aiSessionUsage
 
 	// Persistent SSH/SFTP & foreground state reused across ticks.
 	var (
@@ -259,11 +296,12 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		lastSig = sig
 		lastAfter = ""
 		lastRecord = ""
+		lastGeneration, lastBefore = "", ""
+		lastWindowStart, lastHasMore, lastCatchingUp, catchingUp = -1, false, false, false
 		lastActivitySig = actSig
 		lastTurnState = aiTurnIdle.String()
 		lastPending = true
-		lastUsage = aiSessionUsage{}
-		hasLastUsage = false
+		lastUsage = nil
 		sentInitial = true
 		return writeJSON(map[string]any{
 			"type":              "stream",
@@ -271,6 +309,11 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			"signature":         sig,
 			"cli":               cli,
 			"replace":           true,
+			"replaceScope":      "all",
+			"generation":        "",
+			"historyCursor":     "",
+			"hasMoreHistory":    false,
+			"catchingUp":        false,
 			"pending":           true,
 			"label":             label,
 			"directory":         directory,
@@ -352,7 +395,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		// Fast path: if we already know the transcript path and have sent the
 		// initial frame, a single SFTP Stat tells us whether anything changed.
 		// Antigravity quota errors only update the TUI, so still inspect its screen.
-		if sentInitial && !forceMeta && cachedTranscript != "" {
+		if sentInitial && !forceMeta && cachedTranscript != "" && !catchingUp {
 			info, statErr := sc.Stat(cachedTranscript)
 			if statErr == nil && info.Size() == lastStatSize && info.ModTime().UnixNano() == lastStatMod && cachedCLI != "agy" {
 				if lastTurnState == aiTurnRunning.String() || time.Now().Before(fastUntil) {
@@ -373,7 +416,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 
 		meta := live.Meta()
 		scope := strings.Join([]string{user.ID, meta.HostID, meta.ID, client.User(), client.RemoteAddr().String()}, "\x00")
-		messages, transcriptPath, turnState, readErr := readAICLITranscript(opCtx, sc, cachedCLI, cachedDir, scope, lastRecord, cachedLines, cachedProcRecord)
+		snapshot, readErr := readAICLITranscriptSnapshot(opCtx, sc, cachedCLI, cachedDir, scope, lastRecord, cachedLines, cachedProcRecord)
 		if errors.Is(readErr, errAITranscriptPending) {
 			cachedTranscript = ""
 			lastStatSize, lastStatMod = -1, -1
@@ -390,62 +433,81 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			}
 			return aiWSMissingPollInterval, nil
 		}
-		cachedTranscript = transcriptPath
-		if info, statErr := sc.Stat(transcriptPath); statErr == nil {
-			lastStatSize = info.Size()
-			lastStatMod = info.ModTime().UnixNano()
+		messages, transcriptPath, turnState := snapshot.Messages, snapshot.Path, snapshot.State
+		if messages == nil {
+			messages = []aiTranscriptMessage{}
 		}
+		catchingUp = snapshot.CatchingUp
+		cachedTranscript = transcriptPath
+		// A post-read Stat may include records appended during the read. Only
+		// acknowledge the size observed by the reader, so the next tick sees them.
+		lastStatSize, lastStatMod = snapshot.sourceSize, snapshot.sourceModified
 
 		activity, activityErr := readAITranscriptActivity(sc, transcriptPath, cachedCLI, scope)
 		if activityErr != nil {
 			activity = aiTranscriptActivityBundle{Activities: []aiTranscriptActivity{}}
 		}
 		messages = filterFinalAITranscriptMessages(messages, activity)
-		usage, usageErr := readAISessionUsage(sc, transcriptPath, cachedCLI, scope)
-		usageChanged := usageErr == nil && (!hasLastUsage || !usage.equal(lastUsage))
 		activityVersion := activitySignature(activity)
 		signature := transcriptSignature(messages)
 		recordBase := filepath.Base(transcriptPath)
 		turnStr := aiLiveTurnState(opCtx, live, cachedCLI, turnState).String()
 		sameRecord := lastRecord == recordBase
-		changed := signature != lastSig || !sameRecord
+		changed := signature != lastSig || !sameRecord || lastGeneration != snapshot.Generation
+		windowChanged := lastBefore != snapshot.Before || lastWindowStart != snapshot.WindowStart ||
+			lastHasMore != snapshot.HasMore || lastCatchingUp != snapshot.CatchingUp
 		activityChanged := activityVersion != lastActivitySig
 		turnChanged := turnStr != lastTurnState || lastPending || lastStatusKey != ""
 
-		if !sentInitial || changed || activityChanged || turnChanged || usageChanged {
-			payload := map[string]any{
-				"type":              "stream",
-				"changed":           changed,
-				"signature":         signature,
-				"cli":               cachedCLI,
-				"replace":           false,
-				"pending":           false,
-				"label":             cachedLabel,
-				"directory":         cachedDir,
-				"count":             len(messages),
-				"record":            recordBase,
-				"turnState":         turnStr,
-				"activitySignature": activityVersion,
+		sendBody := !sentInitial || forceMeta || changed || activityChanged || turnChanged || windowChanged
+		payload := map[string]any{
+			"type":              "stream",
+			"changed":           changed,
+			"signature":         signature,
+			"cli":               cachedCLI,
+			"replace":           false,
+			"pending":           false,
+			"label":             cachedLabel,
+			"directory":         cachedDir,
+			"count":             len(messages),
+			"record":            recordBase,
+			"turnState":         turnStr,
+			"activitySignature": activityVersion,
+		}
+		addAITranscriptWindow(payload, snapshot)
+		if activityChanged {
+			payload["activity"] = activity.Activities
+		}
+		if changed {
+			replaceScope := aiTranscriptReplaceScope(snapshot, lastGeneration, sameRecord || lastRecord == "")
+			canAppend := replaceScope != "all" && aiTranscriptCanAppend(messages, lastAfter, lastSig, sameRecord)
+			payload["replaceScope"] = replaceScope
+			payload["replace"] = !canAppend
+			if replaceScope == "all" {
+				payload["resetReason"] = "source_changed"
 			}
-			if activityChanged {
-				payload["activity"] = activity.Activities
+			if canAppend {
+				payload["messages"] = aiTranscriptDelta(messages, lastAfter, lastSig, true)
+			} else {
+				payload["messages"] = messages
 			}
-			if usageErr == nil && (usageChanged || !sentInitial) {
-				payload["usage"] = usage
+		}
+		usage, writeErr := writeAIConversationWSFrames(payload, sendBody, lastUsage, func() (aiSessionUsage, error) {
+			if catchingUp {
+				// Drain the next bounded chunk before scanning cumulative usage.
+				return aiSessionUsage{}, errAIUsageDeferred
 			}
-			if changed {
-				payload["replace"] = !aiTranscriptCanAppend(messages, lastAfter, lastSig, sameRecord)
-				payload["messages"] = aiTranscriptDelta(messages, lastAfter, lastSig, sameRecord)
-			}
-			if err := writeJSON(payload); err != nil {
-				return 0, err
-			}
-			if usageErr == nil {
-				lastUsage = usage
-				hasLastUsage = true
-			}
+			return readAISessionUsage(sc, transcriptPath, cachedCLI, scope)
+		}, writeJSON)
+		if writeErr != nil {
+			return 0, writeErr
+		}
+		lastUsage = usage
+		if sendBody {
 			lastSig = signature
 			lastRecord = recordBase
+			lastGeneration, lastBefore = snapshot.Generation, snapshot.Before
+			lastWindowStart, lastHasMore, lastCatchingUp = snapshot.WindowStart, snapshot.HasMore, snapshot.CatchingUp
 			if len(messages) > 0 {
 				lastAfter = messages[len(messages)-1].ID
 			} else {
@@ -458,7 +520,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			sentInitial = true
 		}
 
-		if turnStr == aiTurnRunning.String() || time.Now().Before(fastUntil) {
+		if catchingUp || turnStr == aiTurnRunning.String() || time.Now().Before(fastUntil) {
 			return aiWSRunningPollInterval, nil
 		}
 		return aiWSIdlePollInterval, nil

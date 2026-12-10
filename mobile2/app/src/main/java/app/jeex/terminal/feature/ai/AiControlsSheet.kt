@@ -429,7 +429,12 @@ internal fun AiControlsSheet(
                             if (controls.effort.isNotBlank()) {
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    text = aiEffortLabel(controls.effort),
+                                    text = aiEffortLabel(controls.effort) + when {
+                                        controls.cli != "claude" -> ""
+                                        controls.effortConfirmed -> " · CLI 已确认"
+                                        controls.effortSource == "last_turn" -> " · 最近一轮"
+                                        else -> " · 未确认"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Medium,
@@ -442,6 +447,15 @@ internal fun AiControlsSheet(
                             selected = controls.effort,
                             enabled = thumbsEnabled && controls.effortSupported,
                             onSelect = onEffort,
+                        )
+                    }
+
+                    if (controls.reason.isNotBlank()) {
+                        Text(
+                            text = controls.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 10.dp, start = 4.dp, end = 4.dp),
                         )
                     }
 

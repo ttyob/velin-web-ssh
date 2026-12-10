@@ -124,6 +124,11 @@ export function parseGitStatus(output: string): GitStatus {
   return { branch, tracking, ahead, behind, changes };
 }
 
+// A rename is one visible change but both paths must participate in index edits.
+export function gitChangePaths(changes: GitChange[]): string[] {
+  return [...new Set(changes.flatMap(change => change.originalPath && (change.index === 'R' || change.worktree === 'R') ? [change.path, change.originalPath] : [change.path]))];
+}
+
 export function buildGitChangeTree(changes: GitChange[]): GitTreeNode[] {
   const roots: GitTreeNode[] = [];
   const directories = new Map<string, GitTreeNode>();

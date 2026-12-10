@@ -116,7 +116,7 @@ try {
   await page.getByRole('button',{name:'刷新 Telegram 状态',exact:true}).click()
   await page.getByText('已绑定',{exact:true}).waitFor()
   assert.equal(await page.locator('.tg-pair').count(),0,'Consumed link is cleared')
-  const artifacts=new URL('../../artifacts/telegram/',import.meta.url);await mkdir(artifacts,{recursive:true})
+  const artifacts=new URL('../../.tmp/telegram/',import.meta.url);await mkdir(artifacts,{recursive:true})
   await page.locator('.el-message').last().waitFor({state:'hidden'})
   await page.screenshot({path:fileURLToPath(new URL('settings-desktop.png',artifacts)),fullPage:true})
   await page.setViewportSize({width:390,height:844})

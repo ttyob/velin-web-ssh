@@ -126,6 +126,7 @@ data class AiMessage(
     val timestamp: String = "",
     val model: String = "",
     val tokens: Int = 0,
+    val sourceOffset: Long? = null,
 )
 
 @Serializable
@@ -168,6 +169,22 @@ data class AiStream(
     val activitySignature: String = "",
     val activity: List<AiActivity>? = null,
     val usage: AiSessionUsage? = null,
+    val generation: String = "",
+    val windowStart: Long? = null,
+    val replaceScope: String = "",
+    val historyCursor: String = "",
+    val hasMoreHistory: Boolean = false,
+    val catchingUp: Boolean = false,
+)
+
+@Serializable
+data class AiHistoryPage(
+    val generation: String = "",
+    val record: String = "",
+    val windowStart: Long? = null,
+    val historyCursor: String = "",
+    val hasMoreHistory: Boolean = false,
+    val messages: List<AiMessage> = emptyList(),
 )
 
 @Serializable
@@ -194,6 +211,9 @@ data class AiControls(
     val effortSupported: Boolean = false,
     val compactSupported: Boolean = false,
     val reason: String = "",
+    val effortSource: String = "",
+    val effortConfirmed: Boolean = false,
+    val effectiveEffortConfirmed: Boolean = false,
 )
 
 @Serializable
@@ -203,6 +223,14 @@ data class AiControlResult(
     val cli: String = "",
     val model: String = "",
     val effort: String = "",
+    val submitted: Boolean = false,
+    val confirmed: Boolean = false,
+    val status: String = "",
+    val requestedModel: String = "",
+    val requestedEffort: String = "",
+    val reason: String = "",
+    val effectiveEffortConfirmed: Boolean = false,
+    val confirmationSource: String = "",
 )
 
 @Serializable

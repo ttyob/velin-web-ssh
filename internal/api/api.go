@@ -93,6 +93,7 @@ type API struct {
 	sftpPoolIdle      *sftpPool
 	sftpOnce          sync.Once
 	sessionAgentLocks sync.Map
+	quickChatLocks    sync.Map
 	symbolCache       sync.Map
 }
 
@@ -178,6 +179,7 @@ func (a *API) Router() http.Handler {
 		a.registerMobileRoutes(r)
 		a.registerAIInteractionRoutes(r)
 		a.registerAITaskRoutes(r)
+		a.registerQuickChatRoutes(r)
 		a.registerSessionBridgeRoutes(r)
 		a.registerTelegramRoutes(r)
 		r.Get("/api/auth/me", a.me)
@@ -289,6 +291,7 @@ func (a *API) Router() http.Handler {
 		r.Delete("/api/file-shares/{id}/record", a.deleteFileShare)
 		r.Put("/api/file-shares/{id}/password", a.updateFileSharePassword)
 		r.Post("/api/sftp/{hostID}/search", a.workspaceSearch)
+		r.Post("/api/sftp/{hostID}/search/stream", a.workspaceSearchStream)
 		r.Post("/api/sftp/{hostID}/copy", a.workspaceCopy)
 		r.Get("/api/sftp/{hostID}/download", a.sftpDownload)
 		r.Get("/api/sftp/{hostID}/preview-image", a.sftpPreviewImage)

@@ -54,7 +54,7 @@ class AiConversationSocket(
     @Volatile private var connecting = false
     @Volatile private var lastActivityAt = 0L
 
-    private var generation = 0
+    private var reconnectGeneration = 0
     private var attempt = 0
     private var pendingReconnect: ScheduledFuture<*>? = null
     private var pingFuture: ScheduledFuture<*>? = null
@@ -62,17 +62,17 @@ class AiConversationSocket(
     @Volatile private var cursorSince = ""
     @Volatile private var cursorAfter = ""
     @Volatile private var cursorRecord = ""
+    @Volatile private var cursorGeneration = ""
 
-    fun updateCursors(since: String, after: String, record: String) {
+    fun updateCursors(since: String, after: String, record: String, generation: String = "") {
         cursorSince = since
         cursorAfter = after
         cursorRecord = record
+        cursorGeneration = generation
     }
 
-    fun start(since: String = "", after: String = "", record: String = "") {
-        cursorSince = since
-        cursorAfter = after
-        cursorRecord = record
+    fun start(since: String = "", after: String = "", record: String = "", generation: String = "") {
+        updateCursors(since, after, record, generation)
         stopped = false
         attempt = 0
         open()
@@ -117,7 +117,7 @@ class AiConversationSocket(
         connected = false
         connecting = false
         synchronized(this) {
-            generation += 1
+            reconnectGeneration += 1
             pendingReconnect?.cancel(false)
             pendingReconnect = null
             pingFuture?.cancel(false)
@@ -133,6 +133,7 @@ class AiConversationSocket(
             if (cursorSince.isNotEmpty()) add("since=" + encode(cursorSince))
             if (cursorAfter.isNotEmpty()) add("after=" + encode(cursorAfter))
             if (cursorRecord.isNotEmpty()) add("record=" + encode(cursorRecord))
+            if (cursorGeneration.isNotEmpty()) add("generation=" + encode(cursorGeneration))
         }
         val suffix = if (params.isEmpty()) "" else "?" + params.joinToString("&")
         return "/ws/sessions/$sessionId/ai-conversation$suffix"
@@ -142,8 +143,8 @@ class AiConversationSocket(
         val currentGen: Int
         synchronized(this) {
             if (stopped) return
-            generation += 1
-            currentGen = generation
+            reconnectGeneration += 1
+            currentGen = reconnectGeneration
             pendingReconnect?.cancel(false)
             pendingReconnect = null
             pingFuture?.cancel(false)
@@ -159,7 +160,7 @@ class AiConversationSocket(
             api.openWebSocket(path, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(this@AiConversationSocket) {
-                        if (stopped || currentGen != generation) {
+                        if (stopped || currentGen != reconnectGeneration) {
                             webSocket.close(1000, "stale")
                             return
                         }
@@ -170,7 +171,7 @@ class AiConversationSocket(
                         pingFuture?.cancel(false)
                         pingFuture = scheduler.scheduleWithFixedDelay(
                             {
-                                if (connected && !stopped && currentGen == generation) {
+                                if (connected && !stopped && currentGen == reconnectGeneration) {
                                     socket?.send("""{"type":"ping"}""")
                                 }
                             },
@@ -182,7 +183,7 @@ class AiConversationSocket(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (stopped || currentGen != generation) return
+                    if (stopped || currentGen != reconnectGeneration) return
                     lastActivityAt = System.currentTimeMillis()
                     handleMessage(text)
                 }
@@ -205,7 +206,7 @@ class AiConversationSocket(
         }
 
         synchronized(this) {
-            if (stopped || currentGen != generation) {
+            if (stopped || currentGen != reconnectGeneration) {
                 ws.close(1000, "stale")
             } else {
                 socket = ws
@@ -255,7 +256,7 @@ class AiConversationSocket(
     private fun onDisconnect(gen: Int, error: Throwable?, response: Response?) {
         val statusCode = response?.code
         synchronized(this) {
-            if (stopped || gen != generation) return
+            if (stopped || gen != reconnectGeneration) return
             connected = false
             connecting = false
             pingFuture?.cancel(false)
@@ -277,7 +278,7 @@ class AiConversationSocket(
 
     private fun scheduleReconnect(gen: Int) {
         synchronized(this) {
-            if (stopped || gen != generation) return
+            if (stopped || gen != reconnectGeneration) return
             val delaySec = when (attempt) {
                 0 -> 1L
                 1 -> 2L
@@ -289,7 +290,7 @@ class AiConversationSocket(
             pendingReconnect?.cancel(false)
             pendingReconnect = scheduler.schedule(
                 {
-                    if (!stopped && gen == generation) {
+                    if (!stopped && gen == reconnectGeneration) {
                         open()
                     }
                 },

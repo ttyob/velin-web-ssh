@@ -18,6 +18,7 @@ import { diagnosticCoverage, jsonDiagnostics, syntaxTreeDiagnostics } from "../c
 import { defaultEditorSettings, type EditorSettings } from "../editorPreferences";
 import { extractCodeSymbols, type CodeSymbol } from "../codeOutline";
 import { modifiedLines, type LineChange } from "../modifiedLines";
+import type { ProjectSearchHighlight } from "../projectSearch";
 import { editorCompletionSource } from "../editorCompletion";
 
 const props = defineProps<{ content: string; savedContent?: string; path: string; visible: boolean; initialLine?: number; initialColumn?: number; initialScroll?: number; languageID?: CodeLanguageId; indent?: EditorIndent; settings?: EditorSettings; readOnly?: boolean }>();
@@ -105,13 +106,15 @@ function completionExtension() {
   if (!editorSettings.value.completion) return [];
   return autocompletion({ override: [editorCompletionSource(props.languageID || codeLanguageId(props.path), editorSymbols)], activateOnTyping: true });
 }
+let projectSearchHighlight: SearchQuery | undefined;
+let navigationRevision = 0;
 const fileSearchHighlights = ViewPlugin.fromClass(class {
   decorations;
   constructor(view: EditorView) { this.decorations = this.highlight(view); }
   update(update: { view: EditorView }) { this.decorations = this.highlight(update.view); }
   highlight(view: EditorView) {
-    const query = getSearchQuery(view.state);
-    if (!searchVisible.value || !query.valid) return Decoration.none;
+    const query = searchVisible.value ? getSearchQuery(view.state) : projectSearchHighlight;
+    if (!query?.valid) return Decoration.none;
     const ranges = [];
     for (const { from, to } of view.visibleRanges) {
       const cursor = query.getCursor(view.state.doc, from, to);
@@ -180,6 +183,7 @@ function replaceText(value: string) {
 }
 function replaceSelection(value: string) { if (!editor || props.readOnly) return false; const selection = editor.state.selection.main; editor.dispatch({ changes: { ...selection, insert: value }, selection: { anchor: selection.from + value.length }, userEvent: 'input.format', scrollIntoView: true }); editor.focus(); return true; }
 function search(replace = false) {
+  projectSearchHighlight = undefined;
   searchVisible.value = true; replaceVisible.value = replace;
   const selected = editor?.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to);
   if (selected && !selected.includes('\n')) query.value = selected;
@@ -254,15 +258,29 @@ function handleCaptureKey(event: KeyboardEvent) {
   const current = editor;
   if (current && !redo(current)) undo(current);
 }
-function goTo(number: number, column = 1) {
+function goTo(number: number, column = 1, length = 0) {
   if (!editor) return;
+  navigationRevision++;
   const line = editor.state.doc.line(Math.max(1, Math.min(editor.state.doc.lines, number)));
   const position = Math.min(line.to, line.from + Math.max(0, column - 1));
-  editor.dispatch({ selection: { anchor: position }, effects: EditorView.scrollIntoView(position, { y: "center" }) }); editor.focus();
+  editor.dispatch({ selection: { anchor: position, head: Math.min(line.to, position + length) }, effects: EditorView.scrollIntoView(position, { y: "center" }) }); editor.focus();
+}
+function revealSearchMatch(line: number, column: number, length: number, options: ProjectSearchHighlight) {
+  if (!editor) return;
+  searchVisible.value = false;
+  projectSearchHighlight = new SearchQuery({ search: options.query, caseSensitive: options.caseSensitive, regexp: options.regex });
+  // Remote regex dialects can exceed JavaScript's capabilities. The clicked
+  // concrete match can still be highlighted without reinterpreting that regex.
+  if (!projectSearchHighlight.valid) {
+    const target = editor.state.doc.line(Math.max(1, Math.min(editor.state.doc.lines, line)));
+    const start = Math.min(target.to, target.from + Math.max(0, column - 1));
+    projectSearchHighlight = new SearchQuery({ search: editor.state.sliceDoc(start, Math.min(target.to, start + length)), caseSensitive: true });
+  }
+  goTo(line, column, length);
 }
 function restorePosition(line: number, column: number, scroll: number) {
-  goTo(line, column); const current = editor;
-  void nextTick(() => requestAnimationFrame(() => { if (current && current === editor) current.scrollDOM.scrollTop = scroll; }));
+  goTo(line, column); const current = editor, revision = navigationRevision;
+  void nextTick(() => requestAnimationFrame(() => { if (current && current === editor && revision === navigationRevision) current.scrollDOM.scrollTop = scroll; }));
 }
 function onScroll() { if (editor) emit("scroll", editor.scrollDOM.scrollTop); }
 function mobileAction(action: string, value = '') {
@@ -277,7 +295,7 @@ function mobileAction(action: string, value = '') {
   }
   editor.focus();
 }
-defineExpose({ mobileAction, focus, search, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
+defineExpose({ mobileAction, focus, search, revealSearchMatch, goTo, goToOffset, restorePosition, promptGoTo, selectedText, replaceText, replaceSelection, currentWord, cursorOffset, selectedRange, selectionText, applyRange, selectedLineNumbers, linesText, goToLine });
 onMounted(() => {
   mount.value?.addEventListener('keydown', handleCaptureKey, { capture: true });
   editorSymbols = props.content.length > 512 * 1024 ? [] : extractCodeSymbols(props.content, props.languageID || codeLanguageId(props.path));
@@ -293,7 +311,7 @@ onMounted(() => {
         { key: 'Shift-F10', run: view => { const coords = view.coordsAtPos(view.state.selection.main.head); if (coords) void showMenu(new MouseEvent('contextmenu', { clientX: coords.left, clientY: coords.bottom })); return true; } },
         { key: 'F12', run: () => { const word = currentWord(); if (!word) return false; emit('navigation', 'definition', word); return true; } },
         { key: 'Shift-F12', run: () => { const word = currentWord(); if (!word) return false; emit('navigation', 'references', word); return true; } },
-        { key: 'Escape', run: () => { if (!searchVisible.value) return false; closeSearch(); return true; } },
+        { key: 'Escape', run: () => { if (searchVisible.value) { closeSearch(); return true; } if (!projectSearchHighlight) return false; projectSearchHighlight = undefined; editor?.dispatch({}); return true; } },
       ])), language.of(codeLanguage(props.path, props.languageID).extension), indentation.of(indentExtension()),
         workbenchEditorTheme,
         lineEnding.of(EditorState.lineSeparator.of(props.content.includes("\r\n") ? "\r\n" : "\n")),

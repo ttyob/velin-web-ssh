@@ -208,6 +208,28 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
   return matching;
 }
 
+export function activateTerminalLinkAt(
+  terminal: Terminal,
+  column: number,
+  viewportRow: number,
+  event: MouseEvent,
+  handler: TerminalLinkHandler,
+): boolean {
+  const lineNumber = terminal.buffer.active.viewportY + viewportRow + 1;
+  const x = column + 1;
+  const target = lineNumber * terminal.cols + x;
+  const links = linksFor(terminal, lineNumber, handler);
+  for (const link of links) {
+    const start = link.range.start.y * terminal.cols + link.range.start.x;
+    const end = link.range.end.y * terminal.cols + link.range.end.x;
+    if (target >= start && target <= end) {
+      link.activate(event, link.text);
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createTerminalLinkProvider(
   terminal: Terminal,
   handler: TerminalLinkHandler,

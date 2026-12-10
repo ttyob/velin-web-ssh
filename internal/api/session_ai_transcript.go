@@ -22,18 +22,25 @@ import (
 )
 
 type cachedAITranscript struct {
-	path       string
-	size       int64
-	consumed   int64
-	modified   int64
-	checked    time.Time
-	resolved   time.Time
-	messages   []aiTranscriptMessage
-	state      aiTurnState
-	compacting bool
+	path        string
+	scope       string
+	size        int64
+	consumed    int64
+	modified    int64
+	checked     time.Time
+	resolved    time.Time
+	messages    []aiTranscriptMessage
+	state       aiTurnState
+	compacting  bool
+	generation  string
+	windowStart int64
+	before      string
+	catchingUp  bool
+	pending     []byte
 }
 
 var aiTranscriptCache sync.Map
+var aiTranscriptCacheLocks sync.Map
 
 // errAITranscriptPending reports a trusted CLI in this pane that has not
 // written its first resume record yet. The conversation is still usable: the
@@ -54,12 +61,13 @@ const (
 )
 
 type aiTranscriptMessage struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	Timestamp string `json:"timestamp,omitempty"`
-	Model     string `json:"model,omitempty"`
-	Tokens    int    `json:"tokens,omitempty"`
+	ID           string `json:"id"`
+	Role         string `json:"role"`
+	Content      string `json:"content"`
+	Timestamp    string `json:"timestamp,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Tokens       int    `json:"tokens,omitempty"`
+	SourceOffset int64  `json:"sourceOffset"`
 }
 
 // aiTurnState is the newest turn boundary a transcript record wrote. Codex and
@@ -90,8 +98,13 @@ func (state aiTurnState) String() string {
 // Only user/assistant prose is returned; tools, reasoning and system context
 // never enter the mobile transcript.
 func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string, liveRecord ...string) ([]aiTranscriptMessage, string, aiTurnState, error) {
+	snapshot, err := readAICLITranscriptSnapshot(ctx, client, cli, directory, scope, record, foreground, liveRecord...)
+	return snapshot.Messages, snapshot.Path, snapshot.State, err
+}
+
+func readAICLITranscriptSnapshot(ctx context.Context, client *sftp.Client, cli, directory, scope, record string, foreground []string, liveRecord ...string) (aiTranscriptSnapshot, error) {
 	if cli != "codex" && cli != "claude" && cli != "agy" {
-		return nil, "", aiTurnUnknown, errors.New("当前版本仅支持从 Codex、Claude Code 和 Antigravity 的会话记录读取消息")
+		return aiTranscriptSnapshot{}, errors.New("当前版本仅支持从 Codex、Claude Code 和 Antigravity 的会话记录读取消息")
 	}
 	home, err := client.Getwd()
 	if err != nil || home == "" {
@@ -123,19 +136,30 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		identity = resumeID
 	}
 	if identity == "" {
-		return nil, "", aiTurnUnknown, errors.New("无法确认当前终端的 CLI 记录身份，不会自动读取同目录其他会话；Codex 可用 codex resume <具体会话ID> 后重试")
+		return aiTranscriptSnapshot{}, errors.New("无法确认当前终端的 CLI 记录身份，不会自动读取同目录其他会话；Codex 可用 codex resume <具体会话ID> 后重试")
 	}
 	cacheKey := scope + "\x00" + cli + "\x00" + directory + "\x00" + identity
+	lockValue, _ := aiTranscriptCacheLocks.LoadOrStore(cacheKey, &sync.Mutex{})
+	cacheLock := lockValue.(*sync.Mutex)
+	cacheLock.Lock()
+	defer cacheLock.Unlock()
+	if err := ctx.Err(); err != nil {
+		return aiTranscriptSnapshot{}, err
+	}
 	if cachedValue, ok := aiTranscriptCache.Load(cacheKey); ok {
 		cached := cachedValue.(cachedAITranscript)
 		sticky := resumeID != "" || (processRecord != "" && cached.path == processRecord) || (processRecord == "" && record != "" && path.Base(cached.path) == record)
 		if cached.path != "" && sticky {
 			matches, matchErr := aiTranscriptFileMatches(client, cached.path, cli, directory, resumeID)
 			if matches && matchErr == nil {
-				if refreshed, readErr := refreshAITranscript(ctx, client, cached, cli); readErr == nil {
-					aiTranscriptCache.Store(cacheKey, refreshed)
-					return refreshed.messages, refreshed.path, refreshed.state, nil
+				refreshed, readErr := refreshAITranscript(ctx, client, cached, cli)
+				if readErr != nil {
+					// A transient range read failure must not discard an already
+					// confirmed history window by falling back to a fresh tail.
+					return aiTranscriptSnapshot{}, readErr
 				}
+				aiTranscriptCache.Store(cacheKey, refreshed)
+				return aiTranscriptSnapshotForCached(refreshed), nil
 			}
 		}
 	}
@@ -175,7 +199,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, "", aiTurnUnknown, errors.New("没有找到当前目录对应的 CLI resume 会话记录")
+		return aiTranscriptSnapshot{}, errors.New("没有找到当前目录对应的 CLI resume 会话记录")
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified > candidates[j].modified })
 	var lastErr error
@@ -185,7 +209,7 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 		if selected.path == processRecord {
 			info, statErr := client.Stat(selected.path)
 			if os.IsNotExist(statErr) || (statErr == nil && info.Size() == 0) {
-				return nil, "", aiTurnUnknown, errAITranscriptPending
+				return aiTranscriptSnapshot{}, errAITranscriptPending
 			}
 		}
 		matched, matchErr := aiTranscriptFileMatches(client, selected.path, cli, directory, resumeID)
@@ -200,29 +224,31 @@ func readAICLITranscript(ctx context.Context, client *sftp.Client, cli, director
 			// A live session exists before its first prompt creates the brain
 			// transcript; that is a pending conversation, not a failure.
 			if _, statErr := client.Stat(selected.path); statErr != nil {
-				return nil, "", aiTurnUnknown, errAITranscriptPending
+				return aiTranscriptSnapshot{}, errAITranscriptPending
 			}
 		}
-		tail, readErr := readAITranscriptTail(client, selected.path, cli, aiTranscriptColdStateScanBytes)
+		tail, readErr := readAITranscriptTailContext(ctx, client, selected.path, cli, aiTranscriptColdStateScanBytes, scope)
 		if readErr != nil {
 			lastErr = readErr
 			continue
 		}
-		if len(tail.messages) == 0 && cli != "agy" {
-			return nil, "", aiTurnUnknown, errAITranscriptPending
+		if len(tail.messages) == 0 && tail.windowStart == 0 && tail.consumed == tail.size && cli != "agy" {
+			return aiTranscriptSnapshot{}, errAITranscriptPending
 		}
 		cached := cachedAITranscript{
-			path: selected.path, size: tail.size, consumed: tail.consumed,
+			path: selected.path, scope: scope, size: tail.size, consumed: tail.consumed,
 			modified: tail.modified, checked: time.Now(), resolved: time.Now(),
 			messages: tail.messages, state: tail.state, compacting: tail.compacting,
+			generation: tail.generation, windowStart: tail.windowStart, before: tail.before,
+			catchingUp: tail.catchingUp,
 		}
 		aiTranscriptCache.Store(cacheKey, cached)
-		return tail.messages, selected.path, tail.state, nil
+		return aiTranscriptSnapshotForCached(cached), nil
 	}
 	if lastErr != nil {
-		return nil, "", aiTurnUnknown, lastErr
+		return aiTranscriptSnapshot{}, lastErr
 	}
-	return nil, "", aiTurnUnknown, errors.New("CLI resume 会话中没有可读取的对话消息")
+	return aiTranscriptSnapshot{}, errors.New("CLI resume 会话中没有可读取的对话消息")
 }
 
 func aiTranscriptFileMatches(client *sftp.Client, name, cli, directory, resumeID string) (bool, error) {
@@ -667,106 +693,32 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 	return "", errors.New("CLI record identity unavailable")
 }
 
-// refreshAITranscript re-reads the transcript the client is bound to. An
-// unchanged file is served from cache, appended turns are read as a byte range,
-// and a rewritten file falls back to the tail window.
+// refreshAITranscript continues from consumed even for a large append. Only a
+// verified generation change may replace known history with a cold window.
 func refreshAITranscript(ctx context.Context, client *sftp.Client, cached cachedAITranscript, cli string) (cachedAITranscript, error) {
-	if err := ctx.Err(); err != nil {
-		return cached, err
-	}
-	info, err := client.Stat(cached.path)
-	if err != nil {
-		return cached, err
-	}
-	size, modified := info.Size(), info.ModTime().UnixNano()
-	if size == cached.size && modified == cached.modified && len(cached.messages) > 0 {
-		cached.checked = time.Now()
-		return cached, nil
-	}
-	if cached.consumed > 0 && size > cached.consumed && size-cached.size <= aiTranscriptDeltaBytes {
-		delta, readErr := readAITranscriptWindow(client, cached.path, cached.consumed, size, cli, cached.compacting)
-		if readErr == nil {
-			merged := make([]aiTranscriptMessage, 0, len(cached.messages)+len(delta.messages))
-			merged = append(merged, cached.messages...)
-			merged = append(merged, delta.messages...)
-			if len(merged) > aiTranscriptLimitLines {
-				merged = merged[len(merged)-aiTranscriptLimitLines:]
-			}
-			cached.messages, cached.size, cached.consumed = merged, size, delta.consumed
-			cached.compacting = delta.compacting
-			if delta.state != aiTurnUnknown {
-				cached.state = delta.state
-			}
-			cached.modified, cached.checked = modified, time.Now()
-			return cached, nil
-		}
-	}
-	tail, readErr := readAITranscriptTail(client, cached.path, cli, aiTranscriptStateScanBytes)
-	if readErr != nil {
-		return cached, readErr
-	}
-	cached.messages, cached.size, cached.consumed = tail.messages, tail.size, tail.consumed
-	cached.compacting = tail.compacting
-	cached.modified, cached.checked = tail.modified, time.Now()
-	// A tail window without any boundary record must not erase the last state
-	// the client was told about; only a real boundary closes a turn.
-	if tail.state != aiTurnUnknown {
-		cached.state = tail.state
-	}
-	cached.resolved = time.Now()
-	return cached, nil
+	return refreshAITranscriptBounded(ctx, client, cached, cli)
 }
 
 // aiTranscriptRead is one bounded read of a resume file: the visible messages,
 // the byte offset consumed, and the newest turn boundary seen in the window.
 type aiTranscriptRead struct {
-	messages   []aiTranscriptMessage
-	consumed   int64
-	size       int64
-	modified   int64
-	state      aiTurnState
-	compacting bool
+	messages    []aiTranscriptMessage
+	consumed    int64
+	size        int64
+	modified    int64
+	state       aiTurnState
+	compacting  bool
+	generation  string
+	windowStart int64
+	before      string
+	catchingUp  bool
 }
 
 // readAITranscriptTail reads the newest part of a transcript. Resume files grow
 // to hundreds of megabytes, so the head of a file is the oldest conversation
 // and must never drive the live view.
 func readAITranscriptTail(client *sftp.Client, name, cli string, stateScan int64) (aiTranscriptRead, error) {
-	info, err := client.Stat(name)
-	if err != nil {
-		return aiTranscriptRead{}, err
-	}
-	size := info.Size()
-	start := size - aiTranscriptTailBytes
-	if start < 0 {
-		start = 0
-	}
-	read, readErr := readAITranscriptWindow(client, name, start, size, cli)
-	if readErr != nil {
-		return aiTranscriptRead{size: size, modified: info.ModTime().UnixNano()}, readErr
-	}
-	// A turn can print megabytes of tool output after the newest user or
-	// assistant message. An empty window would look like an empty conversation,
-	// so widen the read before giving up on it.
-	if len(read.messages) == 0 && start > 0 {
-		wideStart := size - stateScan
-		if wideStart < 0 {
-			wideStart = 0
-		}
-		if wideStart < start {
-			if wide, wideErr := readAITranscriptWindow(client, name, wideStart, size, cli); wideErr == nil && len(wide.messages) > 0 {
-				read = wide
-			}
-		}
-	}
-	if len(read.messages) > aiTranscriptLimitLines {
-		read.messages = read.messages[len(read.messages)-aiTranscriptLimitLines:]
-	}
-	if read.state == aiTurnUnknown {
-		read.state = newestAITurnState(client, name, cli, size, stateScan)
-	}
-	read.size, read.modified = size, info.ModTime().UnixNano()
-	return read, nil
+	return readAITranscriptTailContext(context.Background(), client, name, cli, stateScan)
 }
 
 // newestAITurnState walks backwards from the end of the file to the newest
@@ -844,6 +796,16 @@ func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, 
 		return read, err
 	}
 	defer file.Close()
+	// Tail windows can begin inside a JSONL record. Only a real line start
+	// supplies a stable source offset; discard the leading fragment.
+	skipFragment := false
+	if start > 0 {
+		var previous [1]byte
+		if _, err := file.ReadAt(previous[:], start-1); err != nil {
+			return read, err
+		}
+		skipFragment = previous[0] != '\n'
+	}
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
 		return read, err
 	}
@@ -852,11 +814,16 @@ func readAITranscriptWindow(client *sftp.Client, name string, start, end int64, 
 	for {
 		line, readErr := reader.ReadBytes('\n')
 		if len(line) > 0 && line[len(line)-1] == '\n' {
+			offset := read.consumed
 			read.consumed += int64(len(line))
+			if skipFragment {
+				skipFragment = false
+				continue
+			}
 			record := line[:len(line)-1]
 			var parsed map[string]any
 			if json.Unmarshal(record, &parsed) == nil {
-				read.messages = append(read.messages, parseAITranscriptRecord(parsed, cli)...)
+				read.messages = append(read.messages, parseAITranscriptRecord(parsed, cli, offset)...)
 				var state aiTurnState
 				state, compacting = aiTurnStep(parsed, cli, compacting)
 				if state != aiTurnUnknown {
@@ -1058,30 +1025,59 @@ func walkRemoteFiles(ctx context.Context, client *sftp.Client, root string, dept
 func parseAITranscript(reader io.Reader, cli string, maxLines, maxBytes int) ([]aiTranscriptMessage, error) {
 	scanner := bufio.NewScanner(io.LimitReader(reader, int64(maxBytes)))
 	scanner.Buffer(make([]byte, 32<<10), maxBytes)
+	var offset, recordOffset int64
+	scanner.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		advance, token, err := bufio.ScanLines(data, atEOF)
+		recordOffset = offset
+		offset += int64(advance) // Include CRLF and blank lines in source offsets.
+		return advance, token, err
+	})
 	result := make([]aiTranscriptMessage, 0, 128)
 	for scanner.Scan() {
-		line := scanner.Bytes()
-		messages := parseAITranscriptLine(line, cli)
-		result = append(result, messages...)
+		var record map[string]any
+		if json.Unmarshal(scanner.Bytes(), &record) != nil {
+			continue
+		}
+		if cli == "claude" && aiTranscriptClaudeProgress(record) && stringValue(record["uuid"]) != "" {
+			result = removeAITranscriptMessage(result, "claude:"+stringValue(record["uuid"]))
+		}
+		result = append(result, parseAITranscriptRecord(record, cli, recordOffset)...)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	result = mergeAITranscriptMessages(nil, result)
 	if len(result) > maxLines {
 		result = result[len(result)-maxLines:]
 	}
 	return result, nil
 }
 
-func parseAITranscriptLine(line []byte, cli string) []aiTranscriptMessage {
+func parseAITranscriptLine(line []byte, cli string, offset ...int64) []aiTranscriptMessage {
 	var record map[string]any
 	if json.Unmarshal(line, &record) != nil {
 		return nil
 	}
-	return parseAITranscriptRecord(record, cli)
+	return parseAITranscriptRecord(record, cli, offset...)
 }
 
-func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMessage {
+func parseAITranscriptRecord(record map[string]any, cli string, offset ...int64) (messages []aiTranscriptMessage) {
+	defer func() {
+		visible := messages[:0]
+		for _, message := range messages {
+			if len(offset) > 0 {
+				message.SourceOffset = offset[0]
+			}
+			if message.Role == "assistant" {
+				_, message.Content = splitThinkingTags(message.Content)
+				if strings.TrimSpace(message.Content) == "" {
+					continue
+				}
+			}
+			visible = append(visible, message)
+		}
+		messages = visible
+	}()
 	if cli == "agy" {
 		stamp := stringValue(record["created_at"])
 		index := 0
@@ -1097,7 +1093,7 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 			return []aiTranscriptMessage{{ID: "agy:user:" + strconv.Itoa(index), Role: "user", Content: text, Timestamp: stamp}}
 		case "PLANNER_RESPONSE":
 			text := strings.TrimSpace(stringValue(record["content"]))
-			if !visibleUserText(text) {
+			if text == "" {
 				return nil
 			}
 			tokens := 0
@@ -1110,21 +1106,18 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 		}
 		return nil
 	}
+	if aiTranscriptContextRecord(record) {
+		return nil
+	}
 	if cli == "codex" {
 		payload, _ := record["payload"].(map[string]any)
+		if aiTranscriptContextRecord(payload) {
+			return nil
+		}
 		switch record["type"] {
 		case "event_msg":
-			// Commentary is displayable progress, unlike reasoning/tool data.
-			// Final agent_message events also appear in task_complete, so leave
-			// those to the turn boundary to avoid duplicate final replies.
-			if payload["type"] == "agent_message" && payload["phase"] == "commentary" {
-				text := stringValue(payload["message"])
-				if strings.TrimSpace(text) == "" {
-					return nil
-				}
-				stamp := stringValue(record["timestamp"])
-				return []aiTranscriptMessage{{ID: "codex:progress:" + transcriptRecordID(stamp+"\x00"+text), Role: "assistant", Content: text, Timestamp: stamp}}
-			}
+			// Progress belongs to the activity stream. Only effective prose
+			// counts toward the bounded conversation/history window.
 			if payload["type"] != "task_complete" {
 				return nil
 			}
@@ -1132,7 +1125,7 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 			if strings.TrimSpace(text) == "" {
 				return nil
 			}
-			return []aiTranscriptMessage{{ID: "codex:" + stringValue(payload["turn_id"]), Role: "assistant", Content: text, Timestamp: stringValue(record["timestamp"])}}
+			return []aiTranscriptMessage{{ID: "codex:" + codexTranscriptMessageID(record, payload, text, offset...), Role: "assistant", Content: text, Timestamp: stringValue(record["timestamp"])}}
 		case "response_item":
 			if payload["type"] != "message" || payload["role"] != "user" {
 				return nil
@@ -1141,10 +1134,7 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 			if !visibleUserText(text) {
 				return nil
 			}
-			id := stringValue(payload["id"])
-			if id == "" {
-				id = transcriptRecordID(text)
-			}
+			id := codexTranscriptMessageID(record, payload, text, offset...)
 			return []aiTranscriptMessage{{ID: "codex:user:" + id, Role: "user", Content: text, Timestamp: stringValue(record["timestamp"])}}
 		default:
 			return nil
@@ -1154,19 +1144,13 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 	if role != "user" && role != "assistant" {
 		return nil
 	}
-	if flag, _ := record["isSidechain"].(bool); flag {
-		return nil
-	}
-	if flag, _ := record["isMeta"].(bool); flag {
-		return nil
-	}
-	if flag, _ := record["isCompactSummary"].(bool); flag {
-		return nil
-	}
 	message, _ := record["message"].(map[string]any)
+	if role == "assistant" && aiTranscriptClaudeProgress(record) {
+		return nil
+	}
 	content := message["content"]
 	text := transcriptText(content, role)
-	if !visibleUserText(text) {
+	if strings.TrimSpace(text) == "" || (role == "user" && !visibleUserText(text)) {
 		return nil
 	}
 	usage, _ := message["usage"].(map[string]any)
@@ -1176,7 +1160,11 @@ func parseAITranscriptRecord(record map[string]any, cli string) []aiTranscriptMe
 			tokens += int(value)
 		}
 	}
-	return []aiTranscriptMessage{{ID: "claude:" + stringValue(record["uuid"]), Role: role, Content: text, Timestamp: stringValue(record["timestamp"]), Model: stringValue(message["model"]), Tokens: tokens}}
+	id := stringValue(record["uuid"])
+	if id == "" {
+		id = codexTranscriptMessageID(record, nil, text, offset...)
+	}
+	return []aiTranscriptMessage{{ID: "claude:" + id, Role: role, Content: text, Timestamp: stringValue(record["timestamp"]), Model: stringValue(message["model"]), Tokens: tokens}}
 }
 
 func agyIsCompactCommand(record map[string]any) bool {
@@ -1246,13 +1234,25 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 		}
 		return aiTurnUnknown
 	}
+	if aiTranscriptContextRecord(record) {
+		return aiTurnUnknown
+	}
 	if cli == "codex" {
 		if stringValue(record["type"]) != "event_msg" {
 			return aiTurnUnknown
 		}
 		payload, _ := record["payload"].(map[string]any)
+		if aiTranscriptContextRecord(payload) {
+			return aiTurnUnknown
+		}
 		switch stringValue(payload["type"]) {
-		case "task_started", "user_message", "agent_message":
+		case "user_message":
+			text := stringValue(payload["message"])
+			if strings.TrimSpace(text) != "" && !visibleUserText(text) {
+				return aiTurnUnknown
+			}
+			return aiTurnRunning
+		case "task_started", "agent_message":
 			return aiTurnRunning
 		case "task_complete", "turn_aborted", "error":
 			return aiTurnIdle
@@ -1260,15 +1260,6 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 		return aiTurnUnknown
 	}
 	if cli != "claude" {
-		return aiTurnUnknown
-	}
-	if flag, _ := record["isSidechain"].(bool); flag {
-		return aiTurnUnknown
-	}
-	if flag, _ := record["isMeta"].(bool); flag {
-		return aiTurnUnknown
-	}
-	if flag, _ := record["isCompactSummary"].(bool); flag {
 		return aiTurnUnknown
 	}
 	switch stringValue(record["type"]) {
@@ -1301,19 +1292,64 @@ func aiTurnStateForRecord(record map[string]any, cli string) aiTurnState {
 	return aiTurnUnknown
 }
 
-// injectedUserText lists the wrappers Codex and Claude Code write around
-// machine generated context. They arrive as user records but are not part of
-// the conversation the terminal is showing.
+func aiTranscriptClaudeProgress(record map[string]any) bool {
+	if stringValue(record["type"]) != "assistant" {
+		return false
+	}
+	message, _ := record["message"].(map[string]any)
+	if stringValue(message["stop_reason"]) == "tool_use" {
+		return true
+	}
+	blocks, _ := message["content"].([]any)
+	for _, raw := range blocks {
+		block, _ := raw.(map[string]any)
+		if stringValue(block["type"]) == "tool_use" {
+			return true
+		}
+	}
+	return false
+}
+
+func aiTranscriptContextRecord(record map[string]any) bool {
+	for _, key := range []string{"isSidechain", "isMeta", "isCompactSummary"} {
+		if flag, _ := record[key].(bool); flag {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep source IDs (including the legacy turn ID for final replies). Without a
+// source ID, a timestamp/text hash alone cannot distinguish real repetitions.
+// The absolute JSONL byte offset is stable across cold tails, cache refreshes
+// and delta windows, unlike a scan-local message counter.
+func codexTranscriptMessageID(record, payload map[string]any, text string, offset ...int64) string {
+	turn := stringValue(payload["turn_id"])
+	if turn == "" {
+		turn = stringValue(record["turn_id"])
+	}
+	// Final replies use the turn key shared with the activity bundle so tools
+	// stay attached to their answer even when the event also carries an ID.
+	if payload["type"] == "task_complete" && turn != "" {
+		return turn
+	}
+	for _, source := range []map[string]any{payload, record} {
+		for _, key := range []string{"id", "message_id", "uuid"} {
+			if id := stringValue(source[key]); id != "" {
+				return id
+			}
+		}
+	}
+	id := "fallback:" + transcriptRecordID(turn+"\x00"+stringValue(record["timestamp"])+"\x00"+text)
+	if len(offset) > 0 {
+		id += ":" + strconv.FormatInt(offset[0], 10)
+	}
+	return id
+}
+
+// These textual envelopes have no closing tag. XML-like context is checked
+// separately so a prompt quoting a wrapper and asking about it stays visible.
 var injectedUserText = []string{
-	"<environment_context>",
-	"<user_instructions>",
-	"<turn_aborted>",
-	"<local-command-",
-	"<command-name>",
-	"<command-message>",
-	"<command-args>",
-	"<ide_opened_file>",
-	"<ide_selection>",
 	"# AGENTS.md instructions",
 	"# Context from my IDE setup",
 	"Caveat: The messages below",
@@ -1330,6 +1366,42 @@ func visibleUserText(value string) bool {
 		if strings.HasPrefix(trimmed, prefix) {
 			return false
 		}
+	}
+	return !injectedUserContext(trimmed)
+}
+
+// Suppress only a whole envelope (or a sequence of envelopes), never an inline
+// mention, Markdown quotation/code block, or wrapper followed by user prose.
+func injectedUserContext(value string) bool {
+	for value != "" {
+		if !strings.HasPrefix(value, "<") {
+			return false
+		}
+		end := strings.IndexAny(value, " \t\r\n>")
+		if end < 0 {
+			return false
+		}
+		tag := value[1:end]
+		switch tag {
+		case "environment_context", "user_instructions", "developer_instructions",
+			"turn_aborted", "command-name", "command-message", "command-args",
+			"ide_opened_file", "ide_selection", "task-notification",
+			"subagent_notification", "system-reminder":
+		default:
+			if !strings.HasPrefix(tag, "local-command-") {
+				return false
+			}
+		}
+		openEnd := strings.IndexByte(value, '>')
+		if openEnd < 0 {
+			return false
+		}
+		closeTag := "</" + tag + ">"
+		closeStart := strings.Index(value[openEnd+1:], closeTag)
+		if closeStart < 0 {
+			return false
+		}
+		value = strings.TrimSpace(value[openEnd+1+closeStart+len(closeTag):])
 	}
 	return true
 }

@@ -14,6 +14,7 @@ import { isNetworkFailure, nextRefreshDelay, refreshStatusLabel } from "../edito
 import { addWorkspaceFileIndex, loadWorkspaceFileIndex, markWorkspaceFileIndexStale } from "../workspaceStorage";
 import { codeLanguageId, type CodeLanguageId } from "../codeLanguageDetection";
 import { diagnosticCoverage } from "../codeDiagnostics";
+import type { ProjectSearchHighlight } from "../projectSearch";
 import CodeProjectSearch from "./CodeProjectSearch.vue";
 import { useAuthStore } from "../stores/auth";
 import { loadWorkspaceState, saveWorkspaceState, workspaceStateKey, type WorkspaceDocumentState } from "../codeWorkspaceState";
@@ -21,7 +22,7 @@ import { replaceCodeHunk, type CodeHunk } from "../codeHunks";
 import { api, ApiError } from "../api";
 import { createRemoteFiles, fileName, isRemoteFileMissing, joinRemotePath, relativeRemotePath, withinRemotePath, type RemoteFileEntry } from "../remoteFiles";
 import { createRemoteGit, shellQuote, type GitTask } from "../remoteGit";
-import { gitRemoteBranchParts, hasUnstagedChanges, isStaged, type GitBranch as GitBranchInfo, type GitChange, type GitRemote, type GitStatus } from "../git";
+import { gitChangePaths, gitRemoteBranchParts, hasUnstagedChanges, isStaged, type GitBranch as GitBranchInfo, type GitChange, type GitRemote, type GitStatus } from "../git";
 import { readRecentBranches, rememberRecentBranch, writeRecentBranches } from "../recentBranches";
 import type { GitBranchMergePreview, GitBranchOverview } from "../remoteGit";
 import { codeLanguage } from "../codeLanguages";
@@ -369,6 +370,8 @@ const symbolScope = ref<'file' | 'project'>('file');
 const projectSymbols = ref<ProjectSymbolResult[]>([]);
 const projectSymbolsLoading = ref(false), projectSymbolsLimited = ref(false), projectSymbolsError = ref(''), projectSymbolQuery = ref('');
 let symbolController: AbortController | undefined;
+type EditorLocation = { line: number; column: number; length?: number; search?: ProjectSearchHighlight };
+const pendingEditorLocations = new Map<string, EditorLocation>();
 const editorRefs = new Map<string, InstanceType<typeof RemoteCodeEditor>>();
 let indexController: AbortController | undefined;
 let disposed = false;
@@ -409,8 +412,21 @@ function badge(path: string) {
     return change ? isConflict(change) ? "!" : change.worktree === "?" ? "U" : change.worktree.trim() || change.index.trim() : "";
 }
 function setEditorRef(id: string, value: unknown) {
-  if (value) editorRefs.set(id, value as InstanceType<typeof RemoteCodeEditor>);
+  if (value) { editorRefs.set(id, value as InstanceType<typeof RemoteCodeEditor>); void nextTick(() => applyPendingEditorLocation(id)); }
   else editorRefs.delete(id);
+}
+function applyPendingEditorLocation(id: string) {
+  const location = pendingEditorLocations.get(id), editor = editorRefs.get(id);
+  if (!location || !editor || activeID.value !== id) return false;
+  pendingEditorLocations.delete(id);
+  if (location.search) editor.revealSearchMatch(location.line, location.column, location.length || 0, location.search);
+  else editor.goTo(location.line, location.column, location.length);
+  return true;
+}
+function queueEditorLocation(doc: Document, location: EditorLocation) {
+  doc.line = location.line; doc.column = location.column;
+  pendingEditorLocations.set(doc.id, location);
+  void nextTick(() => applyPendingEditorLocation(doc.id));
 }
 function rememberRendered(doc: Document) {
   const active = activeID.value;
@@ -425,7 +441,7 @@ function activateDocument(doc: Document, recordNavigation = false) {
     rememberRecent(doc.path);
     if (recordNavigation && !navigatingHistory) recordNavigationPoint({ path: doc.path, line: doc.line, column: doc.column });
   }
-  nextTick(() => editorRefs.get(doc.id)?.focus());
+  nextTick(() => { if (activeID.value === doc.id && !applyPendingEditorLocation(doc.id)) editorRefs.get(doc.id)?.focus(); });
 }
 function focusEditor() { if (activeDocument.value?.kind === 'file') editorRefs.get(activeID.value)?.focus(); else workspaceElement.value?.focus(); }
 function recordNavigationPoint(point: { path: string; line: number; column: number }) {
@@ -483,7 +499,7 @@ function selectFile(entry: RemoteFileEntry) {
   if (entry.symlink) { ElMessage.info("符号链接请通过 SFTP 或终端处理"); return; }
   if (!entry.directory) void openFile(entry.path, entry.size);
 }
-async function openFile(path: string, size?: number, location?: { line: number; column: number }, recordLocation = true) {
+async function openFile(path: string, size?: number, location?: EditorLocation, recordLocation = true) {
   if (fileMutationBusy.value) return;
   if (!location && recordLocation && !navigatingHistory) {
     const active = activeDocument.value;
@@ -494,9 +510,8 @@ async function openFile(path: string, size?: number, location?: { line: number; 
   if (existing) {
     activateDocument(existing);
     if (location) {
-      existing.line = location.line; existing.column = location.column;
+      queueEditorLocation(existing, location);
       if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, ...location });
-      nextTick(() => editorRefs.get(existing.id)?.goTo(location.line, location.column));
     } else if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, line: existing.line, column: existing.column });
     return;
   }
@@ -505,8 +520,9 @@ async function openFile(path: string, size?: number, location?: { line: number; 
   const doc = reactive<FileDocument>({ id: `file:${++documentSequence}`, kind: "file", path, content: "", saved: "", version: "", statVersion: undefined, loading: true, saving: false, error: "", conflict: false, remoteChanged: false, remoteMissing: false, readOnly: large, line: 1, column: 1, scroll: 0, symbols: [] });
   documents.value.push(doc);
   activateDocument(doc);
+  if (location) { queueEditorLocation(doc, location); if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, ...location }); }
   await loadDocument(doc, large);
-  if (location) { doc.line = location.line; doc.column = location.column; if (recordLocation && !navigatingHistory) recordNavigationPoint({ path, ...location }); await nextTick(); editorRefs.get(doc.id)?.goTo(location.line, location.column); }
+  await nextTick(); applyPendingEditorLocation(doc.id);
 }
 async function loadDocument(doc: FileDocument, allowOversize = false) {
   doc.loading = true; doc.error = ""; doc.saveError = "";
@@ -813,6 +829,56 @@ async function setChangeStaged(change: GitChange, staged: boolean) {
     return git.unstageFallback(repository.value, change.path, capabilities?.capabilities.restore !== false);
   }, staged ? `已暂存 ${change.path}` : `已取消暂存 ${change.path}`);
 }
+function directoryScope(path: string, selected: GitChange[], staged: boolean) {
+  const wanted = new Set(selected.filter(change => change.path.startsWith(`${path}/`)).map(change => change.path));
+  return (gitStatus.value?.changes || []).filter(change => wanted.has(change.path) && (staged ? isStaged(change) : hasUnstagedChanges(change)));
+}
+async function setDirectoryStaged(path: string, selected: GitChange[], staged: boolean) {
+  if (!repository.value) return;
+  const affected = directoryScope(path, selected, !staged);
+  if (!affected.length) { ElMessage.info('该目录已没有需要处理的更改，请刷新列表'); return; }
+  if (affected.length > 1) {
+    const names = affected.slice(0, 8).map(change => change.path).join('\n');
+    try { await ElMessageBox.confirm(`将${staged ? '暂存' : '取消暂存'}目录“${path}”中的 ${affected.length} 个变更：\n${names}${affected.length > 8 ? `\n…另有 ${affected.length - 8} 个文件` : ''}`, staged ? '暂存目录更改' : '取消目录暂存', { confirmButtonText: staged ? '暂存目录' : '取消目录暂存', cancelButtonText: '取消', closeOnClickModal: false }); }
+    catch { return; }
+  }
+  await gitOperation(`${staged ? 'stage' : 'unstage'}-directory:${path}`, async () => {
+    const paths = gitChangePaths(affected);
+    if (staged) return git.stagePaths(repository.value, paths);
+    const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+    return git.unstagePaths(repository.value, paths, capabilities?.capabilities.restore !== false);
+  }, `已${staged ? '暂存' : '取消暂存'} ${affected.length} 个文件`);
+}
+async function discardDirectoryChanges(path: string, selected: GitChange[]) {
+  if (!repository.value || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
+  const affected = directoryScope(path, selected, false);
+  if (!affected.length) { ElMessage.info('该目录已没有需要处理的更改，请刷新列表'); return; }
+  if (affected.some(isConflict)) { ElMessage.warning('目录中包含合并冲突，请先在冲突管理中处理'); return; }
+  const paths = new Set(gitChangePaths(affected).map(name => joinRemotePath(repository.value, name)));
+  const hasDirty = () => dirtyDocuments.value.some(doc => paths.has(doc.path));
+  if (hasDirty()) { ElMessage.warning('目录中有未保存的文件，请先保存或关闭，再放弃 Git 更改'); return; }
+  const untracked = affected.filter(change => change.index === '?' && change.worktree === '?');
+  const tracked = affected.filter(change => !untracked.includes(change));
+  const list = affected.slice(0, 10).map(change => change.path).join('\n');
+  const detail = [tracked.length ? `${tracked.length} 个已跟踪文件：还原未暂存修改，保留暂存区内容。` : '', untracked.length ? `${untracked.length} 个未跟踪文件：从磁盘永久删除。` : ''].filter(Boolean).join('\n');
+  try { await ElMessageBox.confirm(`放弃目录“${path}”下列 ${affected.length} 个变更？\n${list}${affected.length > 10 ? `\n…另有 ${affected.length - 10} 个文件` : ''}\n\n${detail}\n仅处理这些文件，不会删除整个目录。`, '放弃目录更改', { confirmButtonText: '放弃目录更改', cancelButtonText: '取消', type: 'warning', closeOnClickModal: false }); }
+  catch { return; }
+  if (hasDirty()) { ElMessage.warning('目录中有新的未保存内容，请先处理后再试'); return; }
+  await gitOperation(`discard-directory:${path}`, async () => {
+    if (tracked.length) {
+      const capabilities = await git.capabilities(repository.value).catch(() => undefined);
+      await git.restoreWorktreePaths(repository.value, tracked.map(change => change.path), capabilities?.capabilities.restore !== false);
+    }
+    for (const change of untracked) await files.remove(joinRemotePath(repository.value, change.path), false);
+  }, `已放弃 ${affected.length} 个文件的未暂存更改`);
+  if (!gitOperationError.value) informedGitignorePaths.value = informedGitignorePaths.value.filter(name => !affected.some(change => change.path === name));
+}
+async function revealGitPath(path: string) {
+  const absolute = joinRemotePath(repository.value, path);
+  if (!withinRemotePath(props.rootPath, absolute)) { emit('files', path.includes('/') ? absolute.slice(0, absolute.lastIndexOf('/')) : repository.value); return; }
+  panel.value = 'files'; panelOpen.value = true;
+  await nextTick(); await fileTree.value?.reveal(absolute);
+}
 async function discardGitChange(change: GitChange) {
   if (!repository.value || gitBusy.value || fullGitBusy.value || fileMutationBusy.value) return;
   const absolutePath = joinRemotePath(repository.value, change.path);
@@ -844,25 +910,28 @@ async function discardGitChange(change: GitChange) {
   }, staged ? `已将 ${change.path} 移回待暂存更改` : untracked ? `已删除未跟踪文件 ${change.path}` : `已撤销 ${change.path} 的修改`);
   if (!gitOperationError.value) informedGitignorePaths.value = informedGitignorePaths.value.filter(path => path !== change.path);
 }
-async function addToGitignore(change: GitChange) {
+async function addToGitignore(change: GitChange) { await addGitignorePattern(change.path, change.path, change.path); }
+async function ignoreGitDirectory(path: string) {
+  // Root-anchor the pattern and escape wildcard characters in literal directory names.
+  const pattern = `/${path.replace(/[\\*?\[\] ]/g, character => `\\${character}`)}/`;
+  await addGitignorePattern(pattern, `${path}/`, path);
+}
+async function addGitignorePattern(pattern: string, key: string, label: string) {
   if (!repository.value) return;
-  const ignorePath = joinRemotePath(repository.value, ".gitignore");
+  if (/[\r\n]/.test(pattern)) { ElMessage.error('路径包含换行，无法直接添加到 .gitignore'); return; }
+  const ignorePath = joinRemotePath(repository.value, '.gitignore');
   try {
-    try { await ElMessageBox.confirm(`将“${change.path}”加入仓库根目录的 .gitignore？已跟踪文件不会被 Git 自动忽略。`, "添加到 .gitignore", { confirmButtonText: "添加", cancelButtonText: "取消", closeOnClickModal: false }); } catch { return; }
-    await gitOperation(`ignore:${change.path}`, async () => {
+    try { await ElMessageBox.confirm(`将“${label}”加入仓库根目录的 .gitignore？已跟踪文件不会被 Git 自动忽略。`, '添加到 .gitignore', { confirmButtonText: '添加', cancelButtonText: '取消', closeOnClickModal: false }); } catch { return; }
+    await gitOperation(`ignore:${key}`, async () => {
       const info = await files.info(ignorePath).catch(() => undefined);
-      let current = "", existingVersion = "";
-      if (info?.exists) {
-        const remote = await files.read(ignorePath);
-        current = remote.content; existingVersion = remote.version;
-      }
-      const lines = current.split(/\r?\n/);
-      if (lines.includes(change.path)) { ElMessage.info(`${change.path} 已在 .gitignore 中`); return false; }
-      const content = `${current}${current && !current.endsWith("\n") ? "\n" : ""}${change.path}\n`;
+      let current = '', existingVersion = '';
+      if (info?.exists) { const remote = await files.read(ignorePath); current = remote.content; existingVersion = remote.version; }
+      if (current.split(/\r?\n/).includes(pattern)) { ElMessage.info(`${label} 已在 .gitignore 中`); return false; }
+      const content = `${current}${current && !current.endsWith('\n') ? '\n' : ''}${pattern}\n`;
       if (info?.exists) await files.save(ignorePath, content, existingVersion);
-      else await files.upload(ignorePath, new Blob([content], { type: "text/plain; charset=utf-8" }));
-    }, `已将 ${change.path} 添加到 .gitignore`);
-    if (!gitOperationError.value) informedGitignorePaths.value = [...new Set([...informedGitignorePaths.value, change.path])];
+      else await files.upload(ignorePath, new Blob([content], { type: 'text/plain; charset=utf-8' }));
+    }, `已将 ${label} 添加到 .gitignore`);
+    if (!gitOperationError.value) informedGitignorePaths.value = [...new Set([...informedGitignorePaths.value, key])];
   } catch (error) { ElMessage.error(message(error)); }
 }
 async function toggleChangeGroup(staged: boolean, confirmed = false) {
@@ -2157,7 +2226,7 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
           <template v-else-if="panel === 'git'"><button aria-label="刷新 Git" title="刷新 Git" :disabled="gitLoading || (!!gitBusy || fullGitBusy || fileMutationBusy)" @click="refreshGit(true, false, true)"><RefreshCw :size="14" /></button><button aria-label="同步远程" :title="gitStatus?.behind ? '拉取 ' + gitStatus.behind + ' 个提交' : gitStatus?.ahead ? '推送 ' + gitStatus.ahead + ' 个提交' : !gitStatus?.tracking ? '发布当前分支到远程' : '抓取远程更新'" :disabled="!repository || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" @click="syncAll"><RefreshCw :size="15" /></button><button aria-label="合并分支" title="把当前分支合并到其他分支" :disabled="!repository || gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy || !gitStatus?.branch || gitStatus.branch === 'HEAD' || !!conflicts.length" @click="openMergeBranchDialog"><GitMerge :size="15" /></button><button aria-label="打开 Git 管理" title="打开 Git 管理" :disabled="fullGitBusy || fileMutationBusy" @click="openGitManager('status')"><Settings2 :size="15" /></button></template>
         </header>
         <div v-show="panel === 'files'" class="code-file-panel-host"><RemoteFileTree ref="fileTree" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :active-path="activeDocument?.path" :visible="visible && panelOpen && panel === 'files'" :locked="locked" :badge="badge" :before-mutation="beforeFileMutation" :delete-warning="deleteWarning" :expanded-paths="expandedPaths" @expanded="expandedPaths = $event" @open="selectFile" @changed="filesChanged" @loading="treeLoading = $event" @busy="fileMutationBusy = $event" /></div>
-        <CodeProjectSearch v-show="panel === 'search'" ref="projectSearch" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :state-key="stateKey" :locked="locked" @open="(path, line, column) => openFile(path, undefined, { line, column })" @changed="projectChanged" />
+        <CodeProjectSearch v-show="panel === 'search'" ref="projectSearch" :hostID="host.id" :sessionID="sessionId" :root-path="rootPath" :state-key="stateKey" :locked="locked" @open="(path, line, column, length, search) => openFile(path, undefined, { line, column, length, search })" @changed="projectChanged" />
         <CodeOutline v-show="panel === 'outline'" :symbols="symbolScope === 'file' ? activeDocument?.symbols || [] : projectSymbols" :line="activeDocument?.line || 1" :scope="symbolScope" :loading="projectSymbolsLoading" :limited="symbolScope === 'project' && projectSymbolsLimited" :error="projectSymbolsError" :query="projectSymbolQuery" @update:query="projectSymbolQuery = $event" @scope="selectSymbolScope" @refresh="loadProjectSymbols(true)" @open="symbolScope === 'file' ? openOutlineSymbol($event) : openProjectSymbol($event as ProjectSymbolResult)" />
         <CodeProblems v-show="panel === 'problems'" :problems="renderedProblems" :current-path="activeDocument?.path" :root-path="rootPath" :syntax-label="activeDiagnosticCoverage ? `${activeDiagnosticCoverage.label} · ${activeDiagnosticCoverage.supported ? '语法检查已启用' : '未执行语法检查'}` : undefined" :syntax-detail="activeDiagnosticCoverage?.detail" :syntax-checked="activeDiagnosticCoverage?.supported" @open="openProblem" @clear-file="clearFileProblems" />
         <CodeReferences v-show="panel === 'references'" :word="referenceWord" :items="referenceItems" :loading="referencesLoading" :error="referencesError" :partial="referencesPartial" @open="openReference" @definition="navigateSymbol('definition', referenceWord)" @refresh="findReferences(referenceWord)" @close="closeReferences" />
@@ -2177,8 +2246,8 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
             </div>
             <div class="code-change-groups">
             <section v-if="conflicts.length" class="code-conflict-focus"><header><span><CircleAlert :size="14" />合并冲突</span><small>{{ conflicts.length }} 个待处理</small></header><button v-for="change in conflicts" :key="change.path" class="code-conflict-file" @click="openGitManager('status', change)"><FileDiff :size="14" /><span>{{ change.path }}</span><ChevronRight :size="13" /></button><button class="code-inline-link" @click="openGitManager('status')">打开冲突专注模式</button></section>
-            <CodeGitChanges :storage-key="`${stateKey}:git:unstaged`" group="worktree" :changes="unstagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'worktree')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, true)" @discard="discardGitChange" @ignore="addToGitignore" @toggle-all="toggleChangeGroup(false)" @toggle-view="toggleGitChangeView" />
-            <CodeGitChanges :storage-key="`${stateKey}:git:staged`" group="staged" :changes="stagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'staged')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, false)" @discard="discardGitChange" @ignore="addToGitignore" @toggle-all="toggleChangeGroup(true)" @toggle-view="toggleGitChangeView" />
+            <CodeGitChanges :storage-key="`${stateKey}:git:unstaged`" group="worktree" :repository="repository" :changes="unstagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'worktree')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, true)" @discard="discardGitChange" @ignore="addToGitignore" @directory-toggle="(path, selected) => setDirectoryStaged(path, selected, true)" @directory-discard="discardDirectoryChanges" @directory-ignore="ignoreGitDirectory" @reveal="revealGitPath" @open-directory="path => emit('files', joinRemotePath(repository, path))" @refresh="refreshGit(false)" @toggle-all="toggleChangeGroup(false)" @toggle-view="toggleGitChangeView" />
+            <CodeGitChanges :storage-key="`${stateKey}:git:staged`" group="staged" :repository="repository" :changes="stagedChanges" :tree="gitChangeView === 'tree'" :busy="gitLoading || !!gitBusy || fullGitBusy || fileMutationBusy" :ignored-paths="ignoredGitPaths" @compare="change => openDiff(change, 'staged')" @edit="change => openFile(joinRemotePath(repository, change.path))" @toggle="change => setChangeStaged(change, false)" @discard="discardGitChange" @ignore="addToGitignore" @directory-toggle="(path, selected) => setDirectoryStaged(path, selected, false)" @directory-discard="discardDirectoryChanges" @directory-ignore="ignoreGitDirectory" @reveal="revealGitPath" @open-directory="path => emit('files', joinRemotePath(repository, path))" @refresh="refreshGit(false)" @toggle-all="toggleChangeGroup(true)" @toggle-view="toggleGitChangeView" />
             </div>
             </div>
           </template>

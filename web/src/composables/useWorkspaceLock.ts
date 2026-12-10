@@ -16,7 +16,7 @@ export function autoLockDelay(minutes: number) {
 }
 
 export function useWorkspaceLock(options: {
-  preferences: Preferences;
+  preferences: Pick<Preferences, "lockEnabled" | "autoLockMinutes" | "lockOnShortcut">;
   auth: ReturnType<typeof useAuthStore>;
   closeOverlays: () => void;
   reload: () => Promise<void>;

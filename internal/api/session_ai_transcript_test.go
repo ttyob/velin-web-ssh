@@ -2,16 +2,151 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/pkg/sftp"
 )
+
+func transcriptRecordJSON(t *testing.T, record map[string]any) string {
+	t.Helper()
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func codexUserTranscriptRecord(stamp, id, turn, text string) map[string]any {
+	return map[string]any{
+		"type": "response_item", "timestamp": stamp,
+		"payload": map[string]any{"type": "message", "role": "user", "id": id, "turn_id": turn,
+			"content": []any{map[string]any{"type": "input_text", "text": text}}},
+	}
+}
+
+func TestCodexTranscriptIdentityUsesSourceTurnAndTimestamp(t *testing.T) {
+	for _, test := range []struct {
+		name, stamp, id, turn string
+	}{
+		{"timestamp", "2026-12-10T00:01:00Z", "", ""},
+		{"source", "2026-12-10T00:00:00Z", "message-2", ""},
+		{"turn", "2026-12-10T00:00:00Z", "", "turn-2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first := parseAITranscriptLine([]byte(transcriptRecordJSON(t, codexUserTranscriptRecord("2026-12-10T00:00:00Z", "", "", "继续"))), "codex")
+			second := parseAITranscriptLine([]byte(transcriptRecordJSON(t, codexUserTranscriptRecord(test.stamp, test.id, test.turn, "继续"))), "codex")
+			if len(first) != 1 || len(second) != 1 || first[0].ID == second[0].ID {
+				t.Fatalf("different messages share identity: first=%+v second=%+v", first, second)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name, record, want string
+	}{
+		{"payload source", `{"type":"response_item","payload":{"type":"message","role":"user","id":"source","turn_id":"turn","content":"继续"}}`, "codex:user:source"},
+		{"record source", `{"type":"response_item","id":"source","payload":{"type":"message","role":"user","content":"继续"}}`, "codex:user:source"},
+		{"completion turn", `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","last_agent_message":"完成"}}`, "codex:turn"},
+		{"completion source retains activity turn", `{"type":"event_msg","payload":{"type":"task_complete","id":"source","turn_id":"turn","last_agent_message":"完成"}}`, "codex:turn"},
+		{"completion source without turn", `{"type":"event_msg","payload":{"type":"task_complete","id":"source","last_agent_message":"完成"}}`, "codex:source"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first := parseAITranscriptLine([]byte(test.record), "codex", 100)
+			second := parseAITranscriptLine([]byte(test.record), "codex", 900)
+			if len(first) != 1 || len(second) != 1 || first[0].ID != test.want || first[0].ID != second[0].ID {
+				t.Fatalf("source identity changed with offset: first=%+v second=%+v", first, second)
+			}
+		})
+	}
+}
+
+func TestCodexTranscriptRepeatedMessagesStableAcrossIncrementalAndTailReads(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	name := filepath.Join(home, "repeated.jsonl")
+	user := func(stamp string) string {
+		return transcriptRecordJSON(t, codexUserTranscriptRecord(stamp, "", "", "继续"))
+	}
+	complete := func(stamp string) string {
+		return transcriptRecordJSON(t, map[string]any{"type": "event_msg", "timestamp": stamp,
+			"payload": map[string]any{"type": "task_complete", "last_agent_message": "完成"}})
+	}
+	// Both cold tails start inside this long, non-message record. CRLF and a
+	// blank line also exercise byte offsets rather than scanner-local indices.
+	data := itemRecord(aiTranscriptTailBytes+1024) + "\r\n\n" + user("t0") + "\r\n" + complete("t0") + "\r\n"
+	if err := os.WriteFile(name, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := readAITranscriptTail(client, name, "codex", aiTranscriptStateScanBytes)
+	if err != nil || len(initial.messages) != 2 {
+		t.Fatalf("initial=%+v err=%v", initial.messages, err)
+	}
+	cached := cachedAITranscript{path: name, size: initial.size, consumed: initial.consumed, modified: initial.modified, messages: initial.messages}
+	check := func(wantCount int) {
+		t.Helper()
+		full, err := parseAITranscript(strings.NewReader(data), "codex", 100, aiTranscriptLimitBytes)
+		if err != nil || len(full) != wantCount {
+			t.Fatalf("full count=%d want=%d err=%v", len(full), wantCount, err)
+		}
+		cold, err := readAITranscriptTail(client, name, "codex", aiTranscriptStateScanBytes)
+		if err != nil || !reflect.DeepEqual(cached.messages, full) || !reflect.DeepEqual(cold.messages, full) {
+			t.Fatalf("full, incremental and cold IDs disagree: full=%+v incremental=%+v cold=%+v err=%v", full, cached.messages, cold.messages, err)
+		}
+		seen := map[string]bool{}
+		for _, message := range full {
+			if message.ID == "" || message.ID == "codex:" || seen[message.ID] {
+				t.Fatalf("repeated real message lost its identity: %+v", full)
+			}
+			seen[message.ID] = true
+		}
+		if !reflect.DeepEqual(full[:2], initial.messages) {
+			t.Fatal("earlier identities changed after append")
+		}
+	}
+	appendData := func(extra string) {
+		t.Helper()
+		file, err := os.OpenFile(name, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := file.WriteString(extra)
+		closeErr := file.Close()
+		if writeErr != nil || closeErr != nil {
+			t.Fatalf("append: %v, %v", writeErr, closeErr)
+		}
+		data += extra
+		cached, err = refreshAITranscript(context.Background(), client, cached, "codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(2)
+	// Different rounds, byte-identical records at the same timestamp, and
+	// records lacking timestamps must all survive an incremental merge.
+	appendData(user("t1") + "\r\n" + complete("t1") + "\r\n" + user("t1") + "\r\n" + complete("t1") + "\r\n" +
+		user("") + "\r\n" + complete("") + "\r\n" + user("") + "\r\n" + complete("") + "\r\n")
+	check(10)
+	acknowledged := append([]aiTranscriptMessage{}, cached.messages...)
+	// Force refresh to fall back to a tail whose starting byte has moved.
+	appendData(itemRecord(aiTranscriptDeltaBytes+1024) + "\r\n" + user("t1") + "\r\n" + complete("t1") + "\r\n")
+	check(12)
+	cursor := acknowledged[len(acknowledged)-1].ID
+	if !aiTranscriptCanAppend(cached.messages, cursor, transcriptSignature(acknowledged), true) {
+		t.Fatal("stable IDs did not preserve the acknowledged HTTP prefix")
+	}
+	// An incomplete last record is retried at its original absolute offset.
+	line := user("t1")
+	appendData(line[:len(line)/2])
+	check(12)
+	appendData(line[len(line)/2:] + "\r\n")
+	check(13)
+}
 
 func transcriptTestClient(t *testing.T) (*sftp.Client, string) {
 	t.Helper()

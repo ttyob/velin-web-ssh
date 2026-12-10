@@ -1,16 +1,14 @@
 package app.jeex.terminal.feature.ai
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import app.jeex.terminal.core.net.AuthStore
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
-/**
- * A conversation the reader chose to keep on the AI tab. Binding is the only
- * way into a conversation: the same terminal may run several CLIs over time,
- * and the phone must not guess which transcript belongs to the foreground.
- */
+/** Local recency and favorites. These preferences never gate opening a session. */
+@Immutable
 @Serializable
 internal data class AiBinding(
     val sessionId: String = "",
@@ -22,6 +20,9 @@ internal data class AiBinding(
     val directory: String = "",
     val boundAt: Long = 0L,
     val lastUsedAt: Long = 0L,
+    // Existing records predate favorites, so migrate them as favorites.
+    val favorite: Boolean = true,
+    val pinned: Boolean = false,
 )
 
 /**
@@ -44,13 +45,13 @@ internal class AiBindingStore(
             .filter { it.sessionId.isNotBlank() }
     }
 
-    fun upsert(binding: AiBinding): List<AiBinding> {
+    fun upsert(binding: AiBinding, markUsed: Boolean = true): List<AiBinding> {
         val now = System.currentTimeMillis()
         val existing = load()
         val previous = existing.firstOrNull { it.sessionId == binding.sessionId }
         val merged = binding.copy(
             boundAt = previous?.boundAt?.takeIf { it > 0L } ?: binding.boundAt,
-            lastUsedAt = now,
+            lastUsedAt = if (markUsed) now else binding.lastUsedAt,
         )
         val next = existing.filterNot { it.sessionId == merged.sessionId } + merged
         save(next)

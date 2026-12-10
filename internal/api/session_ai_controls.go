@@ -125,13 +125,18 @@ func readAITail(client *sftp.Client, name string, limit int64) ([]byte, error) {
 // ---- state parsing ----
 
 type aiControlState struct {
-	model  string
-	effort string
-	used   int64
-	window int64
+	model        string
+	effort       string
+	effortSource string
+	effortReason string
+	used         int64
+	window       int64
 }
 
 func parseAIControlState(data []byte, cli string) aiControlState {
+	if cli == "claude" {
+		return parseClaudeControlState(data)
+	}
 	state := aiControlState{}
 	lines := strings.Split(string(data), "\n")
 	for index := len(lines) - 1; index >= 0; index-- {
@@ -164,24 +169,6 @@ func parseAIControlState(data []byte, cli string) aiControlState {
 						state.used = int64(numberValue(usage["input_tokens"]) + numberValue(usage["output_tokens"]))
 					}
 					state.window = int64(numberValue(info["model_context_window"]))
-				}
-			}
-		case "claude":
-			if stringValue(record["type"]) == "assistant" {
-				message, _ := record["message"].(map[string]any)
-				if state.model == "" {
-					state.model = stringValue(message["model"])
-				}
-				if state.effort == "" {
-					// Claude records the level that shaped the turn next to the
-					// message, which is more accurate than the settings default.
-					state.effort = stringValue(record["effort"])
-				}
-				if usage, ok := message["usage"].(map[string]any); ok && state.used == 0 {
-					state.used = int64(numberValue(usage["input_tokens"]) +
-						numberValue(usage["cache_creation_input_tokens"]) +
-						numberValue(usage["cache_read_input_tokens"]) +
-						numberValue(usage["output_tokens"]))
 				}
 			}
 		case "agy":
@@ -370,34 +357,166 @@ func claudeModelChoices(current string) []map[string]any {
 	return choices
 }
 
-// claudeSettingsEffort reads the level /effort saved. Claude keeps it per
-// model under modelSettings, keyed by the model the request asked for, which
-// can differ from the routed model stamped on the reply.
-func claudeSettingsEffort(client *sftp.Client, home, model string) string {
-	data, err := readAIFile(client, path.Join(home, ".claude/settings.json"), 256<<10)
-	if err != nil {
-		return ""
-	}
-	var settings map[string]any
-	if json.Unmarshal(data, &settings) != nil {
-		return ""
-	}
-	if perModel, ok := settings["modelSettings"].(map[string]any); ok {
-		if entry, ok := perModel[model].(map[string]any); ok {
-			if effort := stringValue(entry["effortLevel"]); effort != "" {
-				return effort
+// Claude's saved settings are defaults, not evidence of the live selection:
+// environment, --effort, project/managed settings, session-only max and model
+// routing can all make ~/.claude/settings.json disagree with this process.
+// Read only this session's CLI records, never another model's saved setting.
+func parseClaudeControlState(data []byte) aiControlState {
+	state := aiControlState{}
+	for _, line := range strings.Split(string(data), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["isSidechain"] == true {
+			continue
+		}
+		if stringValue(record["type"]) == "assistant" {
+			message, _ := record["message"].(map[string]any)
+			state.model = stringValue(message["model"])
+			// An absent level is unknown, not the preceding model/turn's level.
+			state.effort, state.effortSource, state.effortReason = "", "", ""
+			if level := stringValue(record["effort"]); supportedAICLIEffort("claude", level) {
+				state.effort, state.effortSource = level, "last_turn"
+			}
+			if usage, ok := message["usage"].(map[string]any); ok {
+				state.used = int64(numberValue(usage["input_tokens"]) +
+					numberValue(usage["cache_creation_input_tokens"]) +
+					numberValue(usage["cache_read_input_tokens"]) +
+					numberValue(usage["output_tokens"]))
+			}
+			continue
+		}
+		text := claudeControlText(record)
+		if strings.HasPrefix(text, "<command-name>/model</command-name>") {
+			state.model, state.effort, state.effortSource, state.effortReason = "", "", "", ""
+		}
+		if strings.HasPrefix(text, "<command-name>/effort</command-name>") {
+			state.effort, state.effortSource, state.effortReason = "", "", ""
+		}
+		if level, reason, seen := claudeEffortReply(text); seen {
+			state.effort, state.effortSource, state.effortReason = level, "cli_rejection", reason
+			if level != "" {
+				state.effortSource = "cli_local_command"
 			}
 		}
-		if len(perModel) == 1 {
-			for _, raw := range perModel {
-				entry, _ := raw.(map[string]any)
-				if effort := stringValue(entry["effortLevel"]); effort != "" {
-					return effort
+	}
+	return state
+}
+
+func claudeControlText(record map[string]any) string {
+	if record["isSidechain"] == true || record["isMeta"] == true {
+		return ""
+	}
+	switch stringValue(record["type"]) {
+	case "user":
+		message, _ := record["message"].(map[string]any)
+		return strings.TrimSpace(transcriptText(message["content"], "user"))
+	case "system":
+		if stringValue(record["subtype"]) == "local_command" {
+			return strings.TrimSpace(stringValue(record["content"]))
+		}
+	}
+	return ""
+}
+
+var claudeEffortReplyPattern = regexp.MustCompile(`^Set effort level to (low|medium|high|xhigh|max)(?:$|[ .(])`)
+var claudeEffortEnvPattern = regexp.MustCompile(`CLAUDE_CODE_EFFORT_LEVEL=(low|medium|high|xhigh|max|auto|unset)(?:$|[ .,(])`)
+
+// Only recognize explicit local CLI acknowledgements. Errors/overrides take
+// precedence even if their text quotes the desired level. Unknown output stays
+// unconfirmed; it must never be converted into a successful setting change.
+func claudeEffortReply(text string) (level, reason string, seen bool) {
+	closing := "</local-command-stdout>"
+	body, ok := strings.CutPrefix(text, "<local-command-stdout>")
+	if !ok {
+		body, ok = strings.CutPrefix(text, "<local-command-stderr>")
+		closing = "</local-command-stderr>"
+	}
+	if !ok {
+		return "", "", false
+	}
+	body, ok = strings.CutSuffix(body, closing)
+	if !ok {
+		return "", "", false
+	}
+	body = strings.TrimSpace(stripTerminalEscapes(body))
+	lower := strings.ToLower(body)
+	if !strings.Contains(lower, "effort") {
+		return "", "", false
+	}
+	if strings.Contains(lower, "not applied") || strings.Contains(lower, "overrides") {
+		if match := claudeEffortEnvPattern.FindStringSubmatch(body); len(match) == 2 {
+			return "", "CLI 回执显示环境变量 CLAUDE_CODE_EFFORT_LEVEL=" + match[1] + " 优先于会话选择，本次推理强度未应用；请调整启动环境后重启该 CLI", true
+		}
+	}
+	for _, marker := range []string{"not applied", "overrides", "couldn't", "cannot", "unknown", "usage:", "capped", "clamped", "maximum", "not supported", "doesn't support"} {
+		if strings.Contains(lower, marker) {
+			return "", "CLI 未确认应用该推理强度，可能受环境变量、模型支持范围或组织上限限制；请在终端查看 /effort status", true
+		}
+	}
+	if match := claudeEffortReplyPattern.FindStringSubmatch(body); len(match) == 2 {
+		return match[1], "", true
+	}
+	return "", "CLI 未返回可识别的推理强度确认；请在终端查看 /effort status", true
+}
+
+func claudeEffortConfirmation(data []byte, requested string) (level, reason string, seen bool) {
+	matched := false
+	for _, line := range strings.Split(string(data), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil {
+			continue
+		}
+		text := claudeControlText(record)
+		if strings.HasPrefix(text, "<command-name>") {
+			matched = strings.HasPrefix(text, "<command-name>/effort</command-name>") &&
+				strings.Contains(text, "<command-args>"+requested+"</command-args>")
+			continue
+		}
+		if matched {
+			if level, reason, seen = claudeEffortReply(text); seen {
+				if level != "" && level != requested {
+					return "", "CLI 确认的推理强度与请求不一致；请在终端查看 /effort status", true
 				}
+				return level, reason, true
 			}
 		}
 	}
-	return stringValue(settings["effortLevel"])
+	return "", "", false
+}
+
+func waitClaudeEffortConfirmation(ctx context.Context, client *sftp.Client, transcript string, offset int64, requested string) (string, string) {
+	if transcript == "" || offset < 0 {
+		return "", ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		file, err := client.Open(transcript)
+		if err != nil {
+			return "", ""
+		}
+		_, err = file.Seek(offset, io.SeekStart)
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(io.LimitReader(file, aiControlsTailBytes))
+		}
+		file.Close()
+		if err != nil {
+			return "", ""
+		}
+		// A trailing partial JSON row is not an acknowledgement yet.
+		if end := strings.LastIndexByte(string(data), '\n'); end >= 0 {
+			if level, reason, seen := claudeEffortConfirmation(data[:end], requested); seen {
+				return level, reason
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", ""
+		case <-ticker.C:
+		}
+	}
 }
 
 type agyModelCacheEntry struct {
@@ -685,11 +804,15 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 	case "claude":
 		models = claudeModelChoices(model)
 		efforts = append([]string{}, aiEffortLevels...)
-		// /effort is a local setting: it applies immediately and the reply
-		// record still carries the previous turn's level. Prefer the saved
-		// value so the panel shows what the next turn will use.
-		if saved := claudeSettingsEffort(sftpClient, home, model); saved != "" {
-			effort = saved
+		result["effortSource"] = state.effortSource
+		result["effortConfirmed"] = state.effortSource == "cli_local_command"
+		result["effectiveEffortConfirmed"] = false
+		result["reason"] = "显示当前 CLI 的本地确认或最近一轮记录；环境变量、组织上限及代理可能覆盖推理强度，Magpie 实际请求等级尚未验证"
+		if effort == "" {
+			result["reason"] = "尚未读取到当前会话的推理强度确认；可提交设置并在终端查看 /effort status，不能从用户默认配置推断实际请求等级"
+		}
+		if state.effortReason != "" {
+			result["reason"] = state.effortReason
 		}
 	case "agy":
 		models = agyModelChoices(ctx, client, meta.ID)
@@ -758,6 +881,10 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_ai_action", "不支持的操作")
 		return
 	}
+	value, _ := a.sessionAgentLocks.LoadOrStore(currentUser(r).ID+"\x00"+chi.URLParam(r, "id"), new(sessionAgentLock))
+	lock := value.(*sessionAgentLock)
+	lock.Lock()
+	defer lock.Unlock()
 	live, err := a.terminals.Get(currentUser(r).ID, chi.URLParam(r, "id"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "session_not_attached", "终端当前未连接")
@@ -802,7 +929,11 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_ai_effort", "当前 CLI 不支持该推理强度")
 		return
 	}
-	if action == "effort" && model == "" {
+	if cli == "claude" && action == "model" && effort != "" {
+		writeError(w, http.StatusBadRequest, "invalid_ai_action", "Claude Code 的模型和推理强度需要分别设置，/model 不会应用 effort 参数")
+		return
+	}
+	if action == "effort" && model == "" && cli != "claude" {
 		model = aiCurrentModel(sftpClient, transcript, cli)
 		if model == "" {
 			writeError(w, http.StatusConflict, "ai_model_unknown", "无法确认当前模型，请先发送一条消息再切换推理强度")
@@ -818,6 +949,13 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "invalid_ai_action", "当前 CLI 不支持该操作")
 		return
 	}
+	// Only records appended after submission can acknowledge this operation.
+	confirmationOffset := int64(-1)
+	if cli == "claude" && action == "effort" && transcript != "" {
+		if info, err := sftpClient.Stat(transcript); err == nil {
+			confirmationOffset = info.Size()
+		}
+	}
 	// The TUI can treat a text+CR burst as a paste and keep the command in
 	// the composer. Type the text first, then submit it on its own.
 	if _, err := live.WriteExternal(ctx, []byte(command)); err != nil {
@@ -829,9 +967,46 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusConflict, "ai_input_rejected", err.Error())
 		return
 	}
+	if cli == "claude" {
+		confirmedEffort, reason := "", ""
+		if action == "effort" {
+			confirmedEffort, reason = waitClaudeEffortConfirmation(ctx, sftpClient, transcript, confirmationOffset, effort)
+		}
+		if reason != "" {
+			writeError(w, http.StatusConflict, "ai_control_not_applied", reason)
+			return
+		}
+		result := claudeControlResult(command, action, model, effort, confirmedEffort)
+		status := http.StatusAccepted
+		if confirmedEffort != "" {
+			status = http.StatusOK
+		}
+		writeJSON(w, status, result)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true, "command": command, "cli": cli, "model": model, "effort": effort,
 	})
+}
+
+func claudeControlResult(command, action, model, effort, confirmedEffort string) map[string]any {
+	confirmed := action == "effort" && supportedAICLIEffort("claude", confirmedEffort) && confirmedEffort == effort
+	if !confirmed {
+		confirmedEffort = ""
+	}
+	result := map[string]any{
+		"success": confirmed, "submitted": true, "confirmed": confirmed,
+		"status": "submitted", "command": command, "cli": "claude",
+		"requestedModel": model, "requestedEffort": effort,
+		"model": "", "effort": confirmedEffort, "effectiveEffortConfirmed": false,
+		"reason": "命令已写入终端，尚未收到当前 CLI 的应用确认；请查看终端，勿将提交视为已切换",
+	}
+	if confirmed {
+		result["status"] = "cli_confirmed"
+		result["confirmationSource"] = "cli_local_command"
+		result["reason"] = "CLI 已确认选择该推理强度；组织上限或代理仍可能覆盖，Magpie 实际请求等级尚未验证"
+	}
+	return result
 }
 
 // aiControlCommand maps a control action to the CLI slash command that the

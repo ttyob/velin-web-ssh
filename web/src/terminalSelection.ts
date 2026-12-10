@@ -305,7 +305,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   tmuxHistory: () => boolean;
   applicationScreen?: () => boolean;
   interceptMouse?: () => boolean;
-  onInterceptedClick?: (point: SelectionPoint) => void;
+  onInterceptedClick?: (point: SelectionPoint, event: MouseEvent) => void;
   newline?: string;
 }) {
   const host = terminal.element!;
@@ -484,7 +484,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     if (!active || !model) {
       model = undefined;
       if (wasIntercepted && !wasMoved && clickCell) {
-        options.onInterceptedClick?.(clickCell);
+        options.onInterceptedClick?.(clickCell, event);
       }
       return;
     }

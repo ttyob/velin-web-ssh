@@ -2464,7 +2464,7 @@ func (a *API) terminalWS(w http.ResponseWriter, r *http.Request) {
 		case "scroll_history":
 			_ = s.ScrollHistory(clientID, msg.Rows)
 		case "scroll_application":
-			_ = s.SendApplicationMouse(clientID, "scroll", msg.Lines, msg.Row, msg.Column)
+			s.QueueApplicationScroll(clientID, msg.Lines, msg.Row, msg.Column)
 		case "click_application":
 			_ = s.SendApplicationMouse(clientID, "click", 0, msg.Row, msg.Column)
 		case "scroll_history_to":

@@ -51,7 +51,16 @@ function trimToken(raw: string, offset: number) {
     value = value.slice(1);
     start++;
   }
-  while (/[.,!?;:)}>]+$/.test(value) || value.endsWith("]")) value = value.slice(0, -1);
+  const openingFor: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+  while (value) {
+    const last = value.at(-1)!;
+    const opening = openingFor[last];
+    // Keep balanced URL delimiters (including IPv6 brackets), but discard
+    // an unmatched closing delimiter supplied by surrounding prose/Markdown.
+    if (/[.,!?;:>]/.test(last) || (opening &&
+      value.split(last).length > value.split(opening).length)) value = value.slice(0, -1);
+    else break;
+  }
   return { value, start, end: start + value.length };
 }
 
@@ -133,7 +142,10 @@ function visualURLLinks(terminal: Terminal, requestedRow: number, handler: Termi
           start: { x: start.x + 1, y: start.y + 1 },
           end: { x: end.x + 1, y: end.y + 1 },
         },
-        activate: (event, value) => handler(event, value, "url"),
+        activate: (event, value) => {
+          if (event.button !== 0 || terminal.hasSelection()) return;
+          handler(event, value, "url");
+        },
       });
     }
   }
@@ -172,19 +184,26 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
         start: { x: start.x + 1, y: start.y + 1 },
         end: { x: end.x + 1, y: end.y + 1 },
       },
-      activate: (event, value) => handler(event, value, kind),
+      activate: (event, value) => {
+        if (event.button !== 0 || terminal.hasSelection()) return;
+        handler(event, value, kind);
+      },
     });
   }
   let matching = links.filter((link) =>
     link.range.start.y <= lineNumber && link.range.end.y >= lineNumber,
   );
   for (const link of visualURLLinks(terminal, requestedRow, handler)) {
-    matching = matching.filter((existing) => !(link.text.startsWith(existing.text) &&
-      existing.range.start.x === link.range.start.x &&
-      existing.range.start.y === link.range.start.y));
-    if (!matching.some((existing) => existing.text === link.text &&
-      existing.range.start.x === link.range.start.x &&
-      existing.range.start.y === link.range.start.y)) matching.push(link);
+    const linkStart = link.range.start.y * terminal.cols + link.range.start.x;
+    const linkEnd = link.range.end.y * terminal.cols + link.range.end.x;
+    matching = matching.filter((existing) => {
+      const existingStart = existing.range.start.y * terminal.cols + existing.range.start.x;
+      const existingEnd = existing.range.end.y * terminal.cols + existing.range.end.x;
+      // A URL reconstructed across repainted rows owns its entire range. Drop
+      // lower-priority image/path fragments that xterm would otherwise retain.
+      return existingEnd < linkStart || linkEnd < existingStart;
+    });
+    matching.push(link);
   }
   return matching;
 }

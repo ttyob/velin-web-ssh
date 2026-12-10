@@ -18,10 +18,7 @@ import {
   ArrowDown,
   Copy,
   ExternalLink,
-  Search,
   Eye,
-  Keyboard,
-  KeyboardOff,
   X,
 } from "@lucide/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -31,7 +28,8 @@ import type { Preferences, TerminalSession } from "../types";
 import { terminalXtermTheme } from "../themePresets";
 import { reconnectDelay } from "../reconnect";
 import { type TerminalAttentionEvent } from "../terminalAttention";
-import { normalizeTerminalWheelDelta } from "../terminalWheel";
+import { normalizeApplicationWheelDelta, normalizeTerminalWheelDelta } from "../terminalWheel";
+import { detectTuiScrollMetrics, type DetectedTuiScroll } from "../terminalAppScroll";
 import { terminalClipboardFiles, terminalFileReference, terminalUploadName } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
 import { normalizeTerminalSelection, attachScrollingSelection } from "../terminalSelection";
@@ -98,6 +96,7 @@ const linkPreviewHost = computed(() => {
     return "";
   }
 });
+const helloReceived = ref(false);
 let terminal: Terminal | undefined;
 let fit: FitAddon | undefined;
 let search: SearchAddon | undefined;
@@ -145,23 +144,24 @@ let attaching = false;
 let lastConnectionNotice = "";
 let resizeFrame: number | undefined;
 let resizeSettleTimer: number | undefined;
-let resizeSocketTimer: number | undefined;
+let liveSocketResizeTimer: number | undefined;
+let lastLiveSocketResizeAt = 0;
+let liveObserverTimer: number | undefined;
 let resizeApplyFrame: number | undefined;
 let resizeReleaseFrame: number | undefined;
 let resizeReleaseTimer: number | undefined;
 let resizeSnapshot: HTMLElement | undefined;
 let resizeSnapshotDeadline = 0;
 let resizeFollowingBottom = false;
-let resizeAwaitingRemoteOutput = false;
-let resizeRemoteOutputSeen = false;
 let remoteGeometryVersion = 0;
-let floatingResize: {
+let pendingResizeSync: {
   cols: number; rows: number; version: number;
   acknowledged: boolean; outputSeen: boolean; rendered: boolean; releaseScheduled: boolean;
 } | undefined;
 let pendingWrites = 0;
 let pendingReplayWrites = 0;
 let streamOutputFrame: number | undefined;
+let streamOutputUsesRaf = false;
 let streamOutputQueue: Array<{ data: Uint8Array; offset: number }> = [];
 let selectingTerminalText = false;
 let applicationClickStart: { x: number; y: number; row: number; column: number } | undefined;
@@ -210,8 +210,21 @@ let lastHistoryRequestAt = 0;
 let lastHistoryErrorAt = 0;
 let lastSentCols = 0;
 let lastSentRows = 0;
+let lastSentThemeKey = "";
 let wheelRemainder = 0;
 let lastWheelAt = 0;
+let appWheelRemainder = 0;
+let lastAppWheelAt = 0;
+let pendingAppScrollLines = 0;
+let pendingAppScrollRow = 1;
+let pendingAppScrollCol = 1;
+let appScrollTimer: number | undefined;
+let localScrollTargetTop: number | undefined;
+let localScrollFrame: number | undefined;
+let appScrollDragPointer: number | undefined;
+let appScrollEdgeTimer: number | undefined;
+let appScrollJogVelocity = 0;
+let appScrollDetectTimer: number | undefined;
 
 const statusLabel = computed(
   () =>
@@ -236,6 +249,27 @@ const latencyTone = computed(() => {
 const showRemoteHistoryScrollbar = computed(
   () => props.session.sessionMode === "tmux" && !remoteAlternateScreen.value && remoteHistorySize.value > 0,
 );
+const showApplicationScrollbar = computed(
+  () => applicationAlternateScreen.value && !showRemoteHistoryScrollbar.value,
+);
+const detectedAppScroll = ref<DetectedTuiScroll | null>(null);
+const appScrollJogRatio = ref(0.5);
+const appScrollIsJog = computed(() => !detectedAppScroll.value);
+const appScrollThumbRatio = computed(() =>
+  detectedAppScroll.value ? detectedAppScroll.value.positionRatio : appScrollJogRatio.value,
+);
+const appScrollThumbStyle = computed(() => {
+  if (detectedAppScroll.value) {
+    return {
+      "--history-position-ratio": detectedAppScroll.value.positionRatio,
+      "--history-visible-ratio": detectedAppScroll.value.visibleRatio,
+    };
+  }
+  return {
+    "--history-position-ratio": appScrollJogRatio.value,
+    "--history-visible-ratio": 0.14,
+  };
+});
 const remoteHistoryThumbStyle = computed(() => {
 	const positionRatio = remoteHistorySize.value
 		? remoteHistoryPosition.value / remoteHistorySize.value
@@ -322,16 +356,13 @@ function handleTerminalWheel(event: WheelEvent) {
 	// or shell uses tmux history, even if it has enabled mouse reporting.
 	if (!remoteHistoryMode.value) {
 		if (applicationAlternateScreen.value) {
-			if (hasApplicationMouseCapture() && terminal.modes.mouseTrackingMode !== "none") return true;
-			// Page keys jump by a viewport and arrows edit the composer. Send
-			// native wheel steps to the transcript even when capture is disabled.
-			const lines = terminalWheelLines(event);
+			// Coalesce high-frequency wheel events into smooth batches for both
+			// native mouse capture and tmux bridge modes so fast scrolling never
+			// floods the TUI with per-tick full redraws or queued SSH execs.
+			const lines = applicationWheelLines(event);
 			if (lines !== 0) {
-				sendApplicationMouse("scroll_application", {
-					lines,
-					row: Math.max(1, Math.floor(terminal.rows / 3)),
-					column: Math.max(1, Math.floor(terminal.cols / 2)),
-				});
+				const cell = applicationScrollCell(event);
+				queueApplicationScroll(lines, cell.row, cell.column);
 			}
 			event.preventDefault();
 			event.stopPropagation();
@@ -348,11 +379,14 @@ function handleTerminalWheel(event: WheelEvent) {
 		remoteHistoryMode.value ||
 		useRemoteHistory
 	) {
-		const lines = terminalWheelLines(event);
+		const lines = useRemoteHistory ? applicationWheelLines(event) : terminalWheelLines(event);
 		if (lines !== 0) {
 			// tmux redraws and copy-mode navigation also enter xterm's local
 			// scrollback. Only tmux's own history contains the original lines.
 			if (useRemoteHistory) {
+				if (scrollingUp && remoteHistorySize.value === 0) {
+					socket?.send(JSON.stringify({ type: "history_state" }));
+				}
 				if (
 					!remoteHistoryMode.value &&
 					scrollingUp &&
@@ -365,7 +399,7 @@ function handleTerminalWheel(event: WheelEvent) {
 				}
 				sendRemoteHistoryScroll(lines);
 			} else {
-				terminal.scrollLines(lines);
+				smoothScrollLocalTerminal(event.deltaY, event.deltaMode);
 			}
 		}
 		event.preventDefault();
@@ -382,6 +416,295 @@ function terminalWheelLines(event: WheelEvent) {
 	const normalized = normalizeTerminalWheelDelta(event.deltaY, event.deltaMode, wheelRemainder);
 	wheelRemainder = normalized.remainder;
 	return normalized.lines;
+}
+
+function applicationWheelLines(event: WheelEvent) {
+	const now = performance.now();
+	const elapsed = lastAppWheelAt ? now - lastAppWheelAt : 1000;
+	if (elapsed > 180) appWheelRemainder = 0;
+	lastAppWheelAt = now;
+	const normalized = normalizeApplicationWheelDelta(
+		event.deltaY,
+		event.deltaMode,
+		appWheelRemainder,
+		elapsed,
+	);
+	appWheelRemainder = normalized.remainder;
+	return normalized.lines;
+}
+
+function applicationScrollCell(event: WheelEvent) {
+	const fallback = {
+		row: Math.max(1, Math.floor((terminal?.rows || 24) / 3)),
+		column: Math.max(1, Math.floor((terminal?.cols || 80) / 2)),
+	};
+	const cell = applicationMouseCell(event);
+	if (!cell || !terminal) return fallback;
+	// For conversation TUIs (Codex, Claude Code, etc.), scrolling while the
+	// cursor rests over the bottom input composer should still scroll the
+	// transcript above rather than doing nothing.
+	if (conversationSelectionMode() && cell.row >= Math.max(2, Math.floor(terminal.rows * 0.78))) {
+		return fallback;
+	}
+	return cell;
+}
+
+function stopLocalSmoothScroll() {
+	if (localScrollFrame !== undefined) {
+		cancelAnimationFrame(localScrollFrame);
+		localScrollFrame = undefined;
+	}
+	localScrollTargetTop = undefined;
+}
+
+function smoothScrollLocalTerminal(deltaY: number, deltaMode: number) {
+	if (!terminal || !container.value) return;
+	const viewport = container.value.querySelector<HTMLElement>(".xterm-viewport");
+	if (!viewport) {
+		const lines = terminalWheelLines({ deltaY, deltaMode } as WheelEvent);
+		if (lines) terminal.scrollLines(lines);
+		return;
+	}
+	const rowHeight = Math.max(12, Math.round(props.preferences.fontSize * props.preferences.lineHeight));
+	let deltaPx = deltaY;
+	if (deltaMode === 1) deltaPx = deltaY * rowHeight;
+	else if (deltaMode === 2) deltaPx = Math.sign(deltaY) * viewport.clientHeight * 0.85;
+	const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+	const base = localScrollTargetTop !== undefined ? localScrollTargetTop : viewport.scrollTop;
+	// Reversing direction immediately drops leftover inertia so it stays crisp.
+	const prevDir = localScrollTargetTop !== undefined ? Math.sign(localScrollTargetTop - viewport.scrollTop) : 0;
+	const start = prevDir !== 0 && prevDir !== Math.sign(deltaPx) ? viewport.scrollTop : base;
+	localScrollTargetTop = Math.max(0, Math.min(maxTop, start + deltaPx));
+	const step = () => {
+		localScrollFrame = undefined;
+		if (!viewport || localScrollTargetTop === undefined) return;
+		const diff = localScrollTargetTop - viewport.scrollTop;
+		if (Math.abs(diff) <= 0.8) {
+			viewport.scrollTop = localScrollTargetTop;
+			localScrollTargetTop = undefined;
+			return;
+		}
+		// Snappy exponential ease-out (~38% per 16ms frame): instant response,
+		// finishes smoothly in ~65ms without rubber-band lag.
+		viewport.scrollTop += diff * 0.38;
+		localScrollFrame = requestAnimationFrame(step);
+	};
+	if (localScrollFrame === undefined) {
+		localScrollFrame = requestAnimationFrame(step);
+	}
+}
+function flushApplicationScroll() {
+	appScrollTimer = undefined;
+	if (
+		!terminal ||
+		!pendingAppScrollLines ||
+		!controller.value ||
+		socket?.readyState !== WebSocket.OPEN ||
+		replaying ||
+		pendingReplayWrites
+	) {
+		pendingAppScrollLines = 0;
+		return;
+	}
+	const sign = Math.sign(pendingAppScrollLines);
+	const remaining = Math.abs(pendingAppScrollLines);
+	// Snappy deceleration: emit 55% of pending lines right away (min 1, max 8)
+	// so the very first frame moves immediately and multi-line flicks glide
+	// smoothly across 2–3 frames (~40ms) without backing up the PTY.
+	const step = Math.max(1, Math.min(8, Math.ceil(remaining * 0.55)));
+	const lines = sign * step;
+	pendingAppScrollLines -= lines;
+	const row = pendingAppScrollRow;
+	const column = pendingAppScrollCol;
+	if (terminal.modes.mouseTrackingMode !== "none") {
+		const button = lines < 0 ? 64 : 65;
+		void sendInput(`\x1b[<${button};${column};${row}M`.repeat(step));
+	} else {
+		socket.send(JSON.stringify({ type: "scroll_application", lines, row, column }));
+	}
+	if (pendingAppScrollLines !== 0) {
+		appScrollTimer = window.setTimeout(flushApplicationScroll, 20);
+	}
+}
+
+function scheduleAppScrollDetect() {
+	if (!applicationAlternateScreen.value || !terminal) {
+		detectedAppScroll.value = null;
+		return;
+	}
+	// Debounce detection until after output/scrolling settles so we never
+	// scan terminal rows or trigger reactive updates mid-scroll.
+	clearTimeout(appScrollDetectTimer);
+	appScrollDetectTimer = window.setTimeout(() => {
+		appScrollDetectTimer = undefined;
+		if (!terminal || !applicationAlternateScreen.value) {
+			detectedAppScroll.value = null;
+			return;
+		}
+		const buf = terminal.buffer.active;
+		const lines: string[] = [];
+		for (let r = 0; r < terminal.rows; r++) {
+			lines.push(buf.getLine(buf.viewportY + r)?.translateToString(false) || "");
+		}
+		detectedAppScroll.value = detectTuiScrollMetrics(lines, terminal.cols);
+	}, 260);
+}
+
+function queueApplicationScroll(lines: number, row: number, column: number) {
+	// Reversing scroll direction immediately cancels leftover momentum.
+	if (pendingAppScrollLines !== 0 && Math.sign(pendingAppScrollLines) !== Math.sign(lines)) {
+		pendingAppScrollLines = 0;
+	}
+	pendingAppScrollLines = Math.max(-24, Math.min(24, pendingAppScrollLines + lines));
+	pendingAppScrollRow = row;
+	pendingAppScrollCol = column;
+	if (appScrollTimer === undefined) {
+		flushApplicationScroll();
+	}
+}
+
+function defaultApplicationScrollCell() {
+	return {
+		row: Math.max(1, Math.floor((terminal?.rows || 24) / 3)),
+		column: Math.max(1, Math.floor((terminal?.cols || 80) / 2)),
+	};
+}
+
+function scrollApplicationBy(lines: number) {
+	if (!lines) return;
+	const cell = defaultApplicationScrollCell();
+	queueApplicationScroll(lines, cell.row, cell.column);
+}
+
+function scrollTerminalByShortcut(action: number | "top" | "bottom") {
+	if (!terminal) return;
+	if (applicationAlternateScreen.value && !remoteHistoryMode.value) {
+		if (action === "top") scrollApplicationBy(-36);
+		else if (action === "bottom") scrollApplicationBy(36);
+		else scrollApplicationBy(action);
+		return;
+	}
+	const useRemoteHistory =
+		props.session.sessionMode === "tmux" &&
+		controller.value &&
+		socket?.readyState === WebSocket.OPEN;
+	if (useRemoteHistory) {
+		if (action === "top") {
+			if (remoteHistorySize.value > 0) jumpRemoteHistory(0);
+			return;
+		}
+		if (action === "bottom") {
+			jumpRemoteHistory(remoteHistorySize.value);
+			return;
+		}
+		if (
+			!remoteHistoryMode.value &&
+			action < 0 &&
+			remoteHistorySize.value > 0
+		) {
+			captureHistoryTransitionSnapshot();
+			remoteHistoryMode.value = true;
+			historyLocked.value = false;
+			terminal.scrollToBottom();
+		}
+		sendRemoteHistoryScroll(action);
+		return;
+	}
+	if (action === "top") {
+		terminal.scrollToTop();
+	} else if (action === "bottom") {
+		resumeOutputFollow(true);
+	} else {
+		terminal.scrollLines(action);
+	}
+}
+
+function stopApplicationEdgeScroll() {
+	appScrollJogVelocity = 0;
+	if (appScrollEdgeTimer !== undefined) {
+		clearInterval(appScrollEdgeTimer);
+		appScrollEdgeTimer = undefined;
+	}
+}
+
+function startJogScrollLoop() {
+	if (appScrollEdgeTimer !== undefined) return;
+	appScrollEdgeTimer = window.setInterval(() => {
+		if (appScrollDragPointer === undefined || appScrollJogVelocity === 0) {
+			stopApplicationEdgeScroll();
+			return;
+		}
+		scrollApplicationBy(appScrollJogVelocity);
+	}, 45);
+}
+
+function applyApplicationScrollbarRatio(targetRatio: number, isClick: boolean) {
+	const clamped = Math.max(0, Math.min(1, targetRatio));
+	const detected = detectedAppScroll.value;
+	if (detected) {
+		// Tier 2: TUI renders its own scrollbar or percentage — map directly to real document ratio.
+		const visibleRows = Math.max(1, terminal?.rows || 24);
+		const estimatedTotal = Math.round(visibleRows / Math.max(0.03, detected.visibleRatio));
+		const scrollable = Math.max(visibleRows, estimatedTotal - visibleRows);
+		const deltaLines = Math.round((clamped - detected.positionRatio) * scrollable);
+		if (deltaLines !== 0) {
+			scrollApplicationBy(Math.max(-36, Math.min(36, deltaLines)));
+		}
+		detectedAppScroll.value = { ...detected, positionRatio: clamped };
+		return;
+	}
+	// Tier 3: TUI exposes no height info — behave as a smooth velocity jog-shuttle.
+	appScrollJogRatio.value = clamped;
+	const offset = clamped - 0.5;
+	if (isClick && Math.abs(offset) > 0.12) {
+		scrollApplicationBy(offset < 0 ? -12 : 12);
+	}
+	if (Math.abs(offset) < 0.08) {
+		appScrollJogVelocity = 0;
+		stopApplicationEdgeScroll();
+		return;
+	}
+	const strength = (Math.abs(offset) - 0.08) / 0.42; // 0..1
+	const linesPerTick = Math.max(1, Math.round(1 + strength * strength * 11));
+	appScrollJogVelocity = Math.sign(offset) * linesPerTick;
+	startJogScrollLoop();
+}
+
+function startApplicationScrollDrag(event: PointerEvent) {
+	if (!controller.value) return requestControl();
+	const track = event.currentTarget as HTMLElement;
+	const rect = track.getBoundingClientRect();
+	const thumbHeight = remoteHistoryThumbHeight(track);
+	const available = Math.max(1, rect.height - thumbHeight);
+	const localY = event.clientY - rect.top;
+	const targetRatio = Math.max(0, Math.min(1, (localY - thumbHeight / 2) / available));
+	appScrollDragPointer = event.pointerId;
+	track.setPointerCapture(event.pointerId);
+	applyApplicationScrollbarRatio(targetRatio, true);
+	event.preventDefault();
+}
+
+function moveApplicationScrollDrag(event: PointerEvent) {
+	if (appScrollDragPointer !== event.pointerId) return;
+	const track = event.currentTarget as HTMLElement;
+	const rect = track.getBoundingClientRect();
+	const thumbHeight = remoteHistoryThumbHeight(track);
+	const available = Math.max(1, rect.height - thumbHeight);
+	const nextRatio = Math.max(0, Math.min(1, (event.clientY - rect.top - thumbHeight / 2) / available));
+	applyApplicationScrollbarRatio(nextRatio, false);
+}
+
+function finishApplicationScrollDrag(event: PointerEvent) {
+	if (appScrollDragPointer !== event.pointerId) return;
+	appScrollDragPointer = undefined;
+	stopApplicationEdgeScroll();
+	if (!detectedAppScroll.value) {
+		// Spring the jog-shuttle thumb back to center on release.
+		appScrollJogRatio.value = 0.5;
+	}
+	const track = event.currentTarget as HTMLElement;
+	if (track.hasPointerCapture(event.pointerId))
+		track.releasePointerCapture(event.pointerId);
 }
 
 function hasApplicationMouseCapture() {
@@ -505,11 +828,11 @@ function sendRemoteHistoryPosition(position: number, immediate = false) {
 		)
 			return;
 		const elapsed = performance.now() - lastHistoryRequestAt;
-		if (!immediate && elapsed < 32) {
+		if (!immediate && elapsed < 20) {
 			clearTimeout(historySendTimer);
 			historySendTimer = window.setTimeout(
 				() => sendRemoteHistoryPosition(pendingHistoryPosition),
-				32 - elapsed,
+				20 - elapsed,
 			);
 			return;
 		}
@@ -552,6 +875,10 @@ function sendRemoteHistoryPosition(position: number, immediate = false) {
 }
 
 function handleRemoteHistoryPosition(message: Record<string, unknown>) {
+	// As soon as tmux acknowledges any scroll position, the copy-mode viewport
+	// is live; drop the entry transition snapshot immediately so continuous
+	// scrolling shows every intermediate frame instead of freezing until stop.
+	if (historyTransitionSnapshot) scheduleHistoryTransitionRelease(0);
 	const sequence = Number(message.sequence) || 0;
 	if (sequence && sequence < historyRequestInFlight) return;
 	clearTimeout(historyAckTimer);
@@ -569,14 +896,14 @@ function handleRemoteHistoryPosition(message: Record<string, unknown>) {
 			lastHistoryErrorAt = performance.now();
 			ElMessage.warning(`历史定位失败：${String(message.error)}`);
 		}
-		scheduleHistoryTransitionRelease(120);
+		scheduleHistoryTransitionRelease(0);
 	} else if (
 		historyDragPointer === undefined &&
 		pendingHistoryPosition === historyRequestPosition
 	) {
 		remoteHistoryPosition.value = actual;
 		remoteHistoryMode.value = actual < remoteHistorySize.value;
-		scheduleHistoryTransitionRelease(120);
+		scheduleHistoryTransitionRelease(0);
 	}
 	if (pendingHistoryPosition !== historyRequestPosition)
 		sendRemoteHistoryPosition(pendingHistoryPosition);
@@ -694,8 +1021,8 @@ function captureHistoryTransitionSnapshot() {
 		cloneViewport.scrollLeft = scrollLeft;
 	}
 	historyTransitionSnapshot = snapshot;
-	historyTransitionDeadline = performance.now() + 900;
-	scheduleHistoryTransitionRelease(900);
+	historyTransitionDeadline = performance.now() + 240;
+	scheduleHistoryTransitionRelease(240);
 }
 
 function disposeHistoryTransitionSnapshot() {
@@ -754,8 +1081,23 @@ function resumeOutputFollow(smooth = false) {
   scrollFrame = requestAnimationFrame(step);
 }
 
+function clearStreamOutputQueue() {
+  if (streamOutputFrame !== undefined) {
+    if (streamOutputUsesRaf) cancelAnimationFrame(streamOutputFrame);
+    else clearTimeout(streamOutputFrame);
+    streamOutputFrame = undefined;
+    streamOutputUsesRaf = false;
+  }
+  streamOutputQueue = [];
+}
+
 function flushStreamOutput() {
-  streamOutputFrame = undefined;
+  if (streamOutputFrame !== undefined) {
+    if (streamOutputUsesRaf) cancelAnimationFrame(streamOutputFrame);
+    else clearTimeout(streamOutputFrame);
+    streamOutputFrame = undefined;
+    streamOutputUsesRaf = false;
+  }
   if (!streamOutputQueue.length) return;
   const queue = streamOutputQueue;
   streamOutputQueue = [];
@@ -768,19 +1110,31 @@ function flushStreamOutput() {
   }
   const lastOffset = queue.at(-1)?.offset;
   writeTerminal(data, () => {
-    if (Number.isFinite(lastOffset)) streamOffset = lastOffset!;
+    if (Number.isFinite(lastOffset) && lastOffset! > streamOffset)
+      streamOffset = lastOffset!;
   });
 }
 function queueStreamOutput(data: Uint8Array, offset: number) {
+  if (Number.isFinite(offset) && offset > 0) {
+    if (offset <= streamOffset) return;
+    streamOffset = offset;
+  }
   streamOutputQueue.push({ data, offset });
-  if (streamOutputFrame === undefined)
-    streamOutputFrame = window.setTimeout(flushStreamOutput, props.visible ? 16 : 100);
+  if (streamOutputFrame === undefined) {
+    if (props.visible) {
+      streamOutputUsesRaf = true;
+      streamOutputFrame = requestAnimationFrame(flushStreamOutput);
+    } else {
+      streamOutputUsesRaf = false;
+      streamOutputFrame = window.setTimeout(flushStreamOutput, 100);
+    }
+  }
 }
 function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false) {
   if (!terminal) return callback?.();
   // A callback for bytes queued before the geometry ACK must not complete a
   // newer resize, even if xterm parses them after that ACK has arrived.
-  const resizedOutput = !isReplay && floatingResize?.acknowledged ? floatingResize : undefined;
+  const resizedOutput = !isReplay && pendingResizeSync?.acknowledged ? pendingResizeSync : undefined;
   const resizingAtBottom = Boolean(resizeSnapshot && resizeFollowingBottom);
   if (!resizingAtBottom && (historyLocked.value || !isAtBottom())) {
     historyLocked.value = true;
@@ -802,6 +1156,10 @@ function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false
       // TUI repaints can clear the highlight canvas without touching the
       // selection range, which makes a live drag blink. Re-apply it.
       scrollingSelection?.refresh();
+      if (historyTransitionSnapshot && remoteHistoryMode.value) {
+        scheduleHistoryTransitionRelease(0);
+      }
+      scheduleAppScrollDetect();
     }
     updateApplicationButtonHover();
     if (resizeSnapshot) {
@@ -811,22 +1169,18 @@ function writeTerminal(data: Uint8Array, callback?: () => void, isReplay = false
         newOutputCount.value = 0;
         terminal?.scrollToBottom();
       }
-      if (floatingResize) {
-        if (resizedOutput === floatingResize) floatingResize.outputSeen = true;
-        settleFloatingResize();
-      } else if (resizeAwaitingRemoteOutput) {
-        resizeAwaitingRemoteOutput = false;
-        resizeRemoteOutputSeen = true;
+      if (pendingResizeSync) {
+        if (resizedOutput === pendingResizeSync) pendingResizeSync.outputSeen = true;
+        settlePendingResizeSync();
       }
-      if (!floatingResize && resizeRemoteOutputSeen) releaseResizeSnapshot(100);
     }
     if (!pendingWrites && resizeAfterWrite) {
       resizeAfterWrite = false;
-      if (props.floating) {
-        // Fit as soon as xterm drains its queue. Repeating the 90 ms debounce
-        // can stay in phase with a streaming TUI and postpone resize forever.
-        if (!props.resizeSuspended) nextTick(fitTerminal);
-      } else resize();
+      // Fit as soon as xterm drains its queue. Repeating the 90 ms debounce
+      // can stay in phase with a streaming TUI and postpone resize forever.
+      if (!(props.floating && props.resizeSuspended) && !document.body.classList.contains("is-resizing-panes")) {
+        nextTick(fitTerminal);
+      }
     }
   });
 }
@@ -856,6 +1210,8 @@ function conversationSelectionMode() {
 
 function resetTerminalForReplay() {
   if (replayResetApplied || replayResumesCurrentTerminal) return;
+  clearStreamOutputQueue();
+  streamOffset = 0;
   scrollingSelection?.clear();
   terminal?.reset();
   replayResetApplied = true;
@@ -918,6 +1274,7 @@ function isReplayProtocolResponse(data: string) {
 
 function finishReplay(current: WebSocket) {
   if (socket !== current) return;
+  const resumed = replayResumesCurrentTerminal;
   replayFinishPending = undefined;
   replaySeedPending = false;
   seedReplayFromPreview = false;
@@ -926,15 +1283,21 @@ function finishReplay(current: WebSocket) {
     terminal?.writeln("\r\n\x1b[33m[部分历史输出已省略]\x1b[0m");
   replaying = false;
   streamID = replayTargetStreamID;
-  streamOffset = replayTargetOffset;
-  if (!historyLocked.value) resumeOutputFollow();
+  streamOffset = Math.max(streamOffset, replayTargetOffset);
+  if (!historyLocked.value && (!resumed || !isAtBottom())) resumeOutputFollow();
   if (replayPreviewHost) {
     terminal?.refresh(0, Math.max(0, (terminal?.rows || 1) - 1));
     previewSwapFrame = requestAnimationFrame(() => {
       previewSwapFrame = requestAnimationFrame(disposeReplayPreview);
     });
   }
-  resize();
+  const dimensions = fit?.proposeDimensions();
+  const geometryMatches =
+    Boolean(terminal) &&
+    terminal!.cols === lastSentCols &&
+    terminal!.rows === lastSentRows &&
+    (!dimensions || (dimensions.cols === terminal!.cols && dimensions.rows === terminal!.rows));
+  if (!resumed || !geometryMatches) resize();
 }
 
 async function ensureAttached() {
@@ -1078,6 +1441,9 @@ function connectSocket() {
   if (disposed) return;
   clearTimeout(reconnectTimer);
   clearInterval(heartbeatTimer);
+  // Drain any queued bytes from the previous socket into xterm before opening
+  // the new socket so resumed replay chunks can never interleave out of order.
+  flushStreamOutput();
   socket?.close();
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
 	const query = new URLSearchParams();
@@ -1093,6 +1459,7 @@ function connectSocket() {
   socket = current;
   current.onopen = () => {
     if (socket !== current) return;
+    helloReceived.value = false;
     lastSentCols = 0;
     lastSentRows = 0;
     connected.value = true;
@@ -1120,8 +1487,15 @@ function connectSocket() {
       }
 		} else if (message.type === "hello") {
       remoteGeometryVersion = Number(message.geometryVersion) || 0;
+      const remoteCols = Number(message.cols) || 0;
+      const remoteRows = Number(message.rows) || 0;
+      if (remoteCols > 0 && remoteRows > 0) {
+        lastSentCols = remoteCols;
+        lastSentRows = remoteRows;
+      }
       clientID = message.clientID || "";
       controller.value = Boolean(clientID && message.controller === clientID);
+      helloReceived.value = true;
 			updateRemoteHistoryState(message);
 			pendingHistoryPosition = remoteHistorySize.value;
 			historyRequestPosition = remoteHistorySize.value;
@@ -1151,7 +1525,7 @@ function connectSocket() {
       status.value = message.status || "attached";
       statusMessage.value = message.message || "";
       emit("status", props.session.id, status.value, statusMessage.value);
-      sendTerminalTheme();
+      sendTerminalTheme(!replayResumesCurrentTerminal);
       if (message.status === "creating")
         writeConnectionNotice("正在建立 SSH 连接，请稍候…");
       else if (message.status === "auth_required" || message.status === "host_key_required")
@@ -1176,9 +1550,9 @@ function connectSocket() {
     } else if (message.type === "geometry") {
       const version = Number(message.geometryVersion) || 0;
       remoteGeometryVersion = Math.max(remoteGeometryVersion, version);
-      if (floatingResize && version >= floatingResize.version &&
-        message.cols === floatingResize.cols && message.rows === floatingResize.rows) {
-        floatingResize.acknowledged = true;
+      if (pendingResizeSync && version >= pendingResizeSync.version &&
+        message.cols === pendingResizeSync.cols && message.rows === pendingResizeSync.rows) {
+        pendingResizeSync.acknowledged = true;
       }
     } else if (message.type === "replay_preview" && message.data) {
       showReplayPreview(base64ToBytes(message.data));
@@ -1192,10 +1566,18 @@ function connectSocket() {
 			}
 		} else if (message.type === "replay" && message.data) {
 			resetTerminalForReplay();
+			const replayBytes = base64ToBytes(message.data);
+			if (replayResumesCurrentTerminal) {
+				if (replayTargetOffset <= streamOffset) {
+					if (message.replayFinal) finishReplay(current);
+					return;
+				}
+				streamOffset = Math.min(replayTargetOffset, streamOffset + replayBytes.byteLength);
+			}
 			writeTerminal(
-				base64ToBytes(message.data),
+				replayBytes,
 				() => {
-	          if (!historyLocked.value) terminal?.scrollToBottom();
+	          if (!historyLocked.value && (!replayResumesCurrentTerminal || !isAtBottom())) terminal?.scrollToBottom();
 					if (message.replayFinal) finishReplay(current);
 				},
 				true,
@@ -1236,7 +1618,7 @@ function connectSocket() {
     } else if (message.type === "control_granted") {
       controller.value = true;
       controlRequestPending = false;
-      sendTerminalTheme();
+      sendTerminalTheme(true);
       flushPendingInput();
       ElMessage.success("已取得终端控制权");
       resize();
@@ -1304,7 +1686,7 @@ function connectSocket() {
         lastSentCols = 0;
         lastSentRows = 0;
         sendTerminalSize();
-        sendTerminalTheme();
+        sendTerminalTheme(true);
         resize();
       }
       else if (message.status === "creating")
@@ -1320,9 +1702,14 @@ function connectSocket() {
   };
 	current.onclose = () => {
 	    if (socket !== current) return;
-	    if (props.floating || floatingResize) disposeResizeSnapshot();
+	    flushStreamOutput();
+	    clearTimeout(appScrollTimer);
+	    appScrollTimer = undefined;
+	    pendingAppScrollLines = 0;
+	    if (props.floating || pendingResizeSync) disposeResizeSnapshot();
 		clearInterval(heartbeatTimer);
 	replaying = false;
+	helloReceived.value = false;
 	disposeHistoryTransitionSnapshot();
 	remoteHistoryMode.value = false;
 		remoteHistoryPosition.value = remoteHistorySize.value;
@@ -1363,12 +1750,15 @@ function sendTerminalSize() {
   lastSentCols = terminal.cols;
   lastSentRows = terminal.rows;
 }
-function sendTerminalTheme() {
+function sendTerminalTheme(force = false) {
   if (
     socket?.readyState !== WebSocket.OPEN ||
     !controller.value || status.value !== "attached"
   ) return;
   const theme = terminalXtermTheme(props.preferences.terminalTheme);
+  const themeKey = `${replayTargetStreamID || streamID}:${theme.foreground}:${theme.background}`;
+  if (!force && themeKey === lastSentThemeKey) return;
+  lastSentThemeKey = themeKey;
   socket.send(
     JSON.stringify({
       type: "terminal_theme",
@@ -1394,8 +1784,8 @@ function captureResizeSnapshot() {
   if (bounds.width < 1 || bounds.height < 1) return false;
   const snapshot = document.createElement("div");
   snapshot.className = "terminal-resize-snapshot";
-  snapshot.style.width = `${bounds.width}px`;
-  snapshot.style.height = `${bounds.height}px`;
+  snapshot.style.width = "100%";
+  snapshot.style.height = "100%";
   snapshot.style.backgroundColor =
     terminalXtermTheme(props.preferences.terminalTheme).background ||
     props.preferences.background;
@@ -1468,17 +1858,37 @@ function disposeResizeSnapshot() {
   resizeSnapshot = undefined;
   resizeSnapshotDeadline = 0;
   resizeFollowingBottom = false;
-  resizeAwaitingRemoteOutput = false;
-  resizeRemoteOutputSeen = false;
-  floatingResize = undefined;
+  pendingResizeSync = undefined;
 }
 
-function settleFloatingResize() {
-  if (floatingResize?.acknowledged && floatingResize.outputSeen &&
-    floatingResize.rendered && !pendingWrites && !floatingResize.releaseScheduled) {
-    floatingResize.releaseScheduled = true;
+function settlePendingResizeSync() {
+  if (pendingResizeSync?.acknowledged && pendingResizeSync.outputSeen &&
+    pendingResizeSync.rendered && !pendingWrites && !pendingResizeSync.releaseScheduled) {
+    pendingResizeSync.releaseScheduled = true;
     releaseResizeSnapshot(100);
   }
+}
+
+function fadeOutResizeSnapshot() {
+  const snapshot = resizeSnapshot;
+  if (!snapshot) {
+    disposeResizeSnapshot();
+    return;
+  }
+  resizeSnapshot = undefined;
+  disposeResizeSnapshot();
+  const host = container.value;
+  if (host) {
+    host.classList.remove("is-resize-revealing");
+    // Restart animation cleanly if two resizes happen back-to-back.
+    void host.offsetWidth;
+    host.classList.add("is-resize-revealing");
+    window.setTimeout(() => host.classList.remove("is-resize-revealing"), 240);
+  }
+  requestAnimationFrame(() => {
+    snapshot.classList.add("is-fading");
+  });
+  window.setTimeout(() => snapshot.remove(), 250);
 }
 
 function releaseResizeSnapshot(delay = 0) {
@@ -1491,13 +1901,13 @@ function releaseResizeSnapshot(delay = 0) {
       resizeReleaseFrame = requestAnimationFrame(() => {
         // Wait for queued writes and their renderer frame, with a finite
         // fallback for silent shells, old servers, and disconnected clients.
-        if (floatingResize && performance.now() < resizeSnapshotDeadline &&
-          (!floatingResize.acknowledged || !floatingResize.outputSeen ||
-            !floatingResize.rendered || pendingWrites)) {
+        if (pendingResizeSync && performance.now() < resizeSnapshotDeadline &&
+          (!pendingResizeSync.acknowledged || !pendingResizeSync.outputSeen ||
+            !pendingResizeSync.rendered || pendingWrites)) {
           releaseResizeSnapshot(50);
           return;
         }
-        disposeResizeSnapshot();
+        fadeOutResizeSnapshot();
       });
     });
   }, Math.min(delay, remaining));
@@ -1520,7 +1930,7 @@ function fitTerminal() {
     ) {
       if (keepBottom) terminal.scrollToBottom();
       sendTerminalSize();
-      if (props.floating && !floatingResize) disposeResizeSnapshot();
+      if (!pendingResizeSync) disposeResizeSnapshot();
       return;
     }
     const applyResize = () => {
@@ -1536,28 +1946,19 @@ function fitTerminal() {
       if (resizeReleaseFrame !== undefined)
         cancelAnimationFrame(resizeReleaseFrame);
       resizeReleaseFrame = undefined;
+      const syncTimeout = props.floating ? 1000 : 750;
       resizeFollowingBottom = Boolean(resizeSnapshot && keepBottom);
-      resizeSnapshotDeadline = resizeSnapshot ? performance.now() + (props.floating ? 1000 : 700) : 0;
-      resizeRemoteOutputSeen = false;
-      floatingResize = props.floating && resizeSnapshot ? {
+      resizeSnapshotDeadline = resizeSnapshot ? performance.now() + syncTimeout : 0;
+      pendingResizeSync = resizeSnapshot ? {
         cols: dimensions.cols, rows: dimensions.rows, version: remoteGeometryVersion + 1,
         acknowledged: false, outputSeen: false, rendered: false, releaseScheduled: false,
       } : undefined;
       terminal.resize(dimensions.cols, dimensions.rows);
       if (keepBottom) terminal.scrollToBottom();
-      clearTimeout(resizeSocketTimer);
-      if (props.floating) {
-        // Keep the local grid change and PTY request in the same JS turn;
-        // do not admit another old-width output event during an 80 ms gap.
-        sendTerminalSize();
-        releaseResizeSnapshot(1000);
-      } else {
-        resizeSocketTimer = window.setTimeout(() => {
-          resizeAwaitingRemoteOutput = Boolean(resizeSnapshot);
-          sendTerminalSize();
-          releaseResizeSnapshot(320);
-        }, 80);
-      }
+      // Keep the local grid change and PTY request in the same JS turn so
+      // old-width output and SIGWINCH redraws stay masked behind the snapshot.
+      sendTerminalSize();
+      releaseResizeSnapshot(syncTimeout);
       terminal.refresh(0, Math.max(0, terminal.rows - 1));
     };
     if (captureResizeSnapshot())
@@ -1565,7 +1966,66 @@ function fitTerminal() {
     else applyResize();
   } catch {}
 }
-function resize() {
+function liveResize() {
+  if (!props.visible || !fit || !terminal || !container.value || replaying) return;
+  if (props.floating && props.resizeSuspended) return;
+  try {
+    const dimensions = fit.proposeDimensions();
+    if (!dimensions || dimensions.cols < 2 || dimensions.rows < 1) return;
+    if (dimensions.cols === terminal.cols && dimensions.rows === terminal.rows) return;
+    const keepBottom = !historyLocked.value && isAtBottom();
+    disposeResizeSnapshot();
+    terminal.resize(dimensions.cols, dimensions.rows);
+    if (keepBottom) terminal.scrollToBottom();
+    // Only stream intermediate SIGWINCH during drag for full-screen TUIs
+    // (which repaint the whole grid cleanly). For normal shells / tmux normal
+    // buffers, local xterm reflow already updates the display smoothly while
+    // intermediate SIGWINCH redraws at stale widths scramble prompts and
+    // wrapped lines; wait for fitTerminal() to send one final resize on settle.
+    if (!applicationAlternateScreen.value) {
+      clearTimeout(liveSocketResizeTimer);
+      liveSocketResizeTimer = undefined;
+      return;
+    }
+    // Throttle (leading + trailing) remote SIGWINCH every ~90ms so TUIs (like
+    // Codex) continuously follow live dragging instead of freezing until release.
+    const now = performance.now();
+    const elapsed = now - lastLiveSocketResizeAt;
+    if (elapsed >= 90) {
+      clearTimeout(liveSocketResizeTimer);
+      liveSocketResizeTimer = undefined;
+      lastLiveSocketResizeAt = now;
+      sendTerminalSize();
+    } else if (liveSocketResizeTimer === undefined) {
+      liveSocketResizeTimer = window.setTimeout(() => {
+        liveSocketResizeTimer = undefined;
+        lastLiveSocketResizeAt = performance.now();
+        if (terminal && props.visible) sendTerminalSize();
+      }, 90 - elapsed);
+    }
+  } catch {}
+}
+function handleObservedResize() {
+  if (!props.visible || !fit || !terminal) return;
+  if (props.floating && props.resizeSuspended) return;
+  if (document.body.classList.contains("is-resizing-panes") || replaying) return;
+  // Reflow continuously while dragging the browser window border instead of
+  // waiting 90ms after the drag finishes.
+  if (liveObserverTimer === undefined) {
+    liveObserverTimer = window.setTimeout(() => {
+      liveObserverTimer = undefined;
+      liveResize();
+    }, 32);
+  }
+  clearTimeout(resizeSettleTimer);
+  resizeSettleTimer = window.setTimeout(() => {
+    resizeSettleTimer = undefined;
+    nextTick(() => {
+      resizeFrame = requestAnimationFrame(fitTerminal);
+    });
+  }, 120);
+}
+function resize(immediate = false) {
   if (!props.visible || !fit || !terminal) return;
   if (props.floating && props.resizeSuspended) return;
   // Pane dragging and history replay can both trigger many layout changes.
@@ -1573,13 +2033,19 @@ function resize() {
   if (document.body.classList.contains("is-resizing-panes") || replaying)
     return;
   clearTimeout(resizeSettleTimer);
+  resizeSettleTimer = undefined;
   if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
   if (resizeApplyFrame !== undefined) cancelAnimationFrame(resizeApplyFrame);
-  resizeSettleTimer = window.setTimeout(() => {
+  const run = () => {
     nextTick(() => {
       resizeFrame = requestAnimationFrame(fitTerminal);
     });
-  }, 90);
+  };
+  if (immediate) {
+    run();
+  } else {
+    resizeSettleTimer = window.setTimeout(run, 90);
+  }
 }
 function requestControl() {
   if (socket?.readyState === WebSocket.OPEN && !controlRequestPending) {
@@ -1817,7 +2283,7 @@ function sendInputNow(data: string) {
   // A TUI receives the complete mouse press/move/release sequence while the
   // user drags. Those reports are input, not output-follow intent, and must not
   // scroll a locally selected viewport to the bottom mid-gesture.
-  if (!scrollingSelection?.dragging) {
+  if (!isMouseReportInput(data) && !scrollingSelection?.dragging) {
     scrollingSelection?.clear();
     resumeOutputFollow();
   }
@@ -1948,7 +2414,7 @@ async function pasteTerminalFiles(files: File[]) {
 }
 async function copySelection() {
   const selected = captureTerminalSelection() ||
-    (Date.now() - completedSelectionAt < 1500 ? completedSelectionText : "");
+    (Date.now() - completedSelectionAt < 15000 ? completedSelectionText : "");
   if (!selected) return ElMessage.info("请先选中终端内容");
   await copyTerminalText(selected);
 }
@@ -2030,11 +2496,11 @@ function trackApplicationClick(event: MouseEvent) {
 function captureTerminalSelection(event?: MouseEvent) {
   const scrolling = event ? scrollingSelection?.textAnchoredAt(event.clientX, event.clientY) : scrollingSelection?.text();
   const native = terminal?.getSelection() || "";
-  const selected = native ? normalizeTerminalSelection(
+  const selected = scrolling || (native ? normalizeTerminalSelection(
     terminal!,
     native,
     conversationSelectionMode(),
-  ) : scrolling || remoteSelectionText;
+  ) : remoteSelectionText);
   return selected || "";
 }
 function finishSelectionCopy(event: MouseEvent) {
@@ -2043,8 +2509,7 @@ function finishSelectionCopy(event: MouseEvent) {
   trackApplicationClick(event);
   const click = applicationClickStart;
   applicationClickStart = undefined;
-  // attachScrollingSelection has already copied a model at the exact release
-  // coordinate. Do not copy the same gesture a second time from native state.
+  // The scrolling selection retains its release snapshot for explicit copy.
   if (scrollingSelection?.text() !== undefined) return;
   // Capture the completed selection at mouseup. opencode and other TUI apps
   // may repaint before the queued Clipboard API call reads xterm again.
@@ -2055,7 +2520,6 @@ function finishSelectionCopy(event: MouseEvent) {
   if (selected) {
     completedSelectionText = selected;
     completedSelectionAt = Date.now();
-    void copyTerminalText(selected, true);
     return;
   }
   if (click && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -2073,7 +2537,7 @@ function handleTerminalCopy(event: ClipboardEvent) {
     native,
     conversationSelectionMode(),
   ) : "");
-  if (!selected && Date.now() - completedSelectionAt < 1500)
+  if (!selected && Date.now() - completedSelectionAt < 15000)
     selected = completedSelectionText;
   if (!selected) return;
   event.clipboardData.setData("text/plain", selected);
@@ -2083,7 +2547,8 @@ function handleTerminalCopy(event: ClipboardEvent) {
 function handleTerminalClipboard(value: string) {
   // OSC 52 is used by Claude Code and tmux for their own highlighted selection.
   // History replay and clipboard queries must never read or change clipboard.
-  if (disposed || !props.visible || replaying || pendingReplayWrites) return true;
+  if (disposed || !props.visible || replaying || pendingReplayWrites ||
+      scrollingSelection?.text() !== undefined) return true;
   const separator = value.indexOf(";");
   const encoded = separator < 0 ? "" : value.slice(separator + 1);
   if (!encoded || encoded === "?" || encoded.length > 1_400_000) return true;
@@ -2200,8 +2665,8 @@ onMounted(() => {
     scrollSensitivity: 1,
     // A short duration keeps normal output smooth without making fast TUI
     // updates visibly lag behind the remote session.
-    // Streamed output should follow immediately; animated scrolling is
-    // reserved for an explicit jump to the latest output.
+    // Enable smooth pixel-interpolated scrolling for local scrollback while
+    // keeping streamed output responsive.
     smoothScrollDuration: 0,
     allowProposedApi: false,
   });
@@ -2222,10 +2687,22 @@ onMounted(() => {
     visible: () => props.visible && !disposed,
     tmuxHistory: () => props.session.sessionMode === "tmux" && remoteHistoryMode.value,
     applicationScreen: conversationSelectionMode,
-    copy: (text) => {
+    interceptMouse: () => Boolean(
+      terminal && (terminal.modes.mouseTrackingMode !== "none" || hasApplicationMouseCapture()),
+    ),
+    onInterceptedClick: (cell) => {
+      if (!terminal || !controller.value || socket?.readyState !== WebSocket.OPEN) return;
+      const col = Math.max(1, Math.min(terminal.cols, cell.column + 1));
+      const row = Math.max(1, Math.min(terminal.rows, cell.row + 1));
+      if (terminal.modes.mouseTrackingMode !== "none") {
+        void sendInput(`\x1b[<0;${col};${row}M\x1b[<0;${col};${row}m`);
+      } else {
+        sendApplicationMouse("click_application", { row, column: col });
+      }
+    },
+    complete: (text) => {
       completedSelectionText = text;
       completedSelectionAt = Date.now();
-      void copyTerminalText(text, true);
     },
     newline: nativeTerminalText ? "\r\n" : "\n",
     scroll: (lines) => {
@@ -2246,6 +2723,30 @@ onMounted(() => {
       event.preventDefault();
       if (event.type === "keydown") void copyTerminalText(selected);
       return false;
+    }
+    if (!event.altKey && !event.metaKey) {
+      if (event.ctrlKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        if (event.type === "keydown") {
+          scrollTerminalByShortcut(event.key === "ArrowUp" ? -5 : 5);
+        }
+        return false;
+      }
+      if ((event.ctrlKey || event.shiftKey) && (event.key === "PageUp" || event.key === "PageDown")) {
+        event.preventDefault();
+        if (event.type === "keydown") {
+          const page = Math.max(10, Math.floor((terminal?.rows || 24) * 0.8));
+          scrollTerminalByShortcut(event.key === "PageUp" ? -page : page);
+        }
+        return false;
+      }
+      if (event.ctrlKey && !event.shiftKey && (event.key === "Home" || event.key === "End")) {
+        event.preventDefault();
+        if (event.type === "keydown") {
+          scrollTerminalByShortcut(event.key === "Home" ? "top" : "bottom");
+        }
+        return false;
+      }
     }
     return handleTerminalKeyEvent(event, () => {
       void sendInput(terminalNewlineInput, { confirmPaste: false });
@@ -2306,9 +2807,9 @@ onMounted(() => {
     scheduleInlineImagePreview();
   });
   terminal.onRender(() => {
-    if (floatingResize?.outputSeen) {
-      floatingResize.rendered = true;
-      settleFloatingResize();
+    if (pendingResizeSync?.outputSeen) {
+      pendingResizeSync.rendered = true;
+      settlePendingResizeSync();
     }
   });
   terminal.attachCustomWheelEventHandler(handleTerminalWheel);
@@ -2323,7 +2824,7 @@ onMounted(() => {
 		if (props.session.sessionMode === "tmux" && !remoteMouseCapture.value && isMouseReportInput(data)) return;
 		await sendInput(pasting || isBracketedPaste(data) ? data : modifiedKey(data));
 	});
-  observer = new ResizeObserver(resize);
+  observer = new ResizeObserver(handleObservedResize);
   observer.observe(container.value!);
   window.addEventListener("pagehide", handlePageHide);
   window.addEventListener("pageshow", handlePageShow);
@@ -2335,10 +2836,9 @@ watch(
   ([floating, suspended, visible], [wasFloating]) => {
     if (!floating && !wasFloating) return;
     clearTimeout(resizeSettleTimer);
-    clearTimeout(resizeSocketTimer);
     if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     disposeResizeSnapshot();
-    if (visible && !(floating && suspended)) nextTick(resize);
+    if (visible && !(floating && suspended)) nextTick(() => resize(true));
   },
 );
 
@@ -2418,15 +2918,21 @@ onBeforeUnmount(() => {
   window.removeEventListener("pageshow", handlePageShow);
   clearTimeout(reconnectTimer);
   clearTimeout(resizeSettleTimer);
-	clearTimeout(resizeSocketTimer);
+  clearTimeout(liveSocketResizeTimer);
+  clearTimeout(liveObserverTimer);
+  clearTimeout(appScrollTimer);
+  appScrollTimer = undefined;
+  clearTimeout(appScrollDetectTimer);
+  appScrollDetectTimer = undefined;
+  stopLocalSmoothScroll();
+  pendingAppScrollLines = 0;
+  stopApplicationEdgeScroll();
 	clearTimeout(historySendTimer);
 	clearTimeout(historyAckTimer);
 	clearTimeout(historyRefreshTimer);
   clearInterval(heartbeatTimer);
 	if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
-	if (streamOutputFrame !== undefined) clearTimeout(streamOutputFrame);
-	streamOutputFrame = undefined;
-	streamOutputQueue = [];
+	clearStreamOutputQueue();
 	if (historyPositionFrame !== undefined)
 		cancelAnimationFrame(historyPositionFrame);
 	disposeHistoryTransitionSnapshot();
@@ -2443,6 +2949,7 @@ onBeforeUnmount(() => {
 });
 defineExpose({
   resize,
+  liveResize,
   focus,
   currentDirectory: () => currentDirectory,
   sendKey,
@@ -2453,6 +2960,12 @@ defineExpose({
   selectAll,
   clearTerminal,
   downloadText,
+  toggleControl,
+  toggleSearch: () => {
+    searchOpen.value = !searchOpen.value;
+  },
+  isController: () => controller.value,
+  selectedText: () => captureTerminalSelection(),
 });
 </script>
 
@@ -2466,31 +2979,25 @@ defineExpose({
       <div class="status-left">
         <span class="status-dot" :class="status"></span
         ><strong>{{ session.name }}</strong
-        ><span>{{ statusLabel }}</span
         ><span
-          v-if="terminalLatency !== undefined && latencyTone !== 'good'"
+          v-if="connected && status === 'attached' && terminalLatency !== undefined"
           class="terminal-latency"
           :class="latencyTone"
-          title="终端网络往返延迟"
-          >{{ terminalLatency }} ms</span
-        >
+          :title="`已连接 · 网络往返延迟 ${terminalLatency} ms`"
+          ><svg class="latency-signal" viewBox="0 0 14 10" width="12" height="9" aria-hidden="true">
+            <rect x="0.5" y="7" width="2.2" height="2.8" rx="0.6" class="sig-bar is-lit" />
+            <rect x="4" y="4.8" width="2.2" height="5" rx="0.6" class="sig-bar" :class="{ 'is-lit': latencyTone === 'good' || latencyTone === 'warn' }" />
+            <rect x="7.5" y="2.6" width="2.2" height="7.2" rx="0.6" class="sig-bar" :class="{ 'is-lit': latencyTone === 'good' || latencyTone === 'warn' }" />
+            <rect x="11" y="0.4" width="2.2" height="9.4" rx="0.6" class="sig-bar" :class="{ 'is-lit': latencyTone === 'good' }" />
+          </svg><span class="latency-value">{{ terminalLatency }}ms</span></span
+        ><span v-else>{{ statusLabel }}</span>
       </div>
       <div class="terminal-tools">
-        <el-tooltip :content="controller ? '释放控制权' : '请求控制权'"
-          ><button
-            class="icon-btn terminal-control-button"
-            :class="{ active: controller }"
-            @click="toggleControl"
-          >
-            <component
-              :is="controller ? KeyboardOff : Keyboard"
-              :size="15"
-            /></button
-        ></el-tooltip>
-        <el-tooltip content="搜索终端"
-          ><button class="icon-btn terminal-search-button" aria-label="搜索终端" @click="searchOpen = !searchOpen">
-            <Search :size="15" /></button
-        ></el-tooltip>
+        <TerminalResourceStrip
+          :hostID="session.hostID"
+          :sessionID="session.id"
+          :active="visible && connected"
+        />
         <el-tooltip v-if="closable" content="终止并关闭"
           ><button class="icon-btn pane-close" @click="emit('close')">
             <X :size="15" /></button
@@ -2506,11 +3013,10 @@ defineExpose({
       /><el-button size="small" @click="findNext">下一个</el-button>
     </div>
     <div v-if="networkOffline || (!connected && status === 'reconnecting' && !connectionRecoveryOpen)" class="terminal-reconnect-strip" role="status" aria-live="polite"><span>{{ networkOffline ? '网络已断开，恢复后自动重连' : '正在恢复连接，终端内容已保留…' }}</span><button v-if="!networkOffline" type="button" @click="ensureAttached">重试连接</button></div>
-    <div v-if="!controller && connected" class="readonly-banner">
-      <Eye :size="14" /> 只读观看，点击键盘图标请求控制
+    <div v-if="!controller && connected && helloReceived" class="readonly-banner" @click="requestControl">
+      <Eye :size="14" /> 只读观看，点击此处或右键菜单请求控制
     </div>
 		<div class="terminal-stage">
-      <TerminalResourceStrip :hostID="session.hostID" :sessionID="session.id" :active="visible && connected" />
 			<div
 				ref="container"
 				class="terminal-canvas"
@@ -2558,6 +3064,32 @@ defineExpose({
 				<span
 					class="terminal-history-scrollbar-thumb"
 					:style="remoteHistoryThumbStyle"
+				></span>
+			</div>
+			<div
+				v-else-if="showApplicationScrollbar"
+				class="terminal-history-scrollbar"
+				:class="{ 'is-jog': appScrollIsJog }"
+				role="scrollbar"
+				:aria-label="appScrollIsJog ? '按住上下拖动连续滚动，松手回弹停止' : '应用滚动条'"
+				:title="appScrollIsJog ? '按住上下拖动连续滚动，松手回弹停止' : '拖动滚动页面'"
+				aria-orientation="vertical"
+				:aria-valuemin="0"
+				:aria-valuemax="100"
+				:aria-valuenow="Math.round(appScrollThumbRatio * 100)"
+				tabindex="0"
+				@pointerdown="startApplicationScrollDrag"
+				@pointermove="moveApplicationScrollDrag"
+				@pointerup="finishApplicationScrollDrag"
+				@pointercancel="finishApplicationScrollDrag"
+				@keydown.up.prevent="scrollApplicationBy(-3)"
+				@keydown.down.prevent="scrollApplicationBy(3)"
+				@keydown.page-up.prevent="scrollApplicationBy(-15)"
+				@keydown.page-down.prevent="scrollApplicationBy(15)"
+			>
+				<span
+					class="terminal-history-scrollbar-thumb"
+					:style="appScrollThumbStyle"
 				></span>
 			</div>
 		</div>

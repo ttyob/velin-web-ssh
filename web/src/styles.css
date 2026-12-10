@@ -575,17 +575,28 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 0 7px 0 11px;
   border-bottom: 1px solid var(--line);
   background: #15191a;
   color: var(--muted);
   font-size: 10px;
+  container-type: inline-size;
+  container-name: terminal-bar;
 }
 .status-left,
 .terminal-tools {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+}
+.status-left {
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.terminal-tools {
+  flex: 0 0 auto;
 }
 .status-left strong {
   max-width: 180px;
@@ -595,8 +606,11 @@ button {
   white-space: nowrap;
 }
 .terminal-latency {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: #70c98d;
-  font-size: 9px;
+  font: 500 10px/1 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -605,6 +619,23 @@ button {
 }
 .terminal-latency.bad {
   color: #e47f76;
+}
+.latency-signal {
+  display: block;
+  flex: none;
+  transform: translateY(-0.5px);
+}
+.latency-value {
+  display: inline-block;
+  line-height: 1;
+}
+.latency-signal .sig-bar {
+  fill: currentColor;
+  opacity: 0.22;
+  transition: opacity 0.2s ease;
+}
+.latency-signal .sig-bar.is-lit {
+  opacity: 0.92;
 }
 .connection-icon {
   color: var(--muted);
@@ -642,6 +673,29 @@ button {
   z-index: 3;
   overflow: hidden;
   pointer-events: none;
+}
+.terminal-resize-snapshot {
+  opacity: 1;
+  filter: blur(0px);
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, filter;
+}
+.terminal-resize-snapshot.is-fading {
+  opacity: 0;
+  filter: blur(1.5px);
+}
+.terminal-canvas.is-resize-revealing > .xterm {
+  animation: terminal-resize-reveal 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes terminal-resize-reveal {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
 }
 .terminal-replay-preview *,
 .terminal-resize-snapshot *,
@@ -2374,11 +2428,66 @@ body.is-resizing-panes .split-node {
   border-radius: 5px;
   background: #69766f;
   box-sizing: border-box;
-  transition: background-color 0.12s ease;
+  transition: background-color 0.12s ease, top 0.08s ease-out;
 }
 .terminal-history-scrollbar:hover .terminal-history-scrollbar-thumb,
 .terminal-history-scrollbar:focus-visible .terminal-history-scrollbar-thumb {
   background: #9aa79f;
+}
+.terminal-history-scrollbar.is-jog .terminal-history-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent, #5b8cff) 55%, #69766f);
+  transition: background-color 0.12s ease, top 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.shortcuts-help-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.shortcuts-group h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  font-size: 12px;
+  color: var(--text);
+}
+.shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+.shortcut-keys kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--surface));
+  color: var(--text);
+  font: 500 10.5px/1.4 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+.shortcut-note {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
 }
 
 /* More visible motion while keeping the operational UI restrained. */

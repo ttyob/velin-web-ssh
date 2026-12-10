@@ -32,6 +32,8 @@ const props = defineProps<{
   modelValue: boolean;
   host?: Host;
   suspended?: boolean;
+  quotedText?: string;
+  quoteSeq?: number;
 }>();
 const emit = defineEmits<{
   "update:modelValue": [boolean];
@@ -61,7 +63,12 @@ const lastUsage = ref<{
 }>();
 const busy = ref<"connect" | "disconnect">();
 const chatInput = ref("");
+const quotedSelection = ref("");
+const chatInputRef = ref<{ focus?: () => void }>();
 const chatting = ref(false);
+const quotedLineCount = computed(() =>
+  quotedSelection.value ? quotedSelection.value.split(/\r?\n/).length : 0,
+);
 const executingIDs = ref<Set<string>>(new Set());
 let aiRequestQueue: Promise<void> = Promise.resolve();
 let commandFollowupTimer: number | undefined;
@@ -182,6 +189,7 @@ watch(
     resetWindowRect();
     window.addEventListener("keydown", handleWindowKeydown);
     chatInput.value = "";
+    quotedSelection.value = props.quotedText?.trim() || "";
     historyOpen.value = false;
     chatMessages.value = [];
     chatHistory.value = [];
@@ -204,6 +212,22 @@ watch(
     } else if (connected.value) {
       maintainAgentSocket();
     }
+    if (quotedSelection.value) {
+      await nextTick();
+      chatInputRef.value?.focus?.();
+    }
+  },
+);
+
+watch(
+  () => props.quoteSeq,
+  async () => {
+    if (!props.modelValue) return;
+    const text = props.quotedText?.trim() || "";
+    if (!text) return;
+    quotedSelection.value = text;
+    await nextTick();
+    chatInputRef.value?.focus?.();
   },
 );
 
@@ -489,10 +513,16 @@ async function disconnect() {
 }
 
 async function sendChat() {
-  const content = chatInput.value.trim();
-  if (!content || !connected.value || !aiReady.value || chatting.value)
+  const prompt = chatInput.value.trim();
+  const quote = quotedSelection.value.trim();
+  if ((!prompt && !quote) || !connected.value || !aiReady.value || chatting.value)
     return;
+  const quotedBlock = quote ? `引用终端内容：\n\`\`\`text\n${quote}\n\`\`\`` : "";
+  const content = quotedBlock && prompt
+    ? `${quotedBlock}\n\n${prompt}`
+    : quotedBlock || prompt;
   chatInput.value = "";
+  quotedSelection.value = "";
   chatMessages.value.push({ id: messageID(), role: "user", content });
   chatHistory.value.push({ role: "user", content });
   scheduleChatScroll(true);
@@ -1217,13 +1247,29 @@ function resultCommand(content: string) {
                 </button>
               </div>
             </section>
+            <div v-if="quotedSelection" class="agent-quote-bar">
+              <div class="agent-quote-body">
+                <span class="agent-quote-title">引用终端选中内容（{{ quotedLineCount }} 行）</span>
+                <pre class="agent-quote-preview">{{ quotedSelection }}</pre>
+              </div>
+              <button
+                type="button"
+                class="agent-quote-clear"
+                title="移除引用"
+                aria-label="移除引用"
+                @click="quotedSelection = ''"
+              >
+                <X :size="13" />
+              </button>
+            </div>
             <div class="agent-chat-input">
               <el-input
+                ref="chatInputRef"
                 v-model="chatInput"
                 type="textarea"
                 :autosize="{ minRows: 2, maxRows: 5 }"
                 resize="none"
-                placeholder="输入要在主机上完成的任务"
+                :placeholder="quotedSelection ? '输入关于上述引用内容的问题或任务…' : '输入要在主机上完成的任务'"
                 :disabled="!connected || !aiReady || chatting"
                 @keydown="handleChatKeydown"
               />
@@ -1231,7 +1277,7 @@ function resultCommand(content: string) {
                 type="primary"
                 :icon="SendHorizontal"
                 :loading="chatting"
-                :disabled="!chatInput.trim() || !connected || !aiReady"
+                :disabled="(!chatInput.trim() && !quotedSelection.trim()) || !connected || !aiReady"
                 title="发送"
                 aria-label="发送"
                 @click="sendChat"
@@ -2000,6 +2046,57 @@ function resultCommand(content: string) {
   cursor: not-allowed;
   opacity: .55;
 }
+.agent-quote-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, #4b5568) 70%, transparent);
+  border-left: 3px solid var(--accent, #5b8cff);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2, #22262f) 80%, #0d0e10);
+}
+.agent-quote-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.agent-quote-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted, #9aa5b1);
+}
+.agent-quote-preview {
+  margin: 0;
+  font: 11px/1.35 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.agent-quote-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #9aa5b1);
+  cursor: pointer;
+}
+.agent-quote-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
 .agent-chat-input {
   position: relative;
   display: grid;
@@ -2081,7 +2178,58 @@ function resultCommand(content: string) {
   }
 .agent-window.is-narrow .agent-chat-log { padding: 16px 10px 24px; }
 .agent-window.is-narrow .agent-composer-dock { margin-top: auto; padding: 8px 8px 9px; }
-.agent-window.is-narrow .agent-chat-input { grid-template-rows: minmax(44px, auto) auto; min-height: 82px; }
+.agent-window.is-narrow .agent-quote-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--line-strong, #4b5568) 70%, transparent);
+  border-left: 3px solid var(--accent, #5b8cff);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2, #22262f) 80%, #0d0e10);
+}
+.agent-quote-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.agent-quote-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted, #9aa5b1);
+}
+.agent-quote-preview {
+  margin: 0;
+  font: 11px/1.35 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.agent-quote-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #9aa5b1);
+  cursor: pointer;
+}
+.agent-quote-clear:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+.agent-chat-input { grid-template-rows: minmax(44px, auto) auto; min-height: 82px; }
 .agent-window.is-narrow .agent-ai-controls { flex-wrap: wrap; gap: 6px; }
 .agent-window.is-narrow .agent-model-control { flex: 1 1 auto; }
 .agent-window.is-narrow .agent-model-control :deep(.el-select) { width: min(180px, calc(var(--aw) * 0.42)); }

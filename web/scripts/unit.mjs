@@ -76,8 +76,31 @@ assert.equal(fileShareBlockReason('/var/../home/dev/report.txt'), '')
 assert.equal(fileShareBlockReason('/home/../etc/shadow'), '系统目录中的文件不能分享')
 assert.equal(fileShareBlockReason('report.txt'), '只能分享服务器绝对路径中的普通文件')
 
-const { normalizeTerminalWheelDelta } = await loadModule(new URL('../src/terminalWheel.ts', import.meta.url))
+const { normalizeTerminalWheelDelta, normalizeApplicationWheelDelta } = await loadModule(new URL('../src/terminalWheel.ts', import.meta.url))
 assert.deepEqual(normalizeTerminalWheelDelta(-64, 0), { lines: -1, remainder: 0 })
+assert.deepEqual(normalizeApplicationWheelDelta(-96, 0), { lines: -3, remainder: 0 })
+assert.equal(normalizeApplicationWheelDelta(-240, 0, 0, 20).lines < -7, true)
+assert.equal(normalizeApplicationWheelDelta(9600, 0, 0, 20).lines, 12)
+
+const { detectTuiScrollMetrics } = await loadModule(new URL('../src/terminalAppScroll.ts', import.meta.url))
+const barLines = [
+  'hello world        │',
+  'line 2             │',
+  'line 3             █',
+  'line 4             █',
+  'line 5             │',
+  'line 6             │',
+  'line 7             │',
+  'line 8             │',
+]
+const detectedBar = detectTuiScrollMetrics(barLines, 20)
+assert.equal(detectedBar?.source, 'scrollbar')
+assert.equal(Math.round((detectedBar?.visibleRatio ?? 0) * 100), 25)
+assert.equal(Math.round((detectedBar?.positionRatio ?? 0) * 100), 33)
+const detectedStatus = detectTuiScrollMetrics(['content', 'lines 101-140/400'], 40)
+assert.equal(detectedStatus?.source, 'status')
+assert.equal(Math.round((detectedStatus?.visibleRatio ?? 0) * 100), 10)
+assert.equal(detectTuiScrollMetrics(['plain line 1', 'plain line 2', 'plain line 3', 'plain line 4', 'plain line 5', 'plain line 6'], 20), null)
 assert.deepEqual(normalizeTerminalWheelDelta(1, 1), { lines: 1, remainder: 0 })
 assert.deepEqual(normalizeTerminalWheelDelta(-1, 2), { lines: -3, remainder: 0 })
 assert.deepEqual(normalizeTerminalWheelDelta(6400, 0), { lines: 3, remainder: 0 })

@@ -37,6 +37,7 @@ const firstRef = ref<any>(),
   terminalRef = ref<any>();
 let resizeFrame: number | undefined;
 let dragFrame: number | undefined;
+let liveResizeTimer: number | undefined;
 let cancelDrag: (() => void) | undefined;
 
 const session = computed(() => {
@@ -113,6 +114,14 @@ function startResize(event: PointerEvent) {
     host.style[styleProperty] = horizontal
       ? `minmax(280px, ${first}) 9px minmax(280px, ${second})`
       : `minmax(180px, ${first}) 9px minmax(180px, ${second})`;
+    // Run live terminal reflow in a decoupled timer after the grid write paints
+    // so we never trigger forced synchronous layout thrashing while widening.
+    if (liveResizeTimer === undefined) {
+      liveResizeTimer = window.setTimeout(() => {
+        liveResizeTimer = undefined;
+        liveResize();
+      }, 36);
+    }
   };
   const move = (next: PointerEvent) => {
     const raw =
@@ -135,14 +144,18 @@ function startResize(event: PointerEvent) {
     resizer.releasePointerCapture?.(event.pointerId);
     if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
     dragFrame = undefined;
+    clearTimeout(liveResizeTimer);
+    liveResizeTimer = undefined;
     applyRatio();
+    clearTimeout(liveResizeTimer);
+    liveResizeTimer = undefined;
     if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     emit("ratio", split.id, nextRatio);
     // Keep the direct CSS value until Vue has committed the final ratio. This
     // avoids one frame reverting to the old layout when the pointer is released.
     void nextTick(() => {
       host.style.removeProperty(styleProperty);
-      resizeFrame = requestAnimationFrame(resize);
+      resizeFrame = requestAnimationFrame(() => resize(true));
     });
   };
   cancelDrag = stop;
@@ -152,18 +165,24 @@ function startResize(event: PointerEvent) {
 }
 function scheduleResize() {
   if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
-  resizeFrame = requestAnimationFrame(resize);
+  resizeFrame = requestAnimationFrame(() => resize(false));
 }
-function resize() {
-  firstRef.value?.resize?.();
-  secondRef.value?.resize?.();
-  terminalRef.value?.resize?.();
+function liveResize() {
+  firstRef.value?.liveResize?.();
+  secondRef.value?.liveResize?.();
+  terminalRef.value?.liveResize?.();
+}
+function resize(immediate = false) {
+  firstRef.value?.resize?.(immediate);
+  secondRef.value?.resize?.(immediate);
+  terminalRef.value?.resize?.(immediate);
 }
 onBeforeUnmount(() => {
   cancelDrag?.();
   document.body.classList.remove("is-resizing-panes");
   if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
   if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
+  clearTimeout(liveResizeTimer);
 });
 function sendKey(key: string) {
   if (props.node.type === "leaf") {
@@ -246,8 +265,37 @@ function currentDirectory(leafID: string): string {
   }
   return firstRef.value?.currentDirectory?.(leafID) || secondRef.value?.currentDirectory?.(leafID) || "";
 }
+function toggleControl(leafID: string) {
+  if (props.node.type === "leaf") {
+    if (props.node.id === leafID) terminalRef.value?.toggleControl?.();
+    return;
+  }
+  firstRef.value?.toggleControl?.(leafID);
+  secondRef.value?.toggleControl?.(leafID);
+}
+function toggleSearch(leafID: string) {
+  if (props.node.type === "leaf") {
+    if (props.node.id === leafID) terminalRef.value?.toggleSearch?.();
+    return;
+  }
+  firstRef.value?.toggleSearch?.(leafID);
+  secondRef.value?.toggleSearch?.(leafID);
+}
+function isController(leafID: string): boolean {
+  if (props.node.type === "leaf") {
+    return props.node.id === leafID ? Boolean(terminalRef.value?.isController?.()) : false;
+  }
+  return Boolean(firstRef.value?.isController?.(leafID) || secondRef.value?.isController?.(leafID));
+}
+function selectedText(leafID: string): string {
+  if (props.node.type === "leaf") {
+    return props.node.id === leafID ? terminalRef.value?.selectedText?.() || "" : "";
+  }
+  return firstRef.value?.selectedText?.(leafID) || secondRef.value?.selectedText?.(leafID) || "";
+}
 defineExpose({
   resize,
+  liveResize,
   sendKey,
   sendModifiedKey,
   sendText,
@@ -258,6 +306,10 @@ defineExpose({
   clearTerminal,
   downloadText,
   currentDirectory,
+  toggleControl,
+  toggleSearch,
+  isController,
+  selectedText,
 });
 </script>
 

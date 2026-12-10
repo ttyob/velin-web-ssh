@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, readdir, lstat, writeFile, rm, symlink, rename, cp } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
@@ -9,7 +8,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
 
-const temporary = await mkdtemp(join(tmpdir(), 'velin-code-'))
+const temporaryRoot = fileURLToPath(new URL('../../.tmp/', import.meta.url))
+await mkdir(temporaryRoot, { recursive: true })
+const temporary = await mkdtemp(join(temporaryRoot, 'code-workspace-'))
 const repository = join(temporary, "project's demo")
 await mkdir(join(repository, 'src'), { recursive: true })
 await mkdir(join(repository, 'docs'))
@@ -60,7 +61,7 @@ try {
     }],
   })
   await server.listen()
-  browser = await chromium.launch({ executablePath: '/usr/bin/chromium', args: ['--no-sandbox'] })
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', args: ['--no-sandbox'] })
   const page = await browser.newPage({ viewport: { width: 1500, height: 960 } })
   page.setDefaultTimeout(15000)
   const errors = [], writes = [], directories = [], commands = [], blobs = [], fileOperations = [], assists = [], indexEdits = [], searchRequests = [], previewReads = [], analyses = []
@@ -363,7 +364,7 @@ try {
   assert.equal(await terminal.count(), 0, 'the terminal is hidden while the editor is active')
   console.log('current directory and lazy file tree loaded; normal mouse wheel scrolls the active editor')
 
-  const shots = fileURLToPath(new URL('../../artifacts/code-workspace/', import.meta.url))
+  const shots = fileURLToPath(new URL('../../.tmp/code-workspace-screenshots/', import.meta.url))
   await mkdir(shots, { recursive: true })
   // Status controls affect the current file without changing its remote content.
   await workspace.getByRole('button', { name: '选择代码语言', exact: true }).click()
@@ -1094,6 +1095,32 @@ try {
   const markdownEditorContent = markdownSurface.locator('.cm-content[contenteditable=true]')
   await markdownEditorContent.click(); await page.keyboard.press('Control+End'); await page.keyboard.type('\n## Unsaved section\n')
   await markdownPreview.getByRole('heading', { name: 'Unsaved section', exact: true }).waitFor()
+  const markdownEditorPane = markdownSurface.locator('.code-document-editor-pane')
+  const markdownSeparator = markdownSurface.getByRole('separator', { name: '调整 Markdown 预览宽度' })
+  const editorBox = await markdownEditorPane.boundingBox(), previewBox = await markdownPreview.boundingBox()
+  assert(previewBox.x > editorBox.x && Math.abs(previewBox.y - editorBox.y) < 2, 'Markdown editor and preview must be side by side')
+  await page.evaluate(path => { window.markdownViewBeforeResize = window.codeTest.view(path) }, readme)
+  const separatorBox = await markdownSeparator.boundingBox()
+  await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y + separatorBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(separatorBox.x + 120, separatorBox.y + separatorBox.height / 2, { steps: 10 })
+  await page.mouse.up()
+  assert((await markdownEditorPane.boundingBox()).width > editorBox.width + 100, 'dragging right must widen the editor')
+  assert((await markdownPreview.boundingBox()).width < previewBox.width - 100, 'dragging right must narrow the preview')
+  assert.equal(await page.evaluate(path => window.codeTest.view(path) === window.markdownViewBeforeResize, readme), true, 'resizing must preserve the editor instance and undo history')
+  await markdownPreview.getByRole('heading', { name: 'Unsaved section', exact: true }).waitFor()
+  await markdownSeparator.dblclick()
+  assert(Math.abs((await markdownEditorPane.boundingBox()).width - (await markdownPreview.boundingBox()).width) < 2, 'double-click restores equal columns')
+  await markdownSeparator.focus()
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await markdownSeparator.getAttribute('aria-valuenow'), '48')
+  await page.keyboard.press('End')
+  assert.equal(await markdownSeparator.getAttribute('aria-valuenow'), '90')
+  await markdownSeparator.dblclick()
+  await page.setViewportSize({ width: 720, height: 960 })
+  const narrowEditor = await markdownEditorPane.boundingBox(), narrowPreview = await markdownPreview.boundingBox()
+  assert(narrowPreview.x > narrowEditor.x && Math.abs(narrowPreview.y - narrowEditor.y) < 2, 'narrow windows must retain left/right Markdown columns')
+  await page.setViewportSize({ width: 1500, height: 960 })
   const addedMarker = markdownSurface.locator('.cm-user-change.added').first()
   await addedMarker.waitFor()
   assert((await markdownSurface.locator('.cm-user-change').count()) >= 1)

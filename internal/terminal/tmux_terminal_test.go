@@ -92,8 +92,8 @@ func TestApplicationMouseRejectsInvalidInputAndViewers(t *testing.T) {
 		action             string
 		lines, row, column int
 	}{
-		{"input", 0, 1, 1}, {"scroll", 0, 1, 1}, {"scroll", 4, 1, 1},
-		{"scroll", -4, 1, 1}, {"click", 0, 0, 1}, {"click", 0, 1, 1001},
+		{"input", 0, 1, 1}, {"scroll", 0, 1, 1}, {"scroll", 25, 1, 1},
+		{"scroll", -25, 1, 1}, {"click", 0, 0, 1}, {"click", 0, 1, 1001},
 	} {
 		if _, err := applicationMouseInput(test.action, test.lines, test.row, test.column); err == nil {
 			t.Errorf("invalid mouse event accepted: %+v", test)

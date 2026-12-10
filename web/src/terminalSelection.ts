@@ -236,15 +236,26 @@ export class ScrollingSelection {
     return before(this.start, this.end) ? [this.start, this.end] : [this.end, this.start];
   }
 
+  private snapStartColumn(row: number, column: number): number {
+    const line = this.lines.get(row) || this.observed.get(row);
+    if (!line || column <= 0 || column >= line.cells.length) return column;
+    return line.cells[column] === '' ? column - 1 : column;
+  }
+
+  private snapEndColumn(row: number, column: number): number {
+    const line = this.lines.get(row) || this.observed.get(row);
+    if (!line || column <= 0 || column >= line.cells.length) return column;
+    return line.cells[column] === '' ? column + 1 : column;
+  }
+
   text(): string {
     const [start, end] = this.range();
     const result: string[] = [];
     for (let row = start.row; row <= end.row; row++) {
       const line = this.lines.get(row) || this.observed.get(row);
       if (!line) return ''; // Never silently copy a range containing unseen rows.
-      let from = row === start.row ? start.column : 0;
-      const to = row === end.row ? end.column : this.columns;
-      if (from > 0 && line.cells[from] === '') from--;
+      const from = row === start.row ? this.snapStartColumn(row, start.column) : 0;
+      const to = row === end.row ? this.snapEndColumn(row, end.column) : this.columns;
       let text = line.cells.slice(from, to).join('').trimEnd().replace(/\u00a0/g, ' ');
       if (row > start.row && line.wrapped && line.trimWrappedIndent) text = text.replace(/^\s+/, '');
       if (row > start.row && line.wrapped) result[result.length - 1] += text;
@@ -266,16 +277,20 @@ export class ScrollingSelection {
     }
     const row = Math.max(start.row, first);
     const endRow = Math.min(end.row, last);
-    const col = row === start.row ? start.column : 0;
-    const endCol = endRow === end.row ? end.column : this.columns;
-    const length = (endRow - row) * this.columns + endCol - col;
+    const col = row === start.row ? this.snapStartColumn(row, start.column) : 0;
+    const endCol = endRow === end.row ? this.snapEndColumn(endRow, end.column) : this.columns;
+    const length = Math.max(0, (endRow - row) * this.columns + endCol - col);
     const bufferRow = terminal.buffer.active.viewportY + row - this.top;
     const painted = this.painted;
-    if (!force && painted && painted.column === col &&
-        painted.row === bufferRow && painted.length === length) return;
-    // A viewport repaint can drop the highlight while xterm still reports the
-    // same range. Re-select directly so xterm replaces the range in one paint;
-    // clearing first creates a visible blank frame on touch devices.
+    if (painted && painted.column === col &&
+        painted.row === bufferRow && painted.length === length) {
+      const position = terminal.getSelectionPosition();
+      if (!force || position && position.start.x === col && position.start.y === bufferRow &&
+          position.end.y * this.columns + position.end.x ===
+            bufferRow * this.columns + col + length) return;
+    }
+    // Restore a range only if a redraw changed or cleared it. select() replaces
+    // the native range in one paint and also removes xterm's own drag timer.
     this.painted = { column: col, row: bufferRow, length };
     terminal.select(col, bufferRow, length);
   }
@@ -285,16 +300,20 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   selectable?: () => boolean;
   canScroll: () => boolean;
   scroll: (lines: number) => boolean | void;
-  copy: (text: string) => void;
+  complete: (text: string) => void;
   visible: () => boolean;
   tmuxHistory: () => boolean;
   applicationScreen?: () => boolean;
+  interceptMouse?: () => boolean;
+  onInterceptedClick?: (point: SelectionPoint) => void;
   newline?: string;
 }) {
   const host = terminal.element!;
   let model: ScrollingSelection | undefined;
-  let active = false, down = false, moved = false;
+  let active = false, down = false, moved = false, intercepted = false;
   let origin = { x: 0, y: 0 }, pointer = { x: 0, y: 0 };
+  let originCell: SelectionPoint | undefined;
+  let completedViewportY = -1;
   let pending = 0, queued = 0;
   let scrollTimer: number | undefined, settleTimer: number | undefined;
   let refreshFrame: number | undefined;
@@ -311,7 +330,9 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   }
   function clear() {
     model = undefined;
-    active = down = moved = false;
+    active = down = moved = intercepted = false;
+    originCell = undefined;
+    completedViewportY = -1;
     pending = queued = 0;
     clearInterval(scrollTimer);
     clearTimeout(settleTimer);
@@ -321,7 +342,7 @@ export function attachScrollingSelection(terminal: Terminal, options: {
   function finish() {
     if (!model || down || pending || queued || !active || !options.visible()) return;
     const selected = text();
-    if (selected) options.copy(selected);
+    if (selected) options.complete(selected);
   }
   function repaint() {
     if (!model || !active) return;
@@ -329,20 +350,25 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     model.paint(terminal);
   }
   function refresh() {
-    // Only a live drag follows the viewport. Once the button is released the
-    // range must stay on its buffer rows as new output scrolls in.
-    if (!model || !active || !down || refreshFrame !== undefined) return;
+    if (!model || !active || refreshFrame !== undefined) return;
+    // After release, keep restoring the highlight if a TUI repaint clears it,
+    // as long as the viewport has not scrolled away from the completed range.
+    if (!down && terminal.buffer.active.type !== 'alternate' &&
+        completedViewportY >= 0 && terminal.buffer.active.viewportY !== completedViewportY) {
+      return;
+    }
+    const target = model;
     refreshFrame = requestAnimationFrame(() => {
       refreshFrame = undefined;
-      if (model && active && down) model.paint(terminal, true);
+      if (model === target && active) target.paint(terminal, true);
     });
   }
   function scroll(lines: number, queue = false) {
     if (!lines || !model || !options.canScroll()) return;
     if (!active) {
       active = true;
-      // Remove xterm's own drag timer, which can only scroll its current buffer.
-      terminal.clearSelection();
+      // select() replaces the range and removes xterm's native drag timer
+      // atomically, without painting an empty selection first.
       repaint();
     }
     if (pending) {
@@ -370,12 +396,25 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     const box = rect();
     if (event.clientX < box.left || event.clientX >= box.right || event.clientY < box.top || event.clientY >= box.bottom) return;
     origin = pointer = { x: event.clientX, y: event.clientY };
+    const startPoint = point();
+    originCell = startPoint;
     model = new ScrollingSelection(selectionScreen(
       terminal,
       options.tmuxHistory(),
       options.applicationScreen?.(),
-    ), point());
+    ), startPoint);
     down = true;
+    // When a TUI (e.g. Codex / Claude / vim) enables mouse reporting, intercept
+    // left-button drags before xterm forwards them so the TUI never paints a
+    // second competing selection layer. Simple clicks (< 3px) are forwarded on
+    // release via onInterceptedClick.
+    if (options.interceptMouse?.()) {
+      intercepted = true;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      terminal.clearSelection();
+      terminal.focus();
+    }
     scrollTimer = window.setInterval(() => {
       if (!down || !moved || !options.visible()) return;
       const box = rect();
@@ -391,31 +430,80 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     return text();
   }
   function move(event: MouseEvent) {
+    if (active && !down && terminal.modes.mouseTrackingMode === 'any' &&
+        event.target instanceof Node && host.contains(event.target)) {
+      // In any-event mouse tracking (1003h, used by Codex / Ratatui TUIs),
+      // every mousemove after release triggers xterm's onUserInput and wipes
+      // the completed selection before the user can copy it.
+      event.stopPropagation();
+      return;
+    }
     if (!down || !model) return;
+    if (intercepted) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     pointer = { x: event.clientX, y: event.clientY };
     moved ||= Math.hypot(pointer.x - origin.x, pointer.y - origin.y) > 3;
     // A deliberate drag means the user wants local text even when a full-screen
     // TUI has enabled mouse reporting. A simple click still reaches the app.
-    if (moved && !active) {
-      active = true;
-      terminal.clearSelection();
+    if (moved && !active) active = true;
+    if (active) {
+      repaint();
+      // xterm emits user-input while reporting this move to a mouse-aware
+      // application, which can clear the range after this listener returns.
+      refresh();
     }
-    if (active) repaint();
     const box = rect();
     if (moved && (pointer.y < box.top || pointer.y >= box.bottom)) {
       scroll(pointer.y < box.top ? -1 : 1);
     }
   }
   function end(event: MouseEvent) {
+    if (event.button === 2 && active) {
+      // Keep right-click release from reaching xterm mouse reporting and
+      // clearing the completed selection while opening the context menu.
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (event.button !== 0 || !down) return;
+    const wasIntercepted = intercepted;
+    const clickCell = originCell;
+    const wasMoved = moved;
+    if (wasIntercepted) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
     pointer = { x: event.clientX, y: event.clientY };
     repaint();
     down = false;
+    intercepted = false;
+    originCell = undefined;
     clearInterval(scrollTimer);
-    if (!active) { model = undefined; return; }
+    if (!active || !model) {
+      model = undefined;
+      if (wasIntercepted && !wasMoved && clickCell) {
+        options.onInterceptedClick?.(clickCell);
+      }
+      return;
+    }
+    const completed = model;
+    completedViewportY = terminal.buffer.active.viewportY;
+    queueMicrotask(() => {
+      // If xterm's bubble-phase mouseup handler cleared the native range,
+      // restore it before the browser paints the next frame.
+      if (model === completed && active && !down) completed.paint(terminal, true);
+    });
+    if (refreshFrame !== undefined) cancelAnimationFrame(refreshFrame);
+    refreshFrame = requestAnimationFrame(() => {
+      refreshFrame = undefined;
+      // Mouse reporting fires onUserInput after our release listener, and
+      // xterm clears its native range there. Restore before the next paint.
+      if (model === completed && active && !down) completed.paint(terminal, true);
+    });
     // With remote scrolling in flight, changed() completes the snapshot after
-    // the final viewport arrives. Otherwise copy the exact release coordinate
-    // now, before an alternate-screen repaint can clear the model.
+    // the final viewport arrives. Keep the released range for explicit copying.
     if (!pending) finish();
   }
   function copy(event: ClipboardEvent) {
@@ -452,10 +540,18 @@ export function attachScrollingSelection(terminal: Terminal, options: {
     if (active && down) { down = false; clearInterval(scrollTimer); }
     else if (!active) clear();
   };
+  const keydown = (event: KeyboardEvent) => {
+    if (!active || down) return;
+    // Keep selection intact for copy shortcuts and pure modifier keys.
+    if (event.key === 'Control' || event.key === 'Meta' || event.key === 'Shift' || event.key === 'Alt') return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') return;
+    clear();
+  };
   host.addEventListener('mousedown', start, true);
   host.addEventListener('copy', copy, true);
-  document.addEventListener('mousemove', move);
-  document.addEventListener('mouseup', end);
+  host.addEventListener('keydown', keydown, true);
+  document.addEventListener('mousemove', move, true);
+  document.addEventListener('mouseup', end, true);
   window.addEventListener('blur', blur);
   return {
     text,
@@ -477,8 +573,9 @@ export function attachScrollingSelection(terminal: Terminal, options: {
       clear();
       host.removeEventListener('mousedown', start, true);
       host.removeEventListener('copy', copy, true);
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', end);
+      host.removeEventListener('keydown', keydown, true);
+      document.removeEventListener('mousemove', move, true);
+      document.removeEventListener('mouseup', end, true);
       window.removeEventListener('blur', blur);
     },
   };

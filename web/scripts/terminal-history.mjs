@@ -521,13 +521,16 @@ try {
     'an inline mouse-aware application must keep tmux history reachable')
   await wheel(64)
   await page.waitForFunction(() => window.messages.filter(m => m.type === 'scroll_history_to').at(-1)?.position === 200)
-  await page.evaluate(() => window.receive({ type: 'history_state', historySize: 0, alternateScreen: true }))
+  await page.evaluate(() => window.receive({ type: 'history_state', historySize: 0, alternateScreen: true, mouseCapture: true }))
   await page.evaluate(() => { window.messages.length = 0 })
   await wheel(-120)
   assert.ok(await page.evaluate(() => window.messages.some(m => m.type === 'input')), 'tmux must retain a mouse-aware TUI\'s own scrolling')
   assert.equal(await page.evaluate(() => window.messages.some(m => m.type === 'scroll_history_to')), false)
   await output('\x1b[?1000l\x1b[?1006l')
-  await page.evaluate(() => { window.messages.length = 0 })
+  await page.evaluate(() => {
+    window.receive({ type: 'history_state', historySize: 0, alternateScreen: true, mouseCapture: false })
+    window.messages.length = 0
+  })
   await wheel(-64)
   await page.waitForFunction(() => window.messages.some(m => m.type === 'scroll_application'))
   assert.equal(await page.evaluate(() => window.messages.find(m => m.type === 'scroll_application').lines), -1)
@@ -566,8 +569,9 @@ try {
   assert.equal(await page.evaluate(() => window.messages.find(m => m.type === 'scroll_application').lines), -1,
     'ordinary SSH must scroll an alternate-screen transcript without changing composer history')
 
-  // A completed mouse selection copies automatically, including when Shift
-  // forces local selection in a CLI which has enabled mouse reporting.
+  // Mouse release retains the range without touching the clipboard. Copy is
+  // explicit, including Shift selection in a CLI with mouse reporting enabled.
+  const copySelection = () => page.evaluate(() => window.testTerminalPane.copySelection())
   const selectText = async (shift = false) => {
     const box = await page.locator('.terminal-canvas > .xterm .xterm-screen').boundingBox()
     const dimensions = await page.evaluate(() => ({ cols: window.testTerminal.cols, rows: window.testTerminal.rows }))
@@ -589,12 +593,18 @@ try {
     assert.equal(actual, text)
   }
   await output('\x1bccopy-one text\r\n中文复制测试')
+  await page.evaluate(() => navigator.clipboard.writeText('before-selection'))
   await selectText()
+  await expectClipboard('before-selection')
+  assert.equal(await page.evaluate(() => window.testTerminal.getSelection()), 'copy-one')
+  await output('\x1b]52;c;' + Buffer.from('remote auto-copy').toString('base64') + '\x07')
+  await expectClipboard('before-selection')
+  assert.equal(await page.evaluate(() => window.testTerminal.getSelection()), 'copy-one')
+  await copySelection()
   await expectClipboard('copy-one')
 
-  // opencode can repaint and clear xterm's native selection immediately after
-  // mouseup. The pane must copy the snapshot captured during the gesture even
-  // when both the asynchronous clipboard API and the redraw race the release.
+  // A full-screen app can repaint and clear xterm's native range after release.
+  // Explicit copy must retain the snapshot without copying during the drag.
   await page.evaluate(() => {
     window.session.sessionMode = 'normal'
     window.testTerminal.reset()
@@ -627,6 +637,13 @@ try {
     await page.mouse.up()
   }
   await page.waitForTimeout(80)
+  assert.match(await page.evaluate(() => window.testTerminal.getSelection()), /^copencode auto-copy snapshot/,
+    'mouse-reporting release must retain the local highlight')
+  await page.evaluate(() => {
+    window.testTerminal.clearSelection()
+    window.output('\x1b[H\x1b[2Jopencode repaint')
+  })
+  await flush()
   const repaintCopy = await page.evaluate(() => {
     const data = new DataTransfer()
     window.testTerminal.textarea.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }))
@@ -654,6 +671,9 @@ try {
   await output('\x1b[?1000h\x1b[?1006h')
   await page.waitForFunction(() => window.testTerminal.modes.mouseTrackingMode !== 'none')
   await selectText(true)
+  await expectClipboard('unchanged')
+  assert.equal(await page.evaluate(() => window.testTerminal.getSelection()), 'copy-one')
+  await copySelection()
   await expectClipboard('copy-one')
   assert.equal(await page.evaluate(() => window.messages.some(m => m.type === 'input')), false, 'forced selection must not send mouse input to the CLI')
 
@@ -666,6 +686,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(20, 5)
     window.output(text)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     window.testTerminal.select(0, 0, text.length)
   }, wrappedLine)
@@ -695,6 +717,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(20, 5)
     window.output(`\x1b[?1049h\x1b[1;1H${'X'.repeat(20)}\x1b[2;1H${text.slice(20)}`)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     window.testTerminal.select(0, 0, text.length)
   }, alternateWrappedLine)
@@ -714,6 +738,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(20, 5)
     window.output(`\x1b[?1049h\x1b[1;1H${'Y'.repeat(20)}\x1b[2;1H  ${text.slice(20)}`)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     window.testTerminal.select(0, 0, text.length + 2)
   }, indentedAlternateWrappedLine)
@@ -734,6 +760,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(80, 8)
     window.output(`\x1b[?1049h\x1b[1;1H• first item\x1b[4;1H${text}\x1b[5;3Hand keeps going here\x1b[6;1Hdone.`)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     window.testTerminal.select(0, 3, 80 + 2 + 'and keeps going here'.length)
   }, answerLine)
@@ -754,6 +782,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(80, 8)
     window.output(`\x1b[?1049h\x1b[2;1H${text}\x1b[3;3Hand continues on the next visual row\x1b[5;1HWorked for 2s`)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     window.testTerminal.select(0, 1, 80 + 2 + 'and continues on the next visual row'.length)
   }, bulletedAnswerLine)
@@ -775,6 +805,8 @@ try {
     window.testTerminal.reset()
     window.testTerminal.resize(132, 8)
     window.output(`\x1b[?1049h\x1b[2;1H${first}\x1b[3;1H${next}\x1b[5;1H${'Worked for 24s '.repeat(8)}`)
+    // Transport output is batched for 16 ms before it reaches xterm.
+    await new Promise(resolve => setTimeout(resolve, 40))
     await new Promise(resolve => window.testTerminal.write('', () => requestAnimationFrame(resolve)))
     const nextCells = 2 + (next.length - 2) * 2
     window.testTerminal.select(0, 1, 132 + nextCells)
@@ -826,6 +858,8 @@ try {
   await output('\x1bccopy-one text')
   await page.waitForTimeout(100)
   await selectText()
+  await expectClipboard('fallback-pending')
+  await copySelection()
   await expectClipboard('copy-one')
   assert.equal(await page.evaluate(() => document.activeElement === window.testTerminal.textarea), true)
   await page.evaluate(() => {
@@ -833,6 +867,9 @@ try {
     document.execCommand = () => false
     window.testTerminal.clearSelection()
   })
+  // Typing ends the local selection; explicit application clipboard requests
+  // can then use the terminal's OSC 52 integration again.
+  await page.keyboard.press('ArrowRight')
   await output(oscCopy(remoteText))
   await page.getByText('自动复制受限，请使用终端右键菜单中的复制', { exact: true }).first().waitFor()
   await page.evaluate(() => {
@@ -912,6 +949,7 @@ try {
         const line = `copy-${String(first + i).padStart(3, '0')} 中文🙂 transcript`
         return i === 0 ? line.slice(firstCol) : i === last - first ? line.slice(0, lastCol) : line
       }).join(windowsRendering ? '\r\n' : '\n')
+      await copySelection()
       await expectClipboard(expected)
       assert.ok(expected.split('\n').length > 48, 'Selection must exceed two viewports')
       // Right clicks and the exposed copy action must retain the full drag, even after
@@ -944,6 +982,7 @@ try {
     for (let step = 0; step < 48; step++) await wheel(-64)
     await page.mouse.move(box.x + box.width * 3.2 / 80, box.y + box.height * 3.5 / 24)
     await page.mouse.up()
+    await copySelection()
     await expectClipboard(['al-031', ...Array.from({length: 52}, (_, i) => `local-${String(32 + i).padStart(3, '0')}`), 'local-'].join(windowsRendering ? '\r\n' : '\n'))
   }
   await page.evaluate(() => { window.session.sessionMode = 'tmux' })
@@ -951,7 +990,7 @@ try {
   // Replay bytes emitted by a real tmux client on a PTY, including its
   // incremental copy-mode redraws. Protocol-only mocks cannot catch cursor
   // movement or scrolling-region corruption between tmux and xterm.
-  if (spawnSync('tmux', ['-V']).status === 0 && spawnSync('python3', ['--version']).status === 0) {
+  if (!process.argv.includes('--skip-tmux') && spawnSync('tmux', ['-V']).status === 0 && spawnSync('python3', ['--version']).status === 0) {
     const fixture = JSON.parse(execFileSync('python3', [fileURLToPath(new URL('./fixtures/tmux-history.py', import.meta.url))], {
       timeout: 30000, maxBuffer: 2 * 1024 * 1024,
     }).toString())
@@ -1117,6 +1156,7 @@ try {
             const line = `original-${String(first + i).padStart(3, '0')}`
             return i === 0 ? line.slice(5) : i === last - first ? line.slice(0, 8) : line
           }).join(windowsRendering ? '\r\n' : '\n')
+          await copySelection()
           await expectClipboard(expected)
           // Return to the initial screen for the button and input regressions.
           const message = alternate
@@ -1214,7 +1254,7 @@ try {
       await replies.return?.()
     }
   } else {
-    console.log('Real tmux rendering check skipped (requires tmux and Python 3)')
+    console.log('Real tmux rendering check skipped (--skip-tmux or requires tmux and Python 3)')
   }
   assert.deepEqual(errors, [])
   console.log(`Terminal history, selection copying and CLI clipboard browser checks passed (${windowsRendering ? 'Windows DOM' : 'Canvas'}, DPR ${deviceScaleFactor})`)

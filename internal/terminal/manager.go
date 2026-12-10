@@ -153,6 +153,11 @@ type Session struct {
 	historyScrollRunning  bool
 	historyScrollClient   string
 	historyScrollPosition int
+	appScrollPendingLines int
+	appScrollRunning      bool
+	appScrollClient       string
+	appScrollRow          int
+	appScrollCol          int
 	historyScrollEnd      int
 	historyScrollSequence uint64
 	historySize           int
@@ -887,6 +892,7 @@ func (s *Session) connect(ctx context.Context, host store.Host, cred store.Crede
 	}
 	s.sshClient = client
 	s.sshSession = sshSess
+	s.gridRows, s.gridCols = 0, 0
 	s.stdin = stdin
 	s.closed = false
 	s.meta.Status = "attached"
@@ -1545,6 +1551,67 @@ func (s *Session) writeBytes(clientID string, data []byte) (int, error) {
 	return n, err
 }
 
+func (s *Session) QueueApplicationScroll(clientID string, lines, row, column int) {
+	if !s.IsController(clientID) || lines == 0 || row < 1 || row > 500 || column < 1 || column > 1000 {
+		return
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	directStdin := s.meta.SessionMode == "normal" || s.mouseCapture
+	s.mu.Unlock()
+	if directStdin {
+		if lines > 24 {
+			lines = 24
+		} else if lines < -24 {
+			lines = -24
+		}
+		if data, err := applicationMouseInput("scroll", lines, row, column); err == nil {
+			_ = s.Write(clientID, data)
+		}
+		return
+	}
+	s.mu.Lock()
+	total := s.appScrollPendingLines + lines
+	if total > 24 {
+		total = 24
+	} else if total < -24 {
+		total = -24
+	}
+	s.appScrollPendingLines = total
+	s.appScrollClient = clientID
+	s.appScrollRow = row
+	s.appScrollCol = column
+	if s.appScrollRunning {
+		s.mu.Unlock()
+		return
+	}
+	s.appScrollRunning = true
+	s.mu.Unlock()
+	go s.drainApplicationScroll()
+}
+
+func (s *Session) drainApplicationScroll() {
+	for {
+		s.mu.Lock()
+		if s.closed || s.appScrollPendingLines == 0 {
+			s.appScrollPendingLines = 0
+			s.appScrollRunning = false
+			s.mu.Unlock()
+			return
+		}
+		lines := s.appScrollPendingLines
+		clientID := s.appScrollClient
+		row := s.appScrollRow
+		col := s.appScrollCol
+		s.appScrollPendingLines = 0
+		s.mu.Unlock()
+		_ = s.SendApplicationMouse(clientID, "scroll", lines, row, col)
+	}
+}
+
 func (s *Session) SendApplicationMouse(clientID, action string, lines, row, column int) error {
 	if !s.IsController(clientID) {
 		return ErrNotController
@@ -1725,16 +1792,16 @@ func (s *Session) ScrollHistoryTo(clientID string, position, end int) error {
 		return nil
 	}
 	if !inHistory {
-		return s.positionTmuxHistoryLocked(client, meta, position)
+		return s.positionTmuxHistoryLocked(client, meta, position, end)
 	}
 	if !positionKnown {
 		command := fmt.Sprintf("tmux -L %s send-keys -X -t %s history-top", meta.TmuxSocket, meta.TmuxName)
 		if position > 0 {
-			command += fmt.Sprintf(" && tmux -L %s send-keys -X -N %d -t %s scroll-down", meta.TmuxSocket, position, meta.TmuxName)
+			command += fmt.Sprintf(" \\; send-keys -X -N %d -t %s scroll-down", position, meta.TmuxName)
 		}
 		if out, err := s.runCommand(client, command); err != nil {
 			if isTmuxModeMissing(cleanOutput(out, err)) {
-				return s.positionTmuxHistoryLocked(client, meta, position)
+				return s.positionTmuxHistoryLocked(client, meta, position, end)
 			}
 			return fmt.Errorf("position tmux history: %s", cleanOutput(out, err))
 		}
@@ -1759,7 +1826,7 @@ func (s *Session) ScrollHistoryTo(clientID string, position, end int) error {
 	}
 	if out, err := s.runCommand(client, fmt.Sprintf("tmux -L %s send-keys -X -N %d -t %s %s", meta.TmuxSocket, delta, meta.TmuxName, direction)); err != nil {
 		if isTmuxModeMissing(cleanOutput(out, err)) {
-			return s.positionTmuxHistoryLocked(client, meta, position)
+			return s.positionTmuxHistoryLocked(client, meta, position, end)
 		}
 		return fmt.Errorf("position tmux history: %s", cleanOutput(out, err))
 	}
@@ -1770,15 +1837,19 @@ func (s *Session) ScrollHistoryTo(clientID string, position, end int) error {
 	return nil
 }
 
-func (s *Session) positionTmuxHistoryLocked(client *ssh.Client, meta store.TerminalSession, position int) error {
-	commands := []string{
-		fmt.Sprintf("tmux -L %s copy-mode -t %s", meta.TmuxSocket, meta.TmuxName),
-		fmt.Sprintf("tmux -L %s send-keys -X -t %s history-top", meta.TmuxSocket, meta.TmuxName),
+func (s *Session) positionTmuxHistoryLocked(client *ssh.Client, meta store.TerminalSession, position, end int) error {
+	var cmd string
+	if end > position && (end-position) <= position {
+		// Closer to the bottom (the common wheel-up case): enter copy-mode and
+		// scroll up directly in a single tmux invocation instead of jumping to
+		// history-top and scrolling back down thousands of lines.
+		cmd = fmt.Sprintf("tmux -L %s copy-mode -t %s \\; send-keys -X -N %d -t %s scroll-up", meta.TmuxSocket, meta.TmuxName, end-position, meta.TmuxName)
+	} else if position > 0 {
+		cmd = fmt.Sprintf("tmux -L %s copy-mode -t %s \\; send-keys -X -t %s history-top \\; send-keys -X -N %d -t %s scroll-down", meta.TmuxSocket, meta.TmuxName, meta.TmuxName, position, meta.TmuxName)
+	} else {
+		cmd = fmt.Sprintf("tmux -L %s copy-mode -t %s \\; send-keys -X -t %s history-top", meta.TmuxSocket, meta.TmuxName, meta.TmuxName)
 	}
-	if position > 0 {
-		commands = append(commands, fmt.Sprintf("tmux -L %s send-keys -X -N %d -t %s scroll-down", meta.TmuxSocket, position, meta.TmuxName))
-	}
-	if out, err := s.runCommand(client, strings.Join(commands, " && ")); err != nil {
+	if out, err := s.runCommand(client, cmd); err != nil {
 		s.mu.Lock()
 		s.tmuxHistoryMode = false
 		s.tmuxHistoryKnown = false
@@ -1936,15 +2007,19 @@ func (s *Session) Resize(clientID string, rows, cols int) error {
 	if rows < 2 || cols < 2 || rows > 500 || cols > 1000 {
 		return errors.New("invalid terminal size")
 	}
+	// Order the geometry event before output produced by the new grid.
+	s.broadcastMu.Lock()
+	defer s.broadcastMu.Unlock()
 	s.mu.RLock()
 	ss := s.sshSession
+	sameSize := s.gridRows == rows && s.gridCols == cols
 	s.mu.RUnlock()
 	if ss == nil {
 		return errors.New("terminal not attached")
 	}
-	// Order the geometry event before output produced by the new grid.
-	s.broadcastMu.Lock()
-	defer s.broadcastMu.Unlock()
+	if sameSize {
+		return nil
+	}
 	if err := ss.WindowChange(rows, cols); err != nil {
 		return err
 	}

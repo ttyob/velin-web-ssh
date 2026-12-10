@@ -50,7 +50,6 @@ const html = computed(() => {
 .markdown-preview-empty svg { opacity: .55; }
 .markdown-preview-empty small { font-size: 10px; }
 @media (max-width: 760px) {
-  .markdown-split-preview { border-top: 1px solid var(--line); border-left: 0; }
   .markdown-preview-content { padding: 16px 14px 42px; }
 }
 </style>

@@ -59,4 +59,40 @@ const applicationWrap = new ScrollingSelection([
 ], { row: 0, column: 0 });
 applicationWrap.move({ row: 1, column: 21 });
 assert.equal(applicationWrap.text(), 'paragraph beginsvisual continuation');
-console.log('Scrolling selection unit checks passed: both directions, range shrink, fixed CLI areas, boundaries, Unicode and wrapped lines.');
+// Stream refreshes must not keep rewriting an intact highlight. A real range
+// clear still needs one restoration, including ranges ending at the right edge.
+const highlight = new ScrollingSelection(screen(10), { row: 0, column: 0 });
+highlight.move({ row: 0, column: 30 });
+let position;
+let paints = 0;
+const terminal = {
+  buffer: { active: { viewportY: 0 } },
+  getSelectionPosition: () => position,
+  select(column, row, length) {
+    paints++;
+    position = { start: { x: column, y: row }, end: { x: column + length, y: row } };
+  },
+  clearSelection() { assert.fail('repainting must not clear the range first'); },
+};
+highlight.paint(terminal);
+for (let frame = 0; frame < 20; frame++) highlight.paint(terminal, true);
+assert.equal(paints, 1, 'output refreshes must leave an intact highlight alone');
+position = undefined;
+highlight.paint(terminal, true);
+assert.equal(paints, 2, 'a cleared highlight must be restored once');
+// Wide CJK glyphs occupy two cells; painting must snap to character boundaries
+// so the highlight box never cuts a Chinese character in half.
+const cjkSel = new ScrollingSelection([
+  { cells: ['已', '', '清', '', '理', '', ' ', 'G', 'o', ' '], wrapped: false },
+], { row: 0, column: 3 }); // column 3 is the trailing half of '清'
+cjkSel.move({ row: 0, column: 5 }); // column 5 is the trailing half of '理'
+let cjkPaint;
+cjkSel.paint({
+  buffer: { active: { viewportY: 0 } },
+  getSelectionPosition: () => undefined,
+  select(column, row, length) { cjkPaint = { column, row, length }; },
+  clearSelection() {},
+});
+assert.deepEqual(cjkPaint, { column: 2, row: 0, length: 4 });
+assert.equal(cjkSel.text(), '清理');
+console.log('Scrolling selection unit checks passed: both directions, range shrink, fixed CLI areas, boundaries, Unicode, wrapped lines and stable highlights.');

@@ -313,13 +313,13 @@
 .code-breadcrumb > div { display: flex; flex-shrink: 0; gap: 4px; }
 .code-breadcrumb button { font-size: 11px; }
 .code-document-surface { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; position: relative; }
-.code-document-surface.is-markdown-split { display: flex; }
+.code-document-surface.is-markdown-split { display: flex; flex-direction: row; min-width: 0; }
 .code-document-editor-pane { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; }
 .code-document-editor-pane > .remote-code-editor { min-height: 0; flex: 1; }
 .code-markdown-preview-toggle { gap: 4px; }
 .code-markdown-preview-toggle[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, var(--line)); }
-.code-document-surface.is-markdown-split .code-document-editor-pane { flex-basis: 50%; }
-.code-document-surface.is-markdown-split > .markdown-split-preview { flex-basis: 50%; }
+.code-document-surface.is-markdown-split .code-document-editor-pane { flex: var(--markdown-editor-ratio, .5) 1 0px; }
+.code-document-surface.is-markdown-split > .markdown-split-preview { flex: var(--markdown-preview-ratio, .5) 1 0px; border-left: 0; }
 .code-document-surface .cm-selectionBackground,
 .code-document-surface .cm-content ::selection {
   background: var(--editor-selection, #6383a78a) !important;
@@ -415,10 +415,6 @@
   .code-status-host { display: none; }
   .code-status-bar > button { margin-right: auto; }
   .code-breadcrumb .code-markdown-preview-toggle span { display: none; }
-}
-@media (max-width: 760px) {
-  .code-document-surface.is-markdown-split { flex-direction: column; }
-  .code-document-surface.is-markdown-split .code-document-editor-pane, .code-document-surface.is-markdown-split > .markdown-split-preview { flex-basis: 50%; }
 }
 .code-side-panel { flex-basis: var(--code-sidebar-width, 260px); width: var(--code-sidebar-width, 260px); border-right: 0; }
 .code-panel-separator { position: relative; flex: 0 0 5px; width: 5px; cursor: col-resize; touch-action: none; background: var(--surface); border-right: 1px solid var(--line); outline: none; z-index: 7; }

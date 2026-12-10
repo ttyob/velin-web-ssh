@@ -19,7 +19,7 @@ func applicationMouseInput(action string, lines, row, column int) ([]byte, error
 	}
 	switch action {
 	case "scroll":
-		if lines == 0 || lines < -3 || lines > 3 {
+		if lines == 0 || lines < -24 || lines > 24 {
 			return nil, fmt.Errorf("invalid application scroll distance")
 		}
 		button := 65

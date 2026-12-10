@@ -27,6 +27,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   CircleCheck,
+  CircleHelp,
   CircleStop,
   CodeXml,
   Columns2,
@@ -34,6 +35,8 @@ import {
   FolderOpen,
   GitBranch,
   Globe2,
+  Keyboard,
+  KeyboardOff,
   LockKeyhole,
   LogOut,
   Menu,
@@ -161,6 +164,7 @@ const sessionStatusFilter = ref(""),
   cleaningSessions = ref(false);
 const hostDialog = ref(false),
   settingsOpen = ref(false),
+  helpOpen = ref(false),
   sessionsDialog = ref(false),
   newTabDialog = ref(false),
   newTabMode = ref<"choice" | "hosts">("choice"),
@@ -174,6 +178,8 @@ const hostDialog = ref(false),
   agentOpen = ref(false),
   agentHost = ref<Host>(),
   agentTabID = ref(""),
+  agentQuotedText = ref(""),
+  agentQuoteSeq = ref(0),
   sessionShareOpen = ref(false),
   sessionShareSession = ref<TerminalSession>(),
   hostMonitorOpen = ref(false),
@@ -1246,11 +1252,16 @@ async function connect(
     if (host.protocol === "rdp" && host.rdpMode === "native") { await openNativeRDP(host); return; }
     openDesktop(host); return;
   }
+  const isSplitPlacement = Boolean(placement && layout.trees?.[placement.tabID]);
   if (!attemptID) {
     attemptID = `connecting-${nodeID()}`;
     pendingConnections[attemptID] = { host, name: sessionName || host.name, stage: "connecting", messages: [], error: "", retry: () => {} };
-    layout.tabs.push(attemptID);
-    activate(attemptID);
+    // Avoid flashing a temporary top-level tab when opening a split pane in an
+    // existing tab. Only surface the connection tab if interactive input is needed.
+    if (!isSplitPlacement) {
+      layout.tabs.push(attemptID);
+      activate(attemptID);
+    }
   }
   const attempt = pendingConnections[attemptID];
   if (!attempt) return;
@@ -1287,10 +1298,14 @@ async function connect(
     void refreshHosts();
     delete pendingConnections[attemptID]; connectionControllers.delete(attemptID);
     if (placement && layout.trees?.[placement.tabID]) {
-      moveBackground(attemptID);
+      if (layout.tabs.includes(attemptID)) moveBackground(attemptID);
       addSplitSession(placement.tabID, placement.leafID, placement.direction, session.id);
-      activate(placement.tabID);
+      if (layout.active !== placement.tabID) activate(placement.tabID);
     } else {
+      if (!layout.tabs.includes(attemptID)) {
+        layout.tabs.push(attemptID);
+        activate(attemptID);
+      }
       const tree = leaf(session.id);
       layout.trees![attemptID] = tree;
       layout.focused![attemptID] = tree.id;
@@ -1298,6 +1313,10 @@ async function connect(
     }
   } catch (error) {
     if (!active()) return;
+    if (!layout.tabs.includes(attemptID)) {
+      layout.tabs.push(attemptID);
+      activate(attemptID);
+    }
     if (error instanceof ApiError && (error.body.code === "unknown_host_key" || error.body.code === "host_key_changed")) {
       attempt.stage = "trust"; attempt.fingerprint = error.body.fingerprint || "";
       attempt.changedKey = error.body.code === "host_key_changed";
@@ -1650,6 +1669,17 @@ function pasteIntoPane() {
   activePaneTree()?.pasteClipboard?.(contextMenu.leafID);
   contextMenu.open = false;
 }
+const contextPaneIsController = computed(() =>
+  contextMenu.open ? Boolean(activePaneTree()?.isController?.(contextMenu.leafID)) : false,
+);
+function togglePaneSearch() {
+  activePaneTree()?.toggleSearch?.(contextMenu.leafID);
+  contextMenu.open = false;
+}
+function togglePaneControl() {
+  activePaneTree()?.toggleControl?.(contextMenu.leafID);
+  contextMenu.open = false;
+}
 function updateSessionDirectory(sessionID: string, path: string) {
   if (path.startsWith("/")) sessionDirectories[sessionID] = path;
 }
@@ -1798,11 +1828,14 @@ function openPaneAgent() {
   const session = tree && sessionForLeaf(tree, contextMenu.leafID);
   const host =
     session && hosts.value.find((item) => item.id === session.hostID);
+  const selected = activePaneTree()?.selectedText?.(contextMenu.leafID)?.trim() || "";
   contextMenu.open = false;
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
   if (!hostHasSavedAuth(host))
     return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
+  agentQuotedText.value = selected;
+  if (selected) agentQuoteSeq.value++;
   agentHost.value = host;
   agentTabID.value = layout.active;
   agentOpen.value = true;
@@ -2761,6 +2794,7 @@ const paletteItems = computed<PaletteItem[]>(() => {
     { id: "act-new-host", group: "操作", title: "新增主机", run: () => editHost() },
     { id: "act-web-panel", group: "操作", title: "打开内网 Web 面板", run: () => showPanel("web") },
     { id: "act-settings", group: "操作", title: "打开设置", run: () => (settingsOpen.value = true) },
+    { id: "act-help", group: "操作", title: "快捷键与使用帮助", run: () => (helpOpen.value = true) },
     { id: "act-sessions", group: "操作", title: "会话管理", run: () => (sessionsDialog.value = true) },
     { id: "act-sidebar", group: "操作", title: sidebarOpen.value ? "收起侧栏" : "展开侧栏", run: () => (sidebarOpen.value = !sidebarOpen.value) },
     { id: "act-split-h", group: "操作", title: "左右分屏", hint: "当前终端", run: () => requestSplit("horizontal") },
@@ -2930,6 +2964,15 @@ onBeforeUnmount(() => {
           @click="lockWorkspace('manual')"
         >
           <LockKeyhole :size="18" />
+        </button>
+        <button
+          class="rail-btn"
+          :class="{ active: helpOpen }"
+          title="快捷键与帮助"
+          aria-label="快捷键与帮助"
+          @click="helpOpen = true"
+        >
+          <CircleHelp :size="18" />
         </button>
         <button
           class="rail-btn"
@@ -3582,6 +3625,10 @@ onBeforeUnmount(() => {
           <Copy :size="16" /><span>复制</span></button
         ><button @click="pasteIntoPane">
           <ClipboardPaste :size="16" /><span>粘贴</span></button
+        ><button @click="togglePaneSearch">
+          <Search :size="16" /><span>搜索终端</span></button
+        ><button @click="togglePaneControl">
+          <component :is="contextPaneIsController ? KeyboardOff : Keyboard" :size="16" /><span>{{ contextPaneIsController ? '释放控制权' : '请求控制权' }}</span></button
         ><span class="context-separator" /><span class="context-label">工具</span
         ><button @click="openPaneFiles">
           <FolderOpen :size="16" /><span>SFTP</span></button
@@ -3903,9 +3950,82 @@ onBeforeUnmount(() => {
       @saved="webServiceSaved"
       @save-and-open="openSavedWebService"
     />
+    <el-dialog
+      v-model="helpOpen"
+      class="shortcuts-help-dialog"
+      title="快捷键与操作指南"
+      width="min(560px, calc(100vw - 28px))"
+      append-to-body
+    >
+      <div class="shortcuts-help-body">
+        <section class="shortcuts-group">
+          <h4>工作区与分屏</h4>
+          <div class="shortcut-row">
+            <span>打开命令面板</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> / <kbd>⌘</kbd>+<kbd>K</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>切换上 / 下一个标签页</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>[</kbd> / <kbd>]</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>分屏窗格间切换焦点</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>关闭菜单或弹窗</span>
+            <span class="shortcut-keys"><kbd>Esc</kbd></span>
+          </div>
+        </section>
+        <section class="shortcuts-group">
+          <h4>终端滚动与历史浏览</h4>
+          <div class="shortcut-row">
+            <span>上下平滑滚动 5 行（终端 / tmux / TUI）</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>上下翻一整页</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd> 或 <kbd>Shift</kbd> + <kbd>PgUp</kbd> / <kbd>PgDn</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>快速跳到顶部 / 底部</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Home</kbd> / <kbd>End</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>右侧滚动条拖动</span>
+            <span class="shortcut-note">普通/tmux 按真实历史比例；无高度 TUI 自动切换弹簧拖杆</span>
+          </div>
+        </section>
+        <section class="shortcuts-group">
+          <h4>终端编辑、选中与右键工具</h4>
+          <div class="shortcut-row">
+            <span>复制选中文本（兼容 Codex 等 TUI）</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>C</kbd> / 右键复制</span>
+          </div>
+          <div class="shortcut-row">
+            <span>粘贴文本或剪贴板图片</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / 右键粘贴</span>
+          </div>
+          <div class="shortcut-row">
+            <span>命令行内换行（不立即提交）</span>
+            <span class="shortcut-keys"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
+          </div>
+          <div class="shortcut-row">
+            <span>选中文本直接引用到 Agent</span>
+            <span class="shortcut-note">选中终端内容后右键点击「Agent」自动带入引用</span>
+          </div>
+          <div class="shortcut-row">
+            <span>搜索终端 / 切换控制权</span>
+            <span class="shortcut-note">终端区域右键菜单内一键触发</span>
+          </div>
+        </section>
+      </div>
+    </el-dialog>
     <AgentDialog
       v-model="agentOpen"
       :host="agentHost"
+      :quoted-text="agentQuotedText"
+      :quote-seq="agentQuoteSeq"
       :suspended="Boolean(activeCodeTabID || (agentTabID && agentTabID !== layout.active))"
       @attention="updateAgentAttention"
     />

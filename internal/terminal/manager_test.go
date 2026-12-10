@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ttyob/velin-web-ssh/internal/store"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestRingBufferTruncatesOldOutput(t *testing.T) {
@@ -448,5 +449,30 @@ func TestDistributionFromRelease(t *testing.T) {
 				t.Fatalf("distribution=%q, want %q", actual, test.expected)
 			}
 		})
+	}
+}
+
+func TestResizeSameDimensionsIsNoOp(t *testing.T) {
+	s := &Session{
+		subs:        make(map[string]*terminalSubscriber),
+		buffer:      newRingBuffer(8),
+		controller:  "browser",
+		sshSession:  &ssh.Session{},
+		gridRows:    40,
+		gridCols:    120,
+		gridVersion: 5,
+	}
+	sub := newTerminalSubscriber("", true)
+	s.subs["browser"] = sub
+	if err := s.Resize("browser", 40, 120); err != nil {
+		t.Fatalf("same-size resize returned error: %v", err)
+	}
+	if s.gridVersion != 5 {
+		t.Fatalf("same-size resize bumped gridVersion to %d, want 5", s.gridVersion)
+	}
+	select {
+	case ev := <-sub.events:
+		t.Fatalf("same-size resize should not broadcast event, got %+v", ev)
+	default:
 	}
 }

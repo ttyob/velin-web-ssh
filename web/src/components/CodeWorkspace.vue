@@ -51,6 +51,7 @@ import { useDialogFocusTrap } from "../composables/useDialogFocusTrap";
 import CodeProblems from "./CodeProblems.vue";
 import CodeReferences, { type ReferenceMatch } from "./CodeReferences.vue";
 import MarkdownPreview from "./MarkdownPreview.vue";
+import MarkdownSplitResizer from "./MarkdownSplitResizer.vue";
 import { problemFromOffset, sortProblems, type CodeProblem, type ProblemSeverity, type ProblemSource } from "../codeProblems";
 import { bestDefinition, importAtOffset, resolveImportCandidates, validSymbolWord } from "../codeNavigation";
 import { flushNativeEditorStorage } from '../nativeEditorStorage';
@@ -90,6 +91,7 @@ const activeID = ref("");
 const activeDocument = computed(() => documents.value.find(doc => doc.id === activeID.value));
 const markdownDocument = computed(() => activeDocument.value && (activeDocument.value.language || codeLanguageId(activeDocument.value.path)) === 'markdown');
 const markdownSplitVisible = computed(() => Boolean(markdownDocument.value && activeDocument.value?.kind === 'file' && activeDocument.value.markdownPreview));
+const markdownEditorRatio = ref(.5);
 const currentSymbol = computed(() => activeDocument.value ? currentSymbolAt(activeDocument.value.symbols, activeDocument.value.line) : undefined);
 const renderedDocumentIDs = ref<string[]>([]);
 const recentlyClosed = ref<Array<{ path: string; line: number; column: number }>>([]);
@@ -2202,9 +2204,10 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
           <div v-if="activeDocument.readOnly" class="code-conflict-banner"><span>这是超大文件的只读预览，最多显示前 2 MiB。可在终端或 SFTP 中处理完整文件。</span><button @click="openHistory">查看本地快照</button></div>
         </template>
         <div v-if="!documents.length" class="code-editor-empty"><CodeXml :size="38" /><h2>{{ rootName }}</h2><p>从左侧选择文件，或查看 Git 更改</p><button @click="showQuickOpen()">快速打开文件<kbd>Ctrl Shift N</kbd></button><button @click="showPanel('git')">源代码管理<GitBranch :size="14" /></button></div>
-        <div v-for="doc in documents.filter(item => renderedDocumentIDs.includes(item.id) || item.id === activeID)" v-show="doc.id === activeID" :key="doc.id" class="code-document-surface" :class="{ 'is-markdown-split': doc.id === activeID && markdownSplitVisible }" v-loading="doc.loading">
+        <div v-for="doc in documents.filter(item => renderedDocumentIDs.includes(item.id) || item.id === activeID)" v-show="doc.id === activeID" :key="doc.id" class="code-document-surface" :class="{ 'is-markdown-split': doc.id === activeID && markdownSplitVisible }" :style="{ '--markdown-editor-ratio': markdownEditorRatio, '--markdown-preview-ratio': 1 - markdownEditorRatio }" v-loading="doc.loading">
           <div v-if="doc.error" class="code-document-error"><File :size="26" /><p>{{ doc.error }}</p><button @click="loadDocument(doc)">重新读取</button></div>
           <div v-else-if="!doc.loading" class="code-document-editor-pane"><RemoteCodeEditor :ref="value => setEditorRef(doc.id, value)" :path="doc.path" :content="doc.content" :saved-content="doc.saved" :language-i-d="doc.language" :indent="doc.indent" :settings="editorSettings" :visible="visible && !locked && doc.id === activeID" :initial-line="doc.line" :initial-column="doc.column" :initial-scroll="doc.scroll" :read-only="doc.readOnly" @save="saveDocument(doc)" @analyze="analyzeFile(doc)" @scroll="doc.scroll = $event" @change="onEditorChange(doc, $event)" @symbols="doc.symbols = $event" @diagnostics="editorDiagnosticsChanged(doc, $event)" @navigation="(action, word) => navigateSymbol(action, word)" @position="(line, column) => { doc.line = line; doc.column = column; }" /></div>
+          <MarkdownSplitResizer v-if="!doc.loading && !doc.error && doc.id === activeID && markdownSplitVisible" v-model="markdownEditorRatio" />
           <MarkdownPreview v-if="!doc.loading && !doc.error && doc.id === activeID && markdownSplitVisible" :content="doc.content" :path="doc.path" split />
         </div>
         <FloatingTerminalPanel v-model="terminalOpen" v-model:bounds="terminalBounds" :host-name="host.name" :active="visible && !locked" @resizing="terminalResizing = $event"><div ref="dockElement" class="code-terminal-mount" /></FloatingTerminalPanel>

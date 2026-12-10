@@ -3,7 +3,7 @@ import { api } from './api';
 
 type Usage = { totalBytes: number; usedBytes: number; usedPercent: number };
 type Snapshot = { cpu: { total: number; idle: number } | null; memory: Usage | null; disk: Usage | null; collectedAt: string };
-type ResourceState = { snapshot?: Snapshot; cpu?: number; unavailable: boolean };
+type ResourceState = { snapshot?: Snapshot; cpu?: number; cpuHistory: number[]; memHistory: number[]; unavailable: boolean };
 type Subscription = { sessionID: string };
 type HostPoll = { state: ResourceState; subscribers: Set<Subscription>; timer?: number; controller?: AbortController; busy: boolean; next: number };
 const hosts = new Map<string, HostPoll>();
@@ -29,10 +29,16 @@ async function poll(hostID: string, entry: HostPoll) {
     const total = current && previous ? current.total - previous.total : 0;
     const idle = current && previous ? current.idle - previous.idle : -1;
     entry.state.cpu = total > 0 && idle >= 0 && idle <= total ? Math.max(0, Math.min(100, (total - idle) / total * 100)) : undefined;
+    if (entry.state.cpu !== undefined) {
+      entry.state.cpuHistory = [...entry.state.cpuHistory.slice(-3), entry.state.cpu];
+    }
+    if (snapshot.memory && Number.isFinite(snapshot.memory.usedPercent)) {
+      entry.state.memHistory = [...entry.state.memHistory.slice(-3), Math.max(0, Math.min(100, snapshot.memory.usedPercent))];
+    }
     entry.state.snapshot = snapshot; entry.state.unavailable = false;
     if (current && entry.state.cpu === undefined) delay = 1000;
   } catch {
-    if (hosts.get(hostID) === entry) { entry.state.unavailable = true; entry.state.snapshot = undefined; entry.state.cpu = undefined; entry.next++; }
+    if (hosts.get(hostID) === entry) { entry.state.unavailable = true; entry.state.snapshot = undefined; entry.state.cpu = undefined; entry.state.cpuHistory = []; entry.state.memHistory = []; entry.next++; }
   } finally {
     window.clearTimeout(timeout); entry.busy = false;
     schedule(hostID, entry, delay);
@@ -47,7 +53,7 @@ export function useTerminalResources(hostID: () => string, sessionID: () => stri
     state.value = undefined;
     if (!host || !session || !enabled) return;
     let entry = hosts.get(host);
-    if (!entry) { entry = { state: reactive<ResourceState>({ unavailable: false }), subscribers: new Set(), busy: false, next: 0 }; hosts.set(host, entry); }
+    if (!entry) { entry = { state: reactive<ResourceState>({ unavailable: false, cpuHistory: [], memHistory: [] }), subscribers: new Set(), busy: false, next: 0 }; hosts.set(host, entry); }
     const shared = entry, subscriber = { sessionID: session };
     shared.subscribers.add(subscriber); state.value = shared.state;
     if (!shared.timer && !shared.busy) void poll(host, shared);

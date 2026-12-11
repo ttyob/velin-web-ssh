@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+	"github.com/ttyob/velin-web-ssh/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -46,7 +47,7 @@ var aiTranscriptCacheLocks sync.Map
 // written its first resume record yet. The conversation is still usable: the
 // first prompt creates the record, so the phone shows an empty transcript
 // instead of an error and the user can start typing right away.
-var errAITranscriptUnbound = errors.New("尚未关联当前终端的 Codex 对话")
+var errAITranscriptUnbound = errors.New("正在确认当前终端的 AI 对话身份")
 
 var errAITranscriptPending = errors.New("当前 CLI 还没有写入会话记录，发送第一条消息后即可同步")
 
@@ -129,6 +130,12 @@ func readAICLITranscriptSnapshot(ctx context.Context, client *sftp.Client, cli, 
 	if len(liveRecord) > 0 {
 		processRecord = liveRecord[0]
 	}
+	// /new and /resume can switch a running TUI while its original argv stays
+	// unchanged. A freshly observed runtime identity is authoritative.
+	if processRecord != "" {
+		resumeID = ""
+	}
+
 	// The client record is a cursor hint, never proof of foreground ownership.
 	identity := ""
 	if processRecord != "" {
@@ -425,6 +432,11 @@ func foregroundCLIDirectory(ctx context.Context, client *sftp.Client, procRoot, 
 // cwd is only a consistency check. If the CLI closes its JSONL fd between
 // writes, or several records are open, callers must report unknown identity.
 func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, sshClients ...*ssh.Client) (string, error) {
+	return resolveAIProcessTranscriptForSession(ctx, client, procRoot, home, sessionID, panePID, cli, directory, nil, sshClients...)
+}
+
+func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, live *terminal.Session, sshClients ...*ssh.Client) (string, error) {
+
 	read := func(name string, limit int64) (string, error) {
 		file, err := client.Open(name)
 		if err != nil {
@@ -566,19 +578,32 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 		if cli == "agy" {
 			return "", errAITranscriptPending
 		}
-		if cli == "codex" && len(sshClients) > 0 && sshClients[0] != nil {
-			if record, err := resolveCodexTranscriptFromSQLite(ctx, sshClients[0], home, directory, foregroundProcesses); err == nil {
-				return record, nil
+
+		var sshClient *ssh.Client
+		if len(sshClients) > 0 {
+			sshClient = sshClients[0]
+		}
+		if record, err := resolveAIObservedTranscript(ctx, live, sshClient, client, procRoot, home, sessionID, panePID, cli, directory, foregroundProcesses); err == nil || errors.Is(err, errAITranscriptPending) {
+			return record, err
+		}
+		// PID logs describe historical thread activity too. Never let them
+		// override the live TUI's status or a pending runtime identity switch.
+		if live == nil {
+			if cli == "codex" && len(sshClients) > 0 && sshClients[0] != nil {
+				if record, err := resolveCodexTranscriptFromSQLite(ctx, sshClients[0], home, directory, foregroundProcesses); err == nil {
+					return record, nil
+				}
 			}
 		}
+
 	}
 	if len(records) != 1 || foreground != 1 {
 		message := "无法唯一定位当前终端前台 CLI 打开的可写会话记录，不会读取其他会话"
 		if cli == "codex" {
-			return "", fmt.Errorf("%w；请在该终端使用 codex resume <会话ID> 后重新打开", errAITranscriptUnbound)
+			return "", fmt.Errorf("%w；终端空闲且输入框为空时将自动重试", errAITranscriptUnbound)
 		}
-		if cli == "agy" {
-			message = "无法确认当前终端里 Antigravity 的会话身份，不会读取其他会话"
+		if cli == "agy" || cli == "claude" {
+			return "", fmt.Errorf("%w；终端空闲且输入框为空时将自动重试", errAITranscriptUnbound)
 		}
 		return "", errors.New(message)
 	}

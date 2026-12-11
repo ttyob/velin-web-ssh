@@ -44,12 +44,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import app.jeex.terminal.core.model.RemoteTextFile
 import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 
@@ -68,8 +72,13 @@ fun RemoteEditorScreen(
     path: String,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val draftStore = remember(context) { EditorDraftStore(context) }
+    val draftScope = remember(api.auth.serverUrl, api.auth.lastUsername, hostId, path) {
+        api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + hostId + "\u0000" + path
+    }
 
     var file by remember(path) { mutableStateOf<RemoteTextFile?>(null) }
     var text by remember(path) { mutableStateOf("") }
@@ -111,10 +120,12 @@ fun RemoteEditorScreen(
             loading = true
             try {
                 val loaded = api.sftpReadText(hostId, path, sessionId)
+                val draft = withContext(Dispatchers.IO) { draftStore.load(draftScope) }
                 file = loaded
-                text = loaded.content
-                dirty = false
+                text = draft ?: loaded.content
+                dirty = text != loaded.content
                 error = null
+                if (dirty) snackbar.showSnackbar("已恢复上次未保存的本地草稿")
             } catch (failure: Exception) {
                 error = when (failure) {
                     is ApiException -> failure.message
@@ -140,12 +151,21 @@ fun RemoteEditorScreen(
                 // Edits made while uploading remain in the buffer for the next save.
                 if (text == submitted) text = updated.content
                 dirty = text != updated.content
+                if (!dirty) withContext(Dispatchers.IO) { draftStore.clear(draftScope) }
                 snackbar.showSnackbar("已保存")
             } catch (failure: Exception) {
                 snackbar.showSnackbar(failure.message ?: "保存失败")
             } finally {
                 saving = false
             }
+        }
+    }
+
+    LaunchedEffect(text, dirty, loading, error, readOnly, file?.version) {
+        if (loading || error != null || file == null || readOnly) return@LaunchedEffect
+        delay(450L)
+        withContext(Dispatchers.IO) {
+            if (dirty) draftStore.save(draftScope, text) else draftStore.clear(draftScope)
         }
     }
 
@@ -347,6 +367,7 @@ fun RemoteEditorScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        scope.launch(Dispatchers.IO) { draftStore.clear(draftScope) }
                         confirmDiscard = false
                         dirty = false
                         onBack()

@@ -16,7 +16,7 @@ if (keystoreFile.exists()) {
 // Android ships on its own `android-v*` release line, independent of server
 // releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
 // fall back to the value below, so bump it before tagging.
-val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.3.97"
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.3.98"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }

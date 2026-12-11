@@ -110,6 +110,7 @@ fun HomeScreen(
     var sessionRefresh by remember { mutableStateOf(0) }
     var openAiSession by remember { mutableStateOf<SessionRecord?>(null) }
     var openAiSessionId by remember { mutableStateOf<String?>(null) }
+    var openAiMessageId by remember { mutableStateOf<String?>(null) }
     // Preload hosts once on entry so tapping '+' opens the host list immediately
     // without flashing a loading screen.
     LaunchedEffect(Unit) {
@@ -153,11 +154,13 @@ fun HomeScreen(
     }
 
     val pendingAiSession = AiTaskNavigation.pendingSessionId
-    LaunchedEffect(pendingAiSession) {
+    val pendingAiMessage = AiTaskNavigation.pendingTarget?.messageId
+    LaunchedEffect(pendingAiSession, pendingAiMessage) {
         val pending = AiTaskNavigation.consume() ?: return@LaunchedEffect
         onAiTaskOpen()
         selected = HomeTab.Ai.name
-        openAiSessionId = pending
+        openAiSessionId = pending.sessionId
+        openAiMessageId = pending.messageId.takeIf { it.isNotBlank() }
     }
 
     // The AI conversation is a full-screen surface: system back returns to the
@@ -200,6 +203,7 @@ fun HomeScreen(
                             onSignedOut = onSignedOut,
                             onCreateAiSession = { creating = true },
                             refreshKey = sessionRefresh,
+                            active = visible && active,
                         )
 
                         HomeTab.Ai -> AiScreen(
@@ -212,7 +216,12 @@ fun HomeScreen(
                             onBack = { selected = HomeTab.Sessions.name },
                             openSession = openAiSession,
                             openSessionId = openAiSessionId,
-                            onOpenSessionConsumed = { openAiSessionId = null; openAiSession = null },
+                            openMessageId = openAiMessageId,
+                            onOpenSessionConsumed = {
+                                openAiSessionId = null
+                                openAiSession = null
+                                openAiMessageId = null
+                            },
                             onCreateSession = { creating = true },
                         )
 
@@ -224,6 +233,7 @@ fun HomeScreen(
 
                         HomeTab.Hosts -> HostsScreen(
                             api = api,
+                            active = visible && active,
                             onOpenSession = onOpenSession,
                             onOpenFiles = { hostId, hostName, sessionId ->
                                 onOpenFiles(hostId, hostName, sessionId, "")

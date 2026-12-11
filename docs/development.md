@@ -254,7 +254,8 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 ### Codex 会话身份核验
 
 - Android 与 Web 均由服务端按终端 ID 核验记录身份，不按主机、Agent 类型或工作目录合并对话。
-- 记录身份只接受明确的 resume ID、当前前台进程实际打开的可写记录，或 Codex 日志中的唯一进程到 thread ID 关联。SQLite 始终以 `mode=ro` 打开，参数通过 `shellQuote` 传递。
+- 记录身份接受明确的 resume ID、当前前台进程实际打开的可写记录、Codex 日志中的唯一进程到 thread ID 关联，以及 Agent 状态界面返回的真实 Session ID。Claude Code 2.1 优先核验 `~/.claude/sessions` 登记中的 PID、进程启动标识和当前 TTY。SQLite 始终以 `mode=ro` 打开，参数通过 `shellQuote` 传递。
 - 无文件描述符时，同时核验 PID 和 `/proc/<pid>/stat` 的启动标识，并排除进程启动前的日志；一个进程关联多份 thread 记录时不按时间选取。
-- 取消目录、记录数量、创建时间接近程度、最近更新时间等兜底。无法确认的旧进程需在对应终端以 `codex resume <会话ID>` 明确恢复；尚未写入身份记录的新进程可先从终端发送第一条消息。
+- 取消目录、记录数量、创建时间接近程度、最近更新时间等兜底。旧 Codex TUI 可能把所有 thread 日志放在共享 app-server 的 PID 下，此时在空闲且输入框为空时自动读取 `/status` 的 Session 页，再关闭状态弹窗；该查询不请求模型，也不退出或重启 CLI。不得改写草稿或操作权限确认。
+- 自动取得的关联按 SSH 连接、终端、前台进程启动标识、终端标题和会话切换命令代数隔离缓存；提交 `/new`、`/resume` 等命令或进程重启后重新确认。后台任务、Web 和 Android 使用同一服务端解析逻辑。
 - 任务中心每次探测重新核验身份，不能跨进程沿用首次解析结果。未绑定时 WebSocket 返回 `bindingRequired`，HTTP 返回 `ai_binding_required`；Android 清除该终端的旧内容缓存和待处理旧帧，提示关联后再同步。

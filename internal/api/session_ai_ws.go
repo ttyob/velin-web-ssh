@@ -239,7 +239,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		}
 		meta := live.Meta()
 		processRecord := ""
-		if resumeSessionID(lines, cli) == "" {
+		if resumeSessionID(lines, cli) == "" || live.AIIdentityGeneration() > 0 {
 			panePID := ""
 			if meta.SessionMode != "normal" {
 				out, paneErr := runRemoteCommand(opCtx, client, "tmux -L "+shellQuote(meta.TmuxSocket)+" display-message -p -t "+shellQuote(meta.TmuxName)+" '#{pane_pid}'", nil)
@@ -259,7 +259,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				directory = cwd
 			}
 			var resolveErr error
-			processRecord, resolveErr = resolveAIProcessTranscript(opCtx, sc, "/proc", home, meta.ID, panePID, cli, directory, client)
+			processRecord, resolveErr = resolveAIProcessTranscriptForSession(opCtx, sc, "/proc", home, meta.ID, panePID, cli, directory, live, client)
 			if resolveErr != nil {
 				return cli, label, directory, lines, "", resolveErr
 			}

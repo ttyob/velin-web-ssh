@@ -314,7 +314,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	scope := strings.Join([]string{currentUser(r).ID, meta.HostID, meta.ID, client.User(), client.RemoteAddr().String()}, "\x00")
 	record := strings.TrimSpace(r.URL.Query().Get("record"))
 	processRecord := ""
-	if resumeSessionID(lines, cli) == "" {
+	if resumeSessionID(lines, cli) == "" || live.AIIdentityGeneration() > 0 {
 		panePID := ""
 		if meta.SessionMode != "normal" {
 			panePID, err = runRemoteCommand(ctx, client, "tmux -L "+shellQuote(meta.TmuxSocket)+" display-message -p -t "+shellQuote(meta.TmuxName)+" '#{pane_pid}'", nil)
@@ -336,7 +336,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 			directory = cwd
 		}
-		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
+		processRecord, err = resolveAIProcessTranscriptForSession(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, live, client)
 		if errors.Is(err, errAITranscriptPending) {
 			writeAIPendingStreamOrHistoryReset(w, r, cli, label, directory)
 			return

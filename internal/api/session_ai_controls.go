@@ -59,7 +59,7 @@ func supportedAICLIEffort(cli, level string) bool {
 // resolveLiveAITranscript finds the record owned by the CLI the terminal is
 // showing. It mirrors the stream handler so both endpoints agree on identity.
 func resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client *ssh.Client, sftpClient *sftp.Client, lines []string, cli, directory, record string) (string, string, error) {
-	if resumeSessionID(lines, cli) != "" {
+	if resumeSessionID(lines, cli) != "" && live.AIIdentityGeneration() == 0 {
 		return directory, "", nil
 	}
 	panePID := ""
@@ -82,7 +82,7 @@ func resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client
 	if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 		directory = cwd
 	}
-	processRecord, err := resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
+	processRecord, err := resolveAIProcessTranscriptForSession(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, live, client)
 	if err != nil {
 		return directory, "", err
 	}

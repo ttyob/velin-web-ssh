@@ -27,6 +27,22 @@ internal fun recentAiActivityWindow(messages: List<AiMessage>, activities: List<
     }
 }
 
+internal fun aiConversationSearchMatches(messages: List<AiMessage>, query: String): List<String> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return emptyList()
+    return messages.filter {
+        it.content.contains(needle, ignoreCase = true) ||
+            it.role.contains(needle, ignoreCase = true) ||
+            it.model.contains(needle, ignoreCase = true)
+    }.map { it.id }
+}
+
+internal fun aiPreviousUserPrompt(messages: List<AiMessage>, messageId: String): String {
+    val index = messages.indexOfFirst { it.id == messageId }
+    if (index <= 0) return ""
+    return messages.subList(0, index).lastOrNull { it.role.equals("user", ignoreCase = true) }?.content.orEmpty()
+}
+
 /** Fold every frame in order. Dropping all but the last delta would lose text,
  * and a usage-only frame must not discard the preceding activities/messages. */
 internal fun prepareAiConversationStreamBatch(

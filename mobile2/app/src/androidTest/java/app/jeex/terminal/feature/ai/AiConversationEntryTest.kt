@@ -48,7 +48,10 @@ class AiConversationEntryTest {
     @Test
     fun unboundCodexDiscardsCachedTranscriptAndAcceptsConfirmedStream() = exerciseCachedEntry(true)
 
-    private fun exerciseCachedEntry(bindingRequired: Boolean) {
+    @Test
+    fun cachedConversationRestoresBackgroundTerminalAfterServerRestart() = exerciseCachedEntry(false, background = true)
+
+    private fun exerciseCachedEntry(bindingRequired: Boolean, background: Boolean = false) {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val suffix = "ai-entry-test-${UUID.randomUUID()}"
         val cache = File(base.cacheDir, suffix).apply { mkdirs() }
@@ -64,7 +67,7 @@ class AiConversationEntryTest {
         val connected = CountDownLatch(1)
         val socket = AtomicReference<WebSocket>()
         val server = MockWebServer()
-        val session = SessionRecord(id = "entry-session", hostId = "entry-host", name = "Entry", status = "attached")
+        val session = SessionRecord(id = "entry-session", hostId = "entry-host", name = "Entry", status = if (background) "background" else "attached")
         val cached = AiMessage(id = "cached", role = "assistant", content = "Cached reply must remain mounted")
         val live = AiMessage(id = "live", role = "assistant", content = "Fresh server reply")
         val info = AiInfo(available = true, inputAvailable = true, cli = if (bindingRequired) "codex" else "claude", label = "CLI", directory = "/project")
@@ -74,6 +77,7 @@ class AiConversationEntryTest {
                     check(metadata.await(15, TimeUnit.SECONDS))
                     MockResponse().setBody(api.json.encodeToString(listOf(session)))
                 }
+                request.path == "/api/sessions/${session.id}/restore" -> MockResponse().setBody("{}")
                 request.path?.startsWith("/ws/") == true -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         socket.set(webSocket)
@@ -122,7 +126,7 @@ class AiConversationEntryTest {
             if (bindingRequired) {
                 socket.get().send("""{"type":"status","cli":"codex","available":false,"inputAvailable":false,"bindingRequired":true,"reason":"请关联当前 Codex 对话"}""")
                 compose.waitUntil(10_000) { messageNodeId(cached.content) == null }
-                compose.waitUntil(10_000) { messageNodeId("尚未关联 Codex 对话") != null }
+                compose.waitUntil(10_000) { messageNodeId("正在确认对话") != null }
                 compose.waitUntil(10_000) {
                     AiConversationStore(cache, api.json, auth.serverUrl + "\u0000" + auth.lastUsername).load(session.id) == null
                 }

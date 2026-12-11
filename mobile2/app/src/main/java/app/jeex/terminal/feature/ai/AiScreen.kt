@@ -12,8 +12,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
@@ -78,16 +80,22 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -99,11 +107,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +125,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -205,6 +217,7 @@ fun AiScreen(
     openSession: SessionRecord? = null,
     onCreateSession: (() -> Unit)? = null,
     openSessionId: String? = null,
+    openMessageId: String? = null,
     onOpenSessionConsumed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -226,6 +239,7 @@ fun AiScreen(
         mutableStateOf(openSessionId?.takeIf { it.isNotBlank() } ?: openSession?.id
             ?: preferences.filter { it.lastUsedAt > 0 }.maxByOrNull { it.lastUsedAt }?.sessionId.orEmpty())
     }
+    var pendingMessageTarget by rememberSaveable { mutableStateOf<String?>(openMessageId) }
     var showSessions by remember { mutableStateOf(currentId.isBlank()) }
     var restorePending by remember {
         mutableStateOf(currentId.isNotBlank() && openSession == null && openSessionId.isNullOrBlank())
@@ -243,6 +257,10 @@ fun AiScreen(
     var expandedChromeHeight by remember { mutableStateOf(64.dp) }
     var inForeground by remember { mutableStateOf(true) }
     BackHandler(enabled = active && !showSessions, onBack = onBack)
+
+    LaunchedEffect(openMessageId) {
+        if (!openMessageId.isNullOrBlank()) pendingMessageTarget = openMessageId
+    }
 
     LaunchedEffect(openSession?.id) {
         openSession?.let { session ->
@@ -337,6 +355,12 @@ fun AiScreen(
                 waitForScrollIdle()
                 sessions = freshSessions
                 error = null
+                if (restorePending && freshSessions.any { it.id == currentId && it.status != "attached" }) {
+                    // A server restart detaches valid terminals. Preserve the reader's
+                    // exact selection; the conversation restores and verifies it.
+                    restorePending = false
+                    showSessions = false
+                }
                 if (restorePending) {
                     val checked = mutableMapOf<String, AiInfo>()
                     var retryCurrent = false
@@ -559,6 +583,8 @@ fun AiScreen(
                             chromeTopPadding = padding,
                             expandedChromeHeight = expandedChromeHeight,
                             onChromeVisibilityChange = { chromeVisible = it },
+                            initialMessageId = pendingMessageTarget,
+                            onInitialMessageConsumed = { pendingMessageTarget = null },
                             onOpenTerminal = terminalAction,
                             onOpenFiles = filesAction,
                         )
@@ -784,6 +810,13 @@ private fun UnavailableSessionNotice(
     }
 }
 
+private data class AiComposerInsert(val id: Int, val text: String)
+
+private data class AiMessageMenuTarget(
+    val message: AiMessage,
+    val previousPrompt: String = "",
+)
+
 /** Session state lives in one holder to keep Compose bytecode within Android 10 verifier limits. */
 private class AiConversationState(initialInfo: AiInfo) {
     var info by mutableStateOf<AiInfo?>(initialInfo.copy(
@@ -852,6 +885,14 @@ private class AiConversationState(initialInfo: AiInfo) {
     var appliedAt by mutableStateOf(0L)
     var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
     var showSynced by mutableStateOf(false)
+    var composerInsert by mutableStateOf<AiComposerInsert?>(null)
+    private var composerInsertSeq by mutableIntStateOf(0)
+
+    fun queueComposerText(text: String) {
+        if (text.isBlank()) return
+        composerInsertSeq += 1
+        composerInsert = AiComposerInsert(composerInsertSeq, text)
+    }
 
     fun clearUnverifiedTranscript() {
         Snapshot.withMutableSnapshot {
@@ -885,6 +926,8 @@ private fun AiConversation(
     chromeTopPadding: PaddingValues,
     expandedChromeHeight: Dp,
     onChromeVisibilityChange: (Boolean) -> Unit,
+    initialMessageId: String? = null,
+    onInitialMessageConsumed: () -> Unit = {},
     onOpenTerminal: (() -> Unit)? = null,
     onOpenFiles: ((String) -> Unit)? = null,
 ) {
@@ -892,7 +935,8 @@ private fun AiConversation(
     state.ConversationContent(
         api, session, snapshotStore, sessionVerified, entryError, active,
         chromeVisible, chromeTopPadding, expandedChromeHeight,
-        onChromeVisibilityChange, onOpenTerminal, onOpenFiles,
+        onChromeVisibilityChange, initialMessageId, onInitialMessageConsumed,
+        onOpenTerminal, onOpenFiles,
     )
 }
 
@@ -908,6 +952,8 @@ private fun AiConversationState.ConversationContent(
     chromeTopPadding: PaddingValues,
     expandedChromeHeight: Dp,
     onChromeVisibilityChange: (Boolean) -> Unit,
+    initialMessageId: String? = null,
+    onInitialMessageConsumed: () -> Unit = {},
     onOpenTerminal: (() -> Unit)? = null,
     onOpenFiles: ((String) -> Unit)? = null,
 ) {
@@ -937,6 +983,70 @@ private fun AiConversationState.ConversationContent(
         directory = info?.directory.orEmpty(),
     )
     val typedMessageIds = remember(sessionId) { HashSet<String>() }
+    var searchOpen by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(sessionId) { mutableStateOf("") }
+    var searchIndex by rememberSaveable(sessionId) { mutableIntStateOf(0) }
+    var messageMenuTarget by remember { mutableStateOf<AiMessageMenuTarget?>(null) }
+    var rawMessage by remember { mutableStateOf<AiMessage?>(null) }
+    var focusedMessageId by remember { mutableStateOf<String?>(null) }
+    val searchMatchIds = remember(messages, searchQuery) {
+        aiConversationSearchMatches(messages, searchQuery)
+    }
+    LaunchedEffect(searchMatchIds.size) {
+        if (searchMatchIds.isEmpty()) searchIndex = 0
+        else searchIndex = searchIndex.coerceIn(0, searchMatchIds.lastIndex)
+    }
+
+    fun revealMessage(messageId: String, persistHighlight: Boolean = false) {
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return
+        followOutput = false
+        forceScrollBottom = false
+        historyBrowsing = false
+        initialScrollDone = true
+        scope.launch { listState.animateScrollToItem(index) }
+        if (persistHighlight) focusedMessageId = messageId else {
+            focusedMessageId = messageId
+            scope.launch {
+                kotlinx.coroutines.delay(1_800L)
+                if (focusedMessageId == messageId) focusedMessageId = null
+            }
+        }
+    }
+
+    fun moveSearch(delta: Int) {
+        if (searchMatchIds.isEmpty()) return
+        searchIndex = (searchIndex + delta + searchMatchIds.size) % searchMatchIds.size
+        revealMessage(searchMatchIds[searchIndex])
+    }
+
+    fun jumpToLatestUserTask() {
+        messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
+            ?.let { revealMessage(it.id) }
+    }
+
+    fun openMessageMenu(message: AiMessage) {
+        messageMenuTarget = AiMessageMenuTarget(message, aiPreviousUserPrompt(messages, message.id))
+    }
+
+    LaunchedEffect(searchOpen, searchQuery, searchMatchIds.firstOrNull()) {
+        if (searchOpen && searchQuery.isNotBlank()) {
+            searchIndex = 0
+            searchMatchIds.firstOrNull()?.let { revealMessage(it) }
+        }
+    }
+
+    LaunchedEffect(initialMessageId, messages, initialScrollDone) {
+        val target = initialMessageId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (!initialScrollDone) return@LaunchedEffect
+        if (messages.none { it.id == target }) {
+            onInitialMessageConsumed()
+            return@LaunchedEffect
+        }
+        revealMessage(target)
+        onInitialMessageConsumed()
+    }
+
     val chromeScrollIntent = remember(sessionId, density) { AiChromeScrollIntent(with(density) { 28.dp.toPx() }) }
     val transcriptScrollConnection = remember(sessionId, chromeScrollIntent) {
         object : NestedScrollConnection {
@@ -1785,7 +1895,21 @@ private fun AiConversationState.ConversationContent(
                 { usageDetailOpen = true }
             } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
+            searchActive = searchOpen,
+            onSearch = { searchOpen = !searchOpen },
+            onJumpLatestUser = ::jumpToLatestUserTask,
         )
+        if (searchOpen) {
+            AiConversationSearchBar(
+                query = searchQuery,
+                onQueryChange = { value -> searchQuery = value; searchIndex = 0 },
+                matchPosition = if (searchMatchIds.isEmpty()) 0 else searchIndex + 1,
+                matchCount = searchMatchIds.size,
+                onPrevious = { moveSearch(-1) },
+                onNext = { moveSearch(1) },
+                onClose = { searchOpen = false; searchQuery = "" },
+            )
+        }
         // Reserve this line so connecting/retrying never shifts the transcript.
         Row(Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -1823,7 +1947,7 @@ private fun AiConversationState.ConversationContent(
 
                 unavailable != null && messages.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
                     ConversationNotice(
-                        title = if (info?.bindingRequired == true) "尚未关联 Codex 对话" else if (info?.cli == "agy") "Antigravity 会话已连接" else "还没有可用的对话",
+                        title = if (info?.bindingRequired == true) "正在确认对话" else if (info?.cli == "agy") "Antigravity 会话已连接" else "还没有可用的对话",
                         message = unavailable,
                         cli = info?.cli.orEmpty(),
                     )
@@ -1894,6 +2018,8 @@ private fun AiConversationState.ConversationContent(
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
+                                highlighted = message.id == focusedMessageId,
+                                onMessageMenu = { openMessageMenu(message) },
                                 animateTyping = shouldType && followOutput,
                                 onTypingTick = { typingScrollTick++ },
                                 onTypingFinished = {
@@ -2044,17 +2170,28 @@ private fun AiConversationState.ConversationContent(
                     },
             ) {
                 if (error != null && messages.isNotEmpty()) {
+                    val retryPrompt = messages.lastOrNull { it.role.equals("user", ignoreCase = true) }?.content.orEmpty()
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
-                        Text(
-                            text = error.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = error.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                            )
+                            if (retryPrompt.isNotBlank() && inputEnabled && !sending) {
+                                TextButton(onClick = { send(retryPrompt) { queueComposerText(it) } }) {
+                                    Text("重试", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -2094,6 +2231,8 @@ private fun AiConversationState.ConversationContent(
                     },
                     controls = controls,
                     fallbackModel = fallbackModel,
+                    insert = composerInsert,
+                    onInsertConsumed = { composerInsert = null },
                     onOpenControls = { controlsOpen = true },
                     onStop = { interrupt() },
                     onEnqueue = { text, files ->
@@ -2137,6 +2276,59 @@ private fun AiConversationState.ConversationContent(
                 },
             )
         }
+    }
+
+    messageMenuTarget?.let { target ->
+        AiMessageActionsSheet(
+            target = target,
+            canRetry = inputEnabled && !sending && !confirmation.waiting &&
+                target.message.role.equals("assistant", ignoreCase = true) && target.previousPrompt.isNotBlank(),
+            onDismiss = { messageMenuTarget = null },
+            onCopy = {
+                copyToSystemClipboard(context, "ai-message", target.message.content, "已复制消息")
+                messageMenuTarget = null
+            },
+            onQuote = {
+                queueComposerText("> " + target.message.content.take(2_000).lineSequence().joinToString("\n> "))
+                messageMenuTarget = null
+            },
+            onCopyLink = {
+                val link = Uri.Builder()
+                    .scheme("jeex")
+                    .authority("ai")
+                    .appendPath(sessionId)
+                    .appendQueryParameter("message", target.message.id)
+                    .build()
+                    .toString()
+                copyToSystemClipboard(context, "ai-message-link", link, "已复制消息链接")
+                messageMenuTarget = null
+            },
+            onViewRaw = {
+                rawMessage = target.message
+                messageMenuTarget = null
+            },
+            onRetry = {
+                send(target.previousPrompt) { text -> if (composerInsert == null) queueComposerText(text) }
+                messageMenuTarget = null
+            },
+        )
+    }
+
+    rawMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { rawMessage = null },
+            title = { Text("原始消息内容") },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = message.content.ifBlank { "（空内容）" },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { rawMessage = null }) { Text("关闭") } },
+        )
     }
 
     if (usageDetailOpen) {
@@ -2191,6 +2383,9 @@ private fun ConversationHeader(
     onDirectoryClick: (() -> Unit)? = null,
     onUsageClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
+    searchActive: Boolean = false,
+    onSearch: (() -> Unit)? = null,
+    onJumpLatestUser: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -2298,10 +2493,70 @@ private fun ConversationHeader(
         } else {
             TurnBadge(turnState = turnState, runningSince = runningSince)
         }
+        onJumpLatestUser?.let { jump ->
+            IconButton(onClick = jump, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Person, contentDescription = "跳到最近一条任务", modifier = Modifier.size(19.dp))
+            }
+        }
+        onSearch?.let { search ->
+            IconButton(onClick = search, modifier = Modifier.size(38.dp)) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = if (searchActive) "关闭对话搜索" else "搜索对话",
+                    tint = if (searchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         onConfirmation?.let { open ->
             IconButton(onClick = open) {
                 Icon(Icons.Rounded.Terminal, contentDescription = "终端确认", modifier = Modifier.size(20.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun AiConversationSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchPosition: Int,
+    matchCount: Int,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            singleLine = true,
+            leadingIcon = {
+                Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(17.dp))
+            },
+            placeholder = { Text("搜索当前对话", style = MaterialTheme.typography.bodySmall) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (matchCount > 0) "$matchPosition/$matchCount" else "0/0",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(38.dp),
+            textAlign = TextAlign.Center,
+        )
+        IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "上一个匹配", modifier = Modifier.size(19.dp))
+        }
+        IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "下一个匹配", modifier = Modifier.size(19.dp))
+        }
+        IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "关闭搜索", modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -2463,6 +2718,8 @@ private fun Composer(
     placeholder: String,
     controls: AiControls?,
     fallbackModel: String,
+    insert: AiComposerInsert? = null,
+    onInsertConsumed: () -> Unit = {},
     onOpenControls: () -> Unit,
     onStop: () -> Unit,
     onEnqueue: (String, List<QueuedAttachment>) -> Boolean,
@@ -2471,11 +2728,18 @@ private fun Composer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    var value by remember(sessionId) { mutableStateOf("") }
+    var value by rememberSaveable(sessionId) { mutableStateOf("") }
     val attachments = remember(sessionId) { mutableStateListOf<UploadedAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
     var uploading by remember(sessionId) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(insert?.id) {
+        val request = insert ?: return@LaunchedEffect
+        value = listOf(value.trimEnd(), request.text).filter { it.isNotBlank() }.joinToString("\n\n")
+        onInsertConsumed()
+        focusRequester.requestFocus()
+    }
 
     fun addAttachment(label: String, remotePath: String, isImage: Boolean) {
         attachments.add(
@@ -3067,6 +3331,89 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String,
     Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AiMessageActionsSheet(
+    target: AiMessageMenuTarget,
+    canRetry: Boolean,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit,
+    onQuote: () -> Unit,
+    onCopyLink: () -> Unit,
+    onViewRaw: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
+            Text(
+                text = if (target.message.role.equals("user", ignoreCase = true)) "你的消息" else "AI 回复",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = target.message.content.replace('\n', ' ').take(90),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            MessageActionRow(Icons.Rounded.ContentCopy, "复制", onCopy)
+            MessageActionRow(Icons.Rounded.ChatBubbleOutline, "引用到输入框", onQuote)
+            MessageActionRow(Icons.Rounded.Person, "复制消息链接", onCopyLink)
+            MessageActionRow(Icons.Rounded.Code, "查看原始内容", onViewRaw)
+            if (target.message.role.equals("assistant", ignoreCase = true)) {
+                MessageActionRow(
+                    icon = Icons.Rounded.Refresh,
+                    label = "重试上一条任务",
+                    enabled = canRetry,
+                    onClick = onRetry,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.size(19.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.padding(start = 12.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: AiMessage,
@@ -3075,6 +3422,8 @@ private fun MessageBubble(
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
+    highlighted: Boolean = false,
+    onMessageMenu: () -> Unit = {},
     animateTyping: Boolean = false,
     onTypingTick: () -> Unit = {},
     onTypingFinished: () -> Unit = {},
@@ -3092,7 +3441,17 @@ private fun MessageBubble(
                     bottomEnd = 4.dp,
                     bottomStart = 16.dp,
                 ),
-                modifier = Modifier.widthIn(max = 312.dp),
+                border = BorderStroke(
+                    if (highlighted) 1.5.dp else 0.dp,
+                    if (highlighted) MaterialTheme.colorScheme.tertiary else Color.Transparent,
+                ),
+                modifier = Modifier
+                    .widthIn(max = 312.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClickLabel = "消息操作",
+                        onLongClick = onMessageMenu,
+                    ),
             ) {
                 SelectionContainer {
                     AiMarkdown(
@@ -3189,7 +3548,7 @@ private fun MessageBubble(
                         .clickable {
                             copyToSystemClipboard(context, "ai-reply", message.content, "已复制回复")
                         }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Icon(
                         Icons.Rounded.ContentCopy,
@@ -3198,15 +3557,29 @@ private fun MessageBubble(
                         modifier = Modifier.size(14.dp),
                     )
                 }
+                IconButton(onClick = onMessageMenu, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "消息操作",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(
-                    0.8.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
+                    if (highlighted) 1.5.dp else 0.8.dp,
+                    if (highlighted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClickLabel = "消息操作",
+                        onLongClick = onMessageMenu,
+                    ),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (activities.isNotEmpty()) {

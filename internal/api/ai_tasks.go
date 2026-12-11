@@ -588,7 +588,7 @@ func (c *aiTaskCenter) probeWatch(ctx context.Context, watch *aiTaskWatch) aiTas
 	scope := strings.Join([]string{watch.userID, meta.HostID, meta.ID, client.User(), client.RemoteAddr().String()}, "\x00")
 	probe.processRecord = ""
 	probe.processDir = ""
-	if resumeSessionID(lines, cli) == "" {
+	if resumeSessionID(lines, cli) == "" || live.AIIdentityGeneration() > 0 {
 		panePID := ""
 		if meta.SessionMode != "normal" {
 			out, paneErr := runRemoteCommand(ctx, client, "tmux -L "+shellQuote(meta.TmuxSocket)+" display-message -p -t "+shellQuote(meta.TmuxName)+" '#{pane_pid}'", nil)
@@ -601,7 +601,7 @@ func (c *aiTaskCenter) probeWatch(ctx context.Context, watch *aiTaskWatch) aiTas
 				directory = cwd
 				snapshot.Directory = cwd
 			}
-			record, resolveErr := resolveAIProcessTranscript(ctx, probe.sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
+			record, resolveErr := resolveAIProcessTranscriptForSession(ctx, probe.sftpClient, "/proc", home, meta.ID, panePID, cli, directory, live, client)
 			if resolveErr != nil {
 				probe.record = ""
 				snapshot.State = aiTaskStateError

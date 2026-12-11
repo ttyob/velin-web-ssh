@@ -124,7 +124,7 @@ internal fun AiSessionListScreen(
             val usable = entry.sessionId in usableIds
             val state = when {
                 entry.sessionId !in activeIds -> "会话已结束"
-                !usable -> if (detecting) "检测中" else "暂不可用"
+                !usable -> if (detecting) "检测中" else "待连接"
                 else -> aiSessionStateLabel(states[entry.sessionId].orEmpty(), true)
             }
             if (entry.sessionId == firstUnavailable) Text(
@@ -132,7 +132,7 @@ internal fun AiSessionListScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
             )
-            AiSessionRow(entry, usable, state, openEntry, favoriteEntry, pinEntry, forgetEntry)
+            AiSessionRow(entry, entry.sessionId in activeIds, state, openEntry, favoriteEntry, pinEntry, forgetEntry)
         }
     }
 }

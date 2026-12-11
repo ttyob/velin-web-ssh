@@ -53,4 +53,22 @@ class AiModelLabelTest {
             aiCompactModelParts("agy-cli/Gemini 4 Neon · xhigh"),
         )
     }
+
+    @Test
+    fun modelPickerFiltersAndPrioritizesSelectedFavoritesAndRecents() {
+        val models = listOf(
+            AiModelChoice(id = "alpha", name = "Alpha"),
+            AiModelChoice(id = "beta", name = "Beta Pro", detail = "reasoning"),
+            AiModelChoice(id = "gamma", name = "Gamma"),
+            AiModelChoice(id = "delta", name = "Delta Pro"),
+        )
+        assertEquals(
+            listOf("delta", "beta"),
+            filterAndOrderAiModels(models, "gamma", setOf("delta"), listOf("beta"), "pro").map { it.id },
+        )
+        assertEquals(
+            listOf("gamma", "beta", "alpha", "delta"),
+            filterAndOrderAiModels(models, "gamma", setOf("beta"), listOf("alpha"), "").map { it.id },
+        )
+    }
 }

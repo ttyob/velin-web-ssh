@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import app.jeex.terminal.core.model.CreateSessionRequest
 import app.jeex.terminal.core.model.Credential
 import app.jeex.terminal.core.model.Host
@@ -91,6 +92,7 @@ import app.jeex.terminal.feature.proxy.openExternalUrl
 import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
+import app.jeex.terminal.ui.SyncStatusBar
 import app.jeex.terminal.ui.theme.LocalAppBackground
 import kotlinx.coroutines.launch
 
@@ -106,17 +108,29 @@ private enum class HostsSubTab(val label: String) {
 @Composable
 fun HostsScreen(
     api: JeexApi,
+    active: Boolean = true,
     onOpenSession: (SessionRecord) -> Unit,
     onOpenFiles: (String, String, String?) -> Unit,
     onOpenWebProxy: (String, String) -> Unit,
 ) {
     val context = LocalContext.current
+    val cache = remember(api, api.auth.serverUrl, api.auth.lastUsername) {
+        HostsCache(
+            context = context,
+            json = api.json,
+            scope = api.auth.serverUrl + "\u0000" + api.auth.lastUsername,
+        )
+    }
+    val cached = remember(cache) { cache.load() }
     var subTab by remember { mutableStateOf(HostsSubTab.Hosts) }
-    var hosts by remember { mutableStateOf<List<Host>>(emptyList()) }
+    var hosts by remember(cache) { mutableStateOf(cached?.hosts.orEmpty()) }
     var credentials by remember { mutableStateOf<List<Credential>>(emptyList()) }
-    var webServices by remember { mutableStateOf<List<WebService>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var webServices by remember(cache) { mutableStateOf(cached?.webServices.orEmpty()) }
+    var loading by remember(cache) { mutableStateOf(cached == null) }
     var refreshing by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var loadInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAt by remember(cache) { mutableStateOf(cached?.syncedAt ?: 0L) }
     var error by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var busyHost by remember { mutableStateOf<String?>(null) }
@@ -137,8 +151,11 @@ fun HostsScreen(
 
     val hostsById = remember(hosts) { hosts.associateBy { it.id } }
 
-    suspend fun load(initial: Boolean) {
-        if (initial) loading = true else refreshing = true
+    suspend fun load(initial: Boolean, silent: Boolean = false) {
+        if (loadInFlight) return
+        loadInFlight = true
+        error = null
+        if (initial) loading = true else if (silent) syncing = true else refreshing = true
         try {
             hosts = api.hosts().sortedWith(
                 compareBy<Host> { it.sortOrder }.thenBy { it.name.ifBlank { it.address } },
@@ -146,18 +163,25 @@ fun HostsScreen(
             webServices = runCatching { api.webServices() }.getOrDefault(webServices)
             credentials = runCatching { api.credentials() }.getOrDefault(credentials)
             error = null
+            lastSyncedAt = System.currentTimeMillis()
+            cache.save(HostsCacheSnapshot(hosts = hosts, webServices = webServices, syncedAt = lastSyncedAt))
         } catch (failure: Exception) {
             error = failure.message ?: "读取主机失败"
         } finally {
             loading = false
             refreshing = false
+            syncing = false
+            loadInFlight = false
         }
     }
 
     suspend fun loadWebServicesOnly() {
+        error = null
         refreshing = true
         try {
             webServices = api.webServices()
+            lastSyncedAt = System.currentTimeMillis()
+            cache.save(HostsCacheSnapshot(hosts = hosts, webServices = webServices, syncedAt = lastSyncedAt))
         } catch (failure: Exception) {
             actionError = failure.message ?: "读取反向代理失败"
         } finally {
@@ -165,7 +189,12 @@ fun HostsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { load(initial = true) }
+    LaunchedEffect(Unit) { load(initial = cached == null, silent = cached != null) }
+
+    LifecycleStartEffect(active) {
+        if (active && cached != null) scope.launch { load(initial = false, silent = true) }
+        onStopOrDispose { }
+    }
 
     val shownServices = remember(webServices, hostsById, query) {
         val q = query.trim().lowercase()
@@ -334,11 +363,18 @@ fun HostsScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 loading -> LoadingBlock("正在读取主机")
-                error != null && hosts.isEmpty() -> ErrorBlock(error.orEmpty()) {
+                error != null && hosts.isEmpty() && webServices.isEmpty() -> ErrorBlock(error.orEmpty()) {
                     scope.launch { load(initial = true) }
                 }
 
                 else -> Column(Modifier.fillMaxSize()) {
+                    SyncStatusBar(
+                        syncing = syncing,
+                        lastSyncedAt = lastSyncedAt,
+                        error = error.takeIf { hosts.isNotEmpty() || webServices.isNotEmpty() },
+                        onRetry = { scope.launch { load(initial = false, silent = true) } },
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
+                    )
                     // Sub-tab switcher: Hosts vs Reverse Proxy
                     Row(
                         modifier = Modifier

@@ -1,5 +1,6 @@
 package app.jeex.terminal.feature.ai
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,8 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +73,56 @@ import kotlin.math.roundToInt
 
 private val aiEffortOrder = listOf("low", "medium", "high", "xhigh", "max", "ultra")
 private val aiCompactVendorWords = setOf("gemini", "claude", "codex", "openai", "anthropic")
+
+internal fun filterAndOrderAiModels(
+    models: List<AiModelChoice>,
+    selected: String,
+    favorites: Set<String>,
+    recents: List<String>,
+    query: String,
+): List<AiModelChoice> {
+    val needle = query.trim().lowercase()
+    val recentOrder = recents.withIndex().associate { it.value to it.index }
+    return models.withIndex()
+        .filter { (_, model) ->
+            needle.isEmpty() || listOf(model.id, model.name, model.detail)
+                .any { it.lowercase().contains(needle) }
+        }
+        .sortedWith(
+            compareBy<IndexedValue<AiModelChoice>> {
+                when (it.value.id) {
+                    selected -> 0
+                    in favorites -> 1
+                    in recentOrder -> 2
+                    else -> 3
+                }
+            }.thenBy { recentOrder[it.value.id] ?: Int.MAX_VALUE }
+                .thenBy { it.index },
+        )
+        .map { it.value }
+}
+
+private class AiModelPreferences(context: Context, cli: String) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences("jeex_ai_model_preferences", Context.MODE_PRIVATE)
+    private val prefix = cli.ifBlank { "default" }
+
+    fun favorites(): Set<String> = prefs.getStringSet("$prefix:favorites", emptySet()).orEmpty()
+    fun recents(): List<String> = prefs.getString("$prefix:recents", "").orEmpty()
+        .split('\u0000').filter { it.isNotBlank() }
+
+    fun toggleFavorite(id: String): Set<String> {
+        val next = favorites().toMutableSet().apply { if (!add(id)) remove(id) }
+        prefs.edit().putStringSet("$prefix:favorites", next).apply()
+        return next
+    }
+
+    fun recordRecent(id: String): List<String> {
+        val next = (listOf(id) + recents().filterNot { it == id }).take(6)
+        prefs.edit().putString("$prefix:recents", next.joinToString("\u0000")).apply()
+        return next
+    }
+}
 
 internal fun aiEffortLabel(level: String): String = when (level) {
     "low" -> "低"
@@ -241,8 +299,15 @@ internal fun AiControlsSheet(
     onEffort: (String) -> Unit,
     onCompact: () -> Unit,
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var confirmCompact by remember { mutableStateOf(false) }
+    val modelPreferences = remember(context, controls?.cli) {
+        AiModelPreferences(context, controls?.cli.orEmpty())
+    }
+    var modelQuery by rememberSaveable(controls?.cli) { mutableStateOf("") }
+    var favoriteModels by remember(controls?.cli) { mutableStateOf(modelPreferences.favorites()) }
+    var recentModels by remember(controls?.cli) { mutableStateOf(modelPreferences.recents()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -365,7 +430,43 @@ internal fun AiControlsSheet(
                                 modifier = Modifier.padding(14.dp),
                             )
                         } else {
-                            val selectedIndex = controls.models.indexOfFirst { it.id == controls.model }
+                            val visibleModels = remember(
+                                controls.models,
+                                controls.model,
+                                favoriteModels,
+                                recentModels,
+                                modelQuery,
+                            ) {
+                                filterAndOrderAiModels(
+                                    models = controls.models,
+                                    selected = controls.model,
+                                    favorites = favoriteModels,
+                                    recents = recentModels,
+                                    query = modelQuery,
+                                )
+                            }
+                            OutlinedTextField(
+                                value = modelQuery,
+                                onValueChange = { modelQuery = it },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                trailingIcon = if (modelQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(
+                                            onClick = { modelQuery = "" },
+                                            modifier = Modifier.size(36.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "清除搜索", modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                } else null,
+                                placeholder = { Text("搜索模型") },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
+                            val selectedIndex = visibleModels.indexOfFirst { it.id == controls.model }
                                 .coerceAtLeast(0)
                             val modelListState = rememberLazyListState(
                                 initialFirstVisibleItemIndex = (selectedIndex - 1).coerceAtLeast(0),
@@ -386,26 +487,43 @@ internal fun AiControlsSheet(
                                     ): Velocity = Velocity(0f, available.y)
                                 }
                             }
-                            LazyColumn(
-                                state = modelListState,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 300.dp)
-                                    .nestedScroll(isolateScroll),
-                            ) {
-                                itemsIndexed(controls.models, key = { _, it -> it.id }) { index, model ->
-                                    ModelRow(
-                                        model = model,
-                                        selected = model.id == controls.model,
-                                        enabled = thumbsEnabled,
-                                        onClick = { onModel(model.id) },
-                                    )
-                                    if (index < controls.models.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                            modifier = Modifier.padding(horizontal = 14.dp),
+                            if (visibleModels.isEmpty()) {
+                                Text(
+                                    text = "没有匹配的模型",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 18.dp),
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = modelListState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .nestedScroll(isolateScroll),
+                                ) {
+                                    itemsIndexed(visibleModels, key = { _, it -> it.id }) { index, model ->
+                                        ModelRow(
+                                            model = model,
+                                            selected = model.id == controls.model,
+                                            favorite = model.id in favoriteModels,
+                                            recent = model.id in recentModels,
+                                            enabled = thumbsEnabled,
+                                            onClick = {
+                                                recentModels = modelPreferences.recordRecent(model.id)
+                                                onModel(model.id)
+                                            },
+                                            onToggleFavorite = {
+                                                favoriteModels = modelPreferences.toggleFavorite(model.id)
+                                            },
                                         )
+                                        if (index < visibleModels.lastIndex) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                                modifier = Modifier.padding(horizontal = 14.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -563,8 +681,11 @@ private fun EffortSegmentedBar(
 private fun ModelRow(
     model: AiModelChoice,
     selected: Boolean,
+    favorite: Boolean,
+    recent: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
 ) {
     val background = if (selected) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
@@ -600,6 +721,14 @@ private fun ModelRow(
             }
         }
         val window = if (model.contextWindow > 0) model.contextWindow else 0L
+        if (recent) {
+            Text(
+                text = "最近",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         if (window > 0) {
             Text(
                 text = formatTokens(window),
@@ -607,6 +736,18 @@ private fun ModelRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.width(10.dp))
+        }
+        IconButton(
+            onClick = onToggleFavorite,
+            enabled = enabled,
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                contentDescription = if (favorite) "取消收藏 ${model.name}" else "收藏 ${model.name}",
+                tint = if (favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp),
+            )
         }
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
             if (selected) {

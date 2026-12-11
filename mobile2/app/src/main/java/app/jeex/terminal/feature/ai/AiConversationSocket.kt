@@ -233,6 +233,7 @@ class AiConversationSocket(
                     inputAvailable = obj["inputAvailable"]?.jsonPrimitive?.booleanOrNull ?: false,
                     supportsFiles = obj["supportsFiles"]?.jsonPrimitive?.booleanOrNull ?: false,
                     sessionDetected = false,
+                    bindingRequired = obj["bindingRequired"]?.jsonPrimitive?.booleanOrNull ?: false,
                 )
                 listener.onStatus(info)
             }

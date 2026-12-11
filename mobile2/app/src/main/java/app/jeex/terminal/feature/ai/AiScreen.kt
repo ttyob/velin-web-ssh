@@ -852,6 +852,24 @@ private class AiConversationState(initialInfo: AiInfo) {
     var appliedAt by mutableStateOf(0L)
     var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
     var showSynced by mutableStateOf(false)
+
+    fun clearUnverifiedTranscript() {
+        Snapshot.withMutableSnapshot {
+            initialSnapshotSeen = true
+            connectionVerified = false
+            messages = emptyList()
+            activities = emptyList()
+            sessionUsage = null
+            cachedPosition = null
+            history = AiConversationHistory()
+            signature = ""
+            after = ""
+            record = ""
+            turnState = ""
+            pendingTranscript = false
+            typingMessageId = null
+        }
+    }
 }
 
 @Composable
@@ -1144,7 +1162,7 @@ private fun AiConversationState.ConversationContent(
                 turnState = "idle"
             }
             pendingTranscript = stream.pending
-            stream.activity?.let { activities = it }
+            stream.activity?.let { activities = recentAiActivityWindow(batch.transcript?.messages ?: messages, it) }
             stream.usage?.let { sessionUsage = it }
             if (stream.turnState == "running" && runningSince == 0L) {
                 runningSince = stream.messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
@@ -1261,28 +1279,32 @@ private fun AiConversationState.ConversationContent(
         // The socket is recreated when the user returns to this conversation.
         // Treat its first completed stream as restored history.
         skipTypingOnRestore = true
-        val streamFrames = Channel<AiStream>(Channel.UNLIMITED)
+        val bindingEpoch = java.util.concurrent.atomic.AtomicLong(0)
+        val streamFrames = Channel<Pair<Long, AiStream>>(Channel.UNLIMITED)
         val streamJob = scope.launch {
             for (first in streamFrames) {
                 val frames = arrayListOf(first)
                 // A fixed deadline (not a debounce) bounds latency under load.
                 // Never conflate deltas: every frame is folded in source order.
-                val deadline = async { delay(if (first.catchingUp) 100L else 16L) }
+                val deadline = async { delay(if (first.second.catchingUp) 100L else 16L) }
                 try {
                     while (frames.size < 8) {
                         // Select a timeout without cancelling a pending receive:
                         // receive + withTimeout can consume an undelivered delta.
-                        val next = select<AiStream?> {
+                        val next = select<Pair<Long, AiStream>?> {
                             deadline.onAwait { null }
                             streamFrames.onReceive { it }
                         } ?: break
                         frames.add(next)
-                        if (first.catchingUp && !next.catchingUp) break
+                        if (first.second.catchingUp && !next.second.catchingUp) break
                     }
                 } finally {
                     deadline.cancel()
                 }
-                streamMutex.withLock { applyStreams(frames) }
+                streamMutex.withLock {
+                    val currentFrames = frames.filter { it.first == bindingEpoch.get() }.map { it.second }
+                    if (currentFrames.isNotEmpty()) applyStreams(currentFrames)
+                }
             }
         }
         val socket = AiConversationSocket(
@@ -1290,17 +1312,23 @@ private fun AiConversationState.ConversationContent(
             sessionId = sessionId,
             listener = object : AiConversationSocket.Listener {
                 override fun onStream(stream: AiStream) {
-                    streamFrames.trySend(stream)
+                    streamFrames.trySend(bindingEpoch.get() to stream)
                 }
 
                 override fun onStatus(nextInfo: AiInfo) {
+                    if (nextInfo.bindingRequired) bindingEpoch.incrementAndGet()
                     scope.launch {
-                        info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
-                        // A status probe does not acknowledge the restored
-                        // transcript. Keep cached input disabled until its stream.
-                        if (!nextInfo.inputAvailable) connectionVerified = false
-                        error = nextInfo.reason.takeIf { it.isNotBlank() }
-                        loading = false
+                        streamMutex.withLock {
+                            if (nextInfo.bindingRequired) clearUnverifiedTranscript()
+                            info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
+                            // Only a verified transcript acknowledges the restored content.
+                            if (!nextInfo.inputAvailable) connectionVerified = false
+                            error = nextInfo.reason.takeIf { it.isNotBlank() }
+                            loading = false
+                        }
+                        if (nextInfo.bindingRequired) {
+                            withContext(Dispatchers.IO) { snapshotStore.remove(sessionId) }
+                        }
                     }
                 }
 
@@ -1379,6 +1407,12 @@ private fun AiConversationState.ConversationContent(
                 }
             } catch (failure: ApiException) {
                 error = failure.message
+                if (failure.code == "ai_binding_required") {
+                    streamMutex.withLock { clearUnverifiedTranscript() }
+                    withContext(Dispatchers.IO) { snapshotStore.remove(sessionId) }
+                    info = info?.copy(available = false, inputAvailable = false,
+                        bindingRequired = true, reason = failure.message.orEmpty())
+                }
                 if (failure.code == "session_not_attached" &&
                     System.currentTimeMillis() - lastRestoreAt > 5_000
                 ) {
@@ -1392,7 +1426,7 @@ private fun AiConversationState.ConversationContent(
                         pollTick++
                     }
                 }
-                if ((failure.status == 409 || failure.status == 404) && failure.code != "transcript_not_found") {
+                if ((failure.status == 409 || failure.status == 404) && failure.code !in setOf("transcript_not_found", "ai_binding_required")) {
                     info = null
                 }
             } catch (failure: Exception) {
@@ -1789,7 +1823,7 @@ private fun AiConversationState.ConversationContent(
 
                 unavailable != null && messages.isEmpty() -> Box(Modifier.fillMaxSize().padding(bottom = composerHeightDp)) {
                     ConversationNotice(
-                        title = if (info?.cli == "agy") "Antigravity 会话已连接" else "还没有可用的对话",
+                        title = if (info?.bindingRequired == true) "尚未关联 Codex 对话" else if (info?.cli == "agy") "Antigravity 会话已连接" else "还没有可用的对话",
                         message = unavailable,
                         cli = info?.cli.orEmpty(),
                     )

@@ -250,3 +250,11 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - `make fnos`：构建 fnOS `.fpk` 到 `dist/fnos/`
 - `make test`：运行后端 Go 测试与 Android 单元测试
 - `make clean-tmp` / `make clean`：清理临时目录或全部打包产物（永不触碰 `data/` 与 `.env`）
+
+### Codex 会话身份核验
+
+- Android 与 Web 均由服务端按终端 ID 核验记录身份，不按主机、Agent 类型或工作目录合并对话。
+- 记录身份只接受明确的 resume ID、当前前台进程实际打开的可写记录，或 Codex 日志中的唯一进程到 thread ID 关联。SQLite 始终以 `mode=ro` 打开，参数通过 `shellQuote` 传递。
+- 无文件描述符时，同时核验 PID 和 `/proc/<pid>/stat` 的启动标识，并排除进程启动前的日志；一个进程关联多份 thread 记录时不按时间选取。
+- 取消目录、记录数量、创建时间接近程度、最近更新时间等兜底。无法确认的旧进程需在对应终端以 `codex resume <会话ID>` 明确恢复；尚未写入身份记录的新进程可先从终端发送第一条消息。
+- 任务中心每次探测重新核验身份，不能跨进程沿用首次解析结果。未绑定时 WebSocket 返回 `bindingRequired`，HTTP 返回 `ai_binding_required`；Android 清除该终端的旧内容缓存和待处理旧帧，提示关联后再同步。

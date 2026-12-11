@@ -81,6 +81,21 @@ class AiConversationPresentationTest {
         ))
     }
 
+    @Test
+    fun activityWindowKeepsLatestAnswerAndOnlyTheRunningTurn() {
+        val messages = listOf(
+            AiMessage(id = "old-answer", role = "assistant"),
+            AiMessage(id = "latest-answer", role = "assistant"),
+        )
+        val activities = listOf(
+            AiActivity(id = "old", turnID = "turn-old", messageIDs = listOf("old-answer")),
+            AiActivity(id = "latest", turnID = "turn-latest", messageIDs = listOf("latest-answer")),
+            AiActivity(id = "live", turnID = "turn-live"),
+        )
+        assertEquals(listOf("latest", "live"), recentAiActivityWindow(messages, activities).map { it.id })
+        assertEquals(listOf("latest"), recentAiActivityWindow(messages, activities.dropLast(1)).map { it.id })
+    }
+
     private fun frame(vararg ids: String, generation: String = "source", catchingUp: Boolean = false) = AiStream(
         changed = true, generation = generation, messages = rows(*ids), catchingUp = catchingUp,
         record = "record", signature = ids.joinToString(),

@@ -43,7 +43,12 @@ class AiConversationEntryTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun cachedMessageSurvivesDelayedSessionVerificationAndLiveSnapshot() {
+    fun cachedMessageSurvivesDelayedSessionVerificationAndLiveSnapshot() = exerciseCachedEntry(false)
+
+    @Test
+    fun unboundCodexDiscardsCachedTranscriptAndAcceptsConfirmedStream() = exerciseCachedEntry(true)
+
+    private fun exerciseCachedEntry(bindingRequired: Boolean) {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val suffix = "ai-entry-test-${UUID.randomUUID()}"
         val cache = File(base.cacheDir, suffix).apply { mkdirs() }
@@ -62,7 +67,7 @@ class AiConversationEntryTest {
         val session = SessionRecord(id = "entry-session", hostId = "entry-host", name = "Entry", status = "attached")
         val cached = AiMessage(id = "cached", role = "assistant", content = "Cached reply must remain mounted")
         val live = AiMessage(id = "live", role = "assistant", content = "Fresh server reply")
-        val info = AiInfo(available = true, inputAvailable = true, cli = "claude", label = "Claude Code", directory = "/project")
+        val info = AiInfo(available = true, inputAvailable = true, cli = if (bindingRequired) "codex" else "claude", label = "CLI", directory = "/project")
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
                 request.path == "/api/sessions" -> {
@@ -114,12 +119,24 @@ class AiConversationEntryTest {
             compose.onNodeWithContentDescription("打开终端").assertExists()
             assertEquals("Verification must preserve the rendered cached node", before, messageNodeId(cached.content))
 
+            if (bindingRequired) {
+                socket.get().send("""{"type":"status","cli":"codex","available":false,"inputAvailable":false,"bindingRequired":true,"reason":"请关联当前 Codex 对话"}""")
+                compose.waitUntil(10_000) { messageNodeId(cached.content) == null }
+                compose.waitUntil(10_000) { messageNodeId("尚未关联 Codex 对话") != null }
+                compose.waitUntil(10_000) {
+                    AiConversationStore(cache, api.json, auth.serverUrl + "\u0000" + auth.lastUsername).load(session.id) == null
+                }
+            }
             val stream = AiStream(changed = true, replace = true, replaceScope = "all",
                 generation = "source", record = "record", signature = "fresh", cli = info.cli,
-                directory = info.directory, turnState = "idle", messages = listOf(cached, live))
+                directory = info.directory, turnState = "idle", messages = if (bindingRequired) listOf(live) else listOf(cached, live))
             socket.get().send("{\"type\":\"stream\"," + api.json.encodeToString(stream).drop(1))
             compose.waitUntil(10_000) { messageNodeId(live.content) != null }
-            assertEquals("Live updates must reuse unchanged cached message nodes", before, messageNodeId(cached.content))
+            if (bindingRequired) {
+                assertEquals("Unbound cache must not return after verification", null, messageNodeId(cached.content))
+            } else {
+                assertEquals("Live updates must reuse unchanged cached message nodes", before, messageNodeId(cached.content))
+            }
         } finally {
             metadata.countDown()
             socket.get()?.close(1000, "test complete")

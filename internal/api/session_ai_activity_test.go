@@ -98,7 +98,7 @@ func TestAIActivityCodexPublicOnlyAndFinalIdentity(t *testing.T) {
 	}
 }
 
-func TestAIActivityCodexBackfillsMissingTurnAndCommandStates(t *testing.T) {
+func TestAIActivityCodexBackfillsTurnsAndKeepsOnlyTheLatestCompletedTurn(t *testing.T) {
 	data := activityJSONL(
 		`{"type":"response_item","payload":{"type":"message","role":"user","id":"u1","content":[{"type":"input_text","text":"hello"}]}}`,
 		`{"timestamp":"a","type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"开始"}}`,
@@ -111,19 +111,13 @@ func TestAIActivityCodexBackfillsMissingTurnAndCommandStates(t *testing.T) {
 		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"done"}}`,
 	)
 	b := parseAITranscriptActivityBundle(data, "codex")
-	if len(b.Activities) != 5 {
+	if len(b.Activities) != 1 || b.Activities[0].TurnID != "codex:t2" ||
+		!reflect.DeepEqual(b.Activities[0].MessageIDs, []string{"codex:t2"}) {
 		t.Fatalf("activities=%+v", b.Activities)
 	}
-	for _, a := range b.Activities[:4] {
-		if a.TurnID != "codex:t1" {
-			t.Fatalf("unbound=%+v", a)
-		}
-	}
-	if b.Activities[4].TurnID != "codex:t2" || b.Activities[0].ID == b.Activities[4].ID {
-		t.Fatal("cross-turn dedup lost an activity")
-	}
-	if !strings.Contains(b.Activities[2].Text, "退出码 1") {
-		t.Fatalf("exit status=%+v", b.Activities)
+	if b.MessageTurns["codex:t1"] != "codex:t1" || b.MessagePhases["codex:t1"] != "final" ||
+		b.MessageTurns["codex:t2"] != "codex:t2" || b.MessagePhases["codex:t2"] != "final" {
+		t.Fatalf("turn backfill=%+v phases=%+v", b.MessageTurns, b.MessagePhases)
 	}
 }
 
@@ -232,7 +226,7 @@ func TestAIActivityClaudeSplitToolMessageAndLegacyAnswerAssociation(t *testing.T
 	}
 }
 
-func TestAIActivityBoundsMalformedRecordsAndDeterministicDedup(t *testing.T) {
+func TestAIActivityBoundsMalformedRecordsAndKeepsTheRunningTurn(t *testing.T) {
 	var data strings.Builder
 	data.WriteString("bad json\n")
 	data.WriteString(strings.Repeat("x", aiActivityMaxLine+1) + "\n")
@@ -242,7 +236,7 @@ func TestAIActivityBoundsMalformedRecordsAndDeterministicDedup(t *testing.T) {
 	}
 	first := parseAITranscriptActivityBundle([]byte(data.String()), "codex")
 	second := parseAITranscriptActivityBundle([]byte(data.String()), "codex")
-	if len(first.Activities) != aiActivityMaxItems || len(first.MessageTurns) > aiActivityMaxMessages || !reflect.DeepEqual(first, second) {
+	if len(first.Activities) != 1 || first.Activities[0].Text != "检查999" || len(first.MessageTurns) > aiActivityMaxMessages || !reflect.DeepEqual(first, second) {
 		t.Fatalf("bounds/determinism: activities=%d turns=%d", len(first.Activities), len(first.MessageTurns))
 	}
 	text := strings.Repeat("文", 3000)
@@ -256,6 +250,72 @@ func TestAIActivityBoundsMalformedRecordsAndDeterministicDedup(t *testing.T) {
 	}
 	if len(parseAITranscriptActivity([]byte(`{"type":"event_msg","payload":`), "codex")) != 0 {
 		t.Fatal("partial record parsed")
+	}
+}
+
+func TestAIActivityKeepsLatestFinalTurnAndTheRunningTurn(t *testing.T) {
+	data := activityJSONL(
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"old-one"}]}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done one"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"latest-one"}]}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"latest-two"}]}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"done two"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t3"}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"current-one"}]}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"current-two"}]}}`,
+	)
+	bundle := parseAITranscriptActivityBundle(data, "codex")
+	if len(bundle.Activities) != 4 {
+		t.Fatalf("activities=%+v", bundle.Activities)
+	}
+	for _, activity := range bundle.Activities[:2] {
+		if activity.TurnID != "codex:t2" || !reflect.DeepEqual(activity.MessageIDs, []string{"codex:t2"}) {
+			t.Fatalf("latest final activity=%+v", activity)
+		}
+	}
+	for _, activity := range bundle.Activities[2:] {
+		if activity.TurnID != "codex:t3" || len(activity.MessageIDs) != 0 {
+			t.Fatalf("running activity=%+v", activity)
+		}
+	}
+}
+
+func TestAIActivityWithoutRunningTurnKeepsOnlyTheLatestFinalTurn(t *testing.T) {
+	data := activityJSONL(
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"old"}]}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done one"}}`,
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"latest-one"}]}}`,
+		`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"latest-two"}]}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"done two"}}`,
+	)
+	bundle := parseAITranscriptActivityBundle(data, "codex")
+	if len(bundle.Activities) != 2 {
+		t.Fatalf("activities=%+v", bundle.Activities)
+	}
+	for _, activity := range bundle.Activities {
+		if activity.TurnID != "codex:t2" {
+			t.Fatalf("old turn retained=%+v", activity)
+		}
+	}
+}
+
+func TestAIActivityRecentTurnsAreNotCappedAtTheOldWindowSize(t *testing.T) {
+	lines := []string{`{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}`}
+	for i := 0; i < 200; i++ {
+		lines = append(lines, fmt.Sprintf(`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"latest-%d"}]}}`, i))
+	}
+	lines = append(lines, `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done one"}}`)
+	lines = append(lines, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}`)
+	for i := 0; i < 200; i++ {
+		lines = append(lines, fmt.Sprintf(`{"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"running-%d"}]}}`, i))
+	}
+	bundle := parseAITranscriptActivityBundle(activityJSONL(lines...), "codex")
+	if len(bundle.Activities) != 400 {
+		t.Fatalf("activity count=%d", len(bundle.Activities))
 	}
 }
 

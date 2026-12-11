@@ -342,7 +342,11 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
+			code := "transcript_not_found"
+			if errors.Is(err, errAITranscriptUnbound) {
+				code = "ai_binding_required"
+			}
+			writeError(w, http.StatusNotFound, code, err.Error())
 			return
 		}
 	}

@@ -1,5 +1,6 @@
 package app.jeex.terminal.feature.ai
 
+import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiMessage
 import app.jeex.terminal.core.model.AiStream
 
@@ -11,6 +12,20 @@ internal data class AiConversationStreamBatch(
     val sourceChanged: Boolean,
     val awaitingTranscript: Boolean = false,
 )
+
+/** Keep the latest completed answer and the one currently running turn. */
+internal fun recentAiActivityWindow(messages: List<AiMessage>, activities: List<AiActivity>): List<AiActivity> {
+    if (activities.isEmpty()) return activities
+    val latestAnswerId = messages.lastOrNull {
+        it.role.equals("assistant", ignoreCase = true) && it.id.isNotBlank() &&
+            !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX)
+    }?.id.orEmpty()
+    val lastLive = activities.lastOrNull { it.messageIDs.isEmpty() }
+    return activities.filter { activity ->
+        (lastLive != null && activity.messageIDs.isEmpty() && activity.turnID == lastLive.turnID) ||
+            (latestAnswerId.isNotEmpty() && latestAnswerId in activity.messageIDs)
+    }
+}
 
 /** Fold every frame in order. Dropping all but the last delta would lose text,
  * and a usage-only frame must not discard the preceding activities/messages. */

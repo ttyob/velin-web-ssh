@@ -192,3 +192,23 @@ func TestInteractionCancellationDoesNotRetryOrCloseTerminal(t *testing.T) {
 		t.Fatal("cancelled interaction altered terminal ownership")
 	}
 }
+
+func TestQueuedAIPromptUsesObservedInputGuardAndNeverAddsShellControls(t *testing.T) {
+	s, writer, observe := interactionFixture()
+	initial, _ := observe(context.Background())
+	payload := []byte("\x1b[200~first\nsecond\x1b[201~\r")
+	if n, err := s.writeObserved(context.Background(), initial.Fingerprint, true, payload, observe); err != nil || n != len(payload) {
+		t.Fatal(n, err)
+	}
+	if writer.String() != string(payload) {
+		t.Fatal("prompt bytes changed")
+	}
+	if _, err := s.writeObserved(context.Background(), initial.Fingerprint, true, payload, observe); !errors.Is(err, ErrInteractionStale) {
+		t.Fatal("intervening input not detected", err)
+	}
+	for _, text := range []string{"\x1b[201~exit\r", "bad\x00", ""} {
+		if _, err := s.WriteAIPromptObserved(context.Background(), initial.Fingerprint, text); !errors.Is(err, ErrInteractionInvalid) {
+			t.Fatal("terminal controls accepted", err)
+		}
+	}
+}

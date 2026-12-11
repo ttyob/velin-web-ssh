@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"
 	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/velin-web-ssh/internal/store"
 )
 
 // sessionAIConversation describes whether a live terminal currently has a
@@ -221,6 +222,19 @@ func (a *API) sessionAIConversationInterrupt(w http.ResponseWriter, r *http.Requ
 	cli, _ := detectAICLI(lines)
 	if err != nil || (cli != "codex" && cli != "claude" && cli != "agy") {
 		writeError(w, http.StatusConflict, "ai_cli_not_running", "当前会话没有运行受支持的 AI CLI")
+		return
+	}
+	if _, err := a.store.ChangeAIQueue(currentUser(r).ID, chi.URLParam(r, "id"), -1, func(q *store.AIQueue) error {
+		for _, task := range q.Tasks {
+			if task.Pending() {
+				q.Paused = true
+				q.Message = "任务已中断，队列已暂停"
+				break
+			}
+		}
+		return nil
+	}); err != nil {
+		writeError(w, 500, "ai_queue_pause_failed", "无法暂停待投递任务，请重试")
 		return
 	}
 	if _, err := live.WriteExternal(ctx, []byte("\x1b")); err != nil {

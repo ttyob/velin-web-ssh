@@ -39,11 +39,17 @@ func (a *API) initTelegram() {
 // StartIntegrations is called after binding the HTTP listener. Failed or
 // competing server instances never start a second Telegram update consumer.
 func (a *API) StartIntegrations() {
+	if a.aiQueue != nil {
+		a.aiQueue.start()
+	}
 	if a.telegram != nil {
 		a.telegram.Start()
 	}
 }
 func (a *API) Close() {
+	if a.aiQueue != nil {
+		a.aiQueue.stop()
+	}
 	if a.aiTasks != nil {
 		a.aiTasks.stop()
 	}

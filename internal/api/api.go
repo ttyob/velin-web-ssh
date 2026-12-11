@@ -59,6 +59,7 @@ type API struct {
 	sessionBridge     *sessionbridge.Module
 	telegram          *telegram.Module
 	aiTasks           *aiTaskCenter
+	aiQueue           *aiQueueDispatcher
 	forwards          *forward.Manager
 	agents            *agent.Manager
 	webProxies        *webProxyManager
@@ -146,6 +147,7 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 		}
 	}
 	a.aiTasks.start()
+	a.initAIQueueDispatcher()
 	a.initGitTasks()
 	a.restoreHostPortWebServices()
 	go a.commandTaskWorker()
@@ -179,6 +181,7 @@ func (a *API) Router() http.Handler {
 		a.registerMobileRoutes(r)
 		a.registerAIInteractionRoutes(r)
 		a.registerAITaskRoutes(r)
+		a.registerAIQueueRoutes(r)
 		a.registerQuickChatRoutes(r)
 		a.registerSessionBridgeRoutes(r)
 		a.registerTelegramRoutes(r)

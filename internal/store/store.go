@@ -292,6 +292,9 @@ INSERT OR IGNORE INTO system_settings(key,value_json) VALUES('quick_chat_multi_m
 	if err != nil {
 		return err
 	}
+	if err = s.initAIQueue(); err != nil {
+		return err
+	}
 	columns := []struct{ name, definition string }{
 		{"auth_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"initial_directory", "TEXT NOT NULL DEFAULT ''"}, {"connect_timeout", "INTEGER NOT NULL DEFAULT 12"},

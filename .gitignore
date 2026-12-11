@@ -12,6 +12,7 @@ clipboard/
 !/docs/session-agent-integration.md
 !/docs/independent-ai-chat.md
 !/docs/editor-project-search.md
+!/docs/server-ai-queue.md
 !/docs/telegram-bot-development.md
 web/node_modules/
 web/dist/

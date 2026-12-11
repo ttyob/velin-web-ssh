@@ -47,21 +47,22 @@ const (
 )
 
 type aiTaskSnapshot struct {
-	SessionID    string    `json:"sessionID"`
-	Name         string    `json:"name,omitempty"`
-	HostID       string    `json:"hostID,omitempty"`
-	HostName     string    `json:"hostName,omitempty"`
-	CLI          string    `json:"cli,omitempty"`
-	Label        string    `json:"label,omitempty"`
-	Directory    string    `json:"directory,omitempty"`
-	State        string    `json:"state"`
-	PendingTitle string    `json:"pendingTitle,omitempty"`
-	LastMessage  string    `json:"lastMessage,omitempty"`
-	TurnStarted  time.Time `json:"turnStarted,omitempty"`
-	LastSeconds  int64     `json:"lastTurnSeconds,omitempty"`
-	UpdatedAt    time.Time `json:"updatedAt"`
-	Detail       string    `json:"detail,omitempty"`
-	Notify       bool      `json:"notifyTelegram"`
+	TranscriptSignature string    `json:"-"`
+	SessionID           string    `json:"sessionID"`
+	Name                string    `json:"name,omitempty"`
+	HostID              string    `json:"hostID,omitempty"`
+	HostName            string    `json:"hostName,omitempty"`
+	CLI                 string    `json:"cli,omitempty"`
+	Label               string    `json:"label,omitempty"`
+	Directory           string    `json:"directory,omitempty"`
+	State               string    `json:"state"`
+	PendingTitle        string    `json:"pendingTitle,omitempty"`
+	LastMessage         string    `json:"lastMessage,omitempty"`
+	TurnStarted         time.Time `json:"turnStarted,omitempty"`
+	LastSeconds         int64     `json:"lastTurnSeconds,omitempty"`
+	UpdatedAt           time.Time `json:"updatedAt"`
+	Detail              string    `json:"detail,omitempty"`
+	Notify              bool      `json:"notifyTelegram"`
 }
 
 type aiTaskEvent struct {
@@ -617,6 +618,7 @@ func (c *aiTaskCenter) probeWatch(ctx context.Context, watch *aiTaskWatch) aiTas
 		return snapshot
 	}
 	probe.record = filepath.Base(transcriptPath)
+	snapshot.TranscriptSignature = transcriptSignature(messages)
 	snapshot.LastMessage = aiTaskLastMessage(messages)
 	if turn == aiTurnRunning {
 		snapshot.State = aiTaskStateRunning

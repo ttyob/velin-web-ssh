@@ -154,6 +154,23 @@ func (s *Session) writeInteraction(ctx context.Context, fingerprint, action, tex
 	if err != nil {
 		return 0, err
 	}
+	return s.writeObserved(ctx, fingerprint, action == "text", data, observe)
+}
+
+// WriteAIPromptObserved rechecks the foreground, screen and intervening user
+// input inside the input lock before submitting a queued, possibly multiline prompt.
+func (s *Session) WriteAIPromptObserved(ctx context.Context, fingerprint, text string) (int, error) {
+	if strings.TrimSpace(text) == "" || len(text) > 48<<10 || !utf8.ValidString(text) {
+		return 0, ErrInteractionInvalid
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return 0, ErrInteractionInvalid
+		}
+	}
+	return s.writeObserved(ctx, fingerprint, true, []byte("\x1b[200~"+text+"\x1b[201~\r"), s.ObserveInteraction)
+}
+func (s *Session) writeObserved(ctx context.Context, fingerprint string, requiresPaste bool, data []byte, observe func(context.Context) (InteractionObservation, error)) (int, error) {
 	if len(fingerprint) != 64 {
 		return 0, ErrInteractionStale
 	}
@@ -182,7 +199,7 @@ func (s *Session) writeInteraction(ctx context.Context, fingerprint, action, tex
 		s.mu.RLock()
 		writer, closed := s.stdin, s.closed
 		raw, _ := s.buffer.Bytes()
-		paste := action != "text" || bridgePasteEnabled(raw)
+		paste := !requiresPaste || bridgePasteEnabled(raw)
 		s.mu.RUnlock()
 		if closed || writer == nil {
 			done <- result{err: ErrInteractionStale}

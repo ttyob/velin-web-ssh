@@ -64,6 +64,7 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 
 private val aiEffortOrder = listOf("low", "medium", "high", "xhigh", "max", "ultra")
+private val aiCompactVendorWords = setOf("gemini", "claude", "codex", "openai", "anthropic")
 
 internal fun aiEffortLabel(level: String): String = when (level) {
     "low" -> "低"
@@ -90,8 +91,10 @@ private val aiDateStampRegex = Regex("""(?:^|[\s._-])20\d{2}(?:[-.]?\d{2}){2}(?=
 
 /**
  * Splits a model display label into a compact model name and an optional
- * reasoning-effort tag so the composer chip can ellipsize long model names
- * without ever hiding the effort level.
+ * reasoning-effort tag so the composer chip can marquee long model names
+ * without ever hiding the effort level. Provider prefixes, date stamps and
+ * parenthetical notes are removed; vendor words and generation numbers stay
+ * readable ("gpt-5.6-luna" -> "GPT-5.6 Luna").
  */
 internal fun aiCompactModelParts(label: String): AiCompactModelParts {
     if (label.isBlank()) return AiCompactModelParts(name = label)
@@ -105,23 +108,21 @@ internal fun aiCompactModelParts(label: String): AiCompactModelParts {
         .ifBlank { rawBase }
     val tokens = cleanedBase.split(' ').filter { it.isNotBlank() }
     var start = 0
-    val vendor = tokens.firstOrNull()?.lowercase().orEmpty()
-    if (tokens.size >= 2 &&
-        (vendor in setOf("gemini", "claude", "codex", "openai", "anthropic") || vendor.startsWith("gpt"))
-    ) {
-        start = 1
-    }
-    if (start < tokens.size - 1 && tokens[start].all { it.isDigit() || it == '.' }) {
-        start += 1
+    if (tokens.size >= 2) {
+        val vendor = tokens[0].lowercase()
+        val gptFamily = vendor == "gpt" || vendor.startsWith("gpt-") || vendor.startsWith("gpt.")
+        // Keep the vendor when a generation number follows, otherwise
+        // "Gemini 4 Neon" would read as "4 Neon".
+        if (!gptFamily && vendor in aiCompactVendorWords && tokens[1].firstOrNull()?.isDigit() != true) start = 1
     }
     val compact = tokens.drop(start).joinToString(" ").ifBlank { cleanedBase }
     return AiCompactModelParts(name = compact, effort = tail)
 }
 
 /**
- * Keeps the composer chip narrow: the vendor word, provider prefix, date stamp,
- * parenthetical notes and generation number are dropped ("Gemini 4 Neon" -> "Neon"),
- * while the reasoning tag stays visible.
+ * Keeps the composer chip readable: provider prefixes, date stamps and
+ * parenthetical notes are dropped, while vendor words, generation numbers and
+ * the raw reasoning tag stay visible ("Gemini 4 Neon · high").
  */
 internal fun aiCompactModelLabel(label: String): String {
     val parts = aiCompactModelParts(label)
@@ -134,7 +135,7 @@ internal fun aiModelShortLabel(controls: AiControls): String {
         ?: aiModelDisplayName(controls.model).takeIf { it.isNotBlank() }
         ?: return "选择模型"
     val effort = controls.effort.takeIf { it.isNotBlank() }
-    return if (effort == null) label else label + " · " + aiEffortLabel(effort)
+    return if (effort == null) label else label + " · " + effort
 }
 
 /**
@@ -199,7 +200,7 @@ internal fun aiModelDisplayName(id: String, choices: List<AiModelChoice> = empty
         ?: choices.firstOrNull { it.id == base }
             ?.let { aiModelNiceName(it.id, it.name) }?.takeIf { it.isNotBlank() }
     val label = known ?: prettifyAiModelId(base)
-    return if (effort.isEmpty()) label else label + " · " + aiEffortLabel(effort)
+    return if (effort.isEmpty()) label else label + " · " + effort
 }
 
 private fun trimNumber(value: Double): String {

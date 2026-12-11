@@ -10,6 +10,71 @@ export interface QuickChatSummary { id: string; title: string; model: string; re
 export interface QuickChatList { chats: QuickChatSummary[]; configured: boolean; defaultModel: string }
 export interface QuickChatState { chat: QuickConversation; configured: boolean; defaultModel: string; busy: boolean }
 
+const modelParenNote = /\s*[([（【][^)\]）】]*[)\]）】]/g;
+const modelDateStamp = /(?:^|[\s._-])20\d{2}(?:[-.]?\d{2}){2}(?=$|[\s._-])/g;
+const modelEffortSuffixes = ['ultra', 'xhigh', 'high', 'medium', 'low', 'max'];
+const modelVendorWords = new Set(['gemini', 'claude', 'codex', 'openai', 'anthropic']);
+
+function modelTitleToken(token: string): string {
+  if (/^gpt$/i.test(token)) return 'GPT';
+  if (/^ai$/i.test(token)) return 'AI';
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+function prettifyModelSlug(value: string): string {
+  const slug = value.slice(value.lastIndexOf('/') + 1);
+  const tokens = slug.split(/[-_\s]+/).filter(Boolean);
+  if (!tokens.length) return value;
+  const parts: string[] = [];
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (/^\d+$/.test(token)) {
+      const numbers = [token];
+      let next = index + 1;
+      while (next < tokens.length && /^\d+$/.test(tokens[next])) { numbers.push(tokens[next]); next += 1; }
+      parts.push(numbers.join('.'));
+      index = next;
+      continue;
+    }
+    parts.push(modelTitleToken(token));
+    index += 1;
+  }
+  if (parts.length >= 2 && parts[0] === 'GPT' && /^\d/.test(parts[1])) return `GPT-${parts.slice(1).join(' ')}`;
+  return parts.join(' ');
+}
+
+function compactModelName(value: string): string {
+  const slash = value.lastIndexOf('/');
+  let name = (slash >= 0 ? value.slice(slash + 1) : value)
+    .replace(modelParenNote, ' ')
+    .replace(modelDateStamp, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let tokens = name.split(' ').filter(Boolean);
+  if (tokens.length > 1) {
+    const vendor = tokens[0].toLowerCase();
+    const gptFamily = vendor === 'gpt' || vendor.startsWith('gpt-') || vendor.startsWith('gpt.');
+    // Keep the vendor when generations stay visible, otherwise "Gemini 4 Neon" reads as "4 Neon".
+    if (!gptFamily && modelVendorWords.has(vendor) && !/^\d/.test(tokens[1])) tokens = tokens.slice(1);
+  }
+  return tokens.join(' ') || name;
+}
+
+export function modelEffortSuffix(id: string): string {
+  const lower = id.toLowerCase();
+  return modelEffortSuffixes.find(level => lower.endsWith(`-${level}`)) || '';
+}
+
+export function modelCompactLabel(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return '';
+  const effort = modelEffortSuffix(trimmed);
+  const base = effort ? trimmed.slice(0, -(effort.length + 1)) : trimmed;
+  const label = compactModelName(prettifyModelSlug(base));
+  return effort ? `${label} · ${effort}` : label;
+}
+
 export async function streamQuickChat(chatID: string, body: unknown, signal: AbortSignal, event: (name: string, value: any) => void) {
   const response = await fetch(`/api/ai/chats/${encodeURIComponent(chatID)}/stream`, {
     method: 'POST', credentials: 'same-origin', signal,

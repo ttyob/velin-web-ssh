@@ -22,6 +22,7 @@ data class SessionsUiState(
     val hosts: List<Host> = emptyList(),
     val busySessionId: String? = null,
     val creating: Boolean = false,
+    val localTerminal: app.jeex.terminal.core.model.LocalTerminalInfo? = null,
     val signedOut: Boolean = false,
 )
 
@@ -43,12 +44,14 @@ class SessionsViewModel(private val repository: SessionRepository) : ViewModel()
             }
             try {
                 val (sessions, hosts) = repository.load()
+                val localTerminal = repository.localInfo()
                 _state.update {
                     it.copy(
                         loading = false,
                         refreshing = false,
                         sessions = sessions,
                         hosts = hosts,
+                        localTerminal = localTerminal,
                         error = null,
                     )
                 }

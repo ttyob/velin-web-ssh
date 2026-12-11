@@ -145,7 +145,8 @@ private enum class SettingsPage(val title: String) {
     Terminal("终端显示"),
     Monitor("AI 后台监控"),
     Security("启动安全校验"),
-    Update("软件更新"),
+    Update("客户端更新"),
+    ServerUpdate("服务端更新"),
     About("关于"),
 }
 
@@ -490,12 +491,20 @@ fun SettingsScreen(
                         SettingsListRow(
                             icon = Icons.Rounded.SystemUpdate,
                             iconBg = Color(0xFF3B82F6),
-                            title = "软件更新",
+                            title = "客户端更新",
                             value = when {
                                 updateInfo?.hasUpdate == true -> "发现 v${updateInfo!!.latestVersion}"
                                 else -> "v${BuildConfig.VERSION_NAME}"
                             },
                             onClick = { page = SettingsPage.Update },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.Dns,
+                            iconBg = Color(0xFF10B981),
+                            title = "服务端更新",
+                            value = "检查 / 升级",
+                            onClick = { page = SettingsPage.ServerUpdate },
                         )
                         InsetRowDivider()
                         SettingsListRow(
@@ -1135,6 +1144,10 @@ fun SettingsScreen(
                             onClick = { showDevicesSheet = true },
                         )
                     }
+                }
+
+                SettingsPage.ServerUpdate -> {
+                    ServerUpdatePage(api = api, serverUrl = auth.serverUrl)
                 }
 
                 SettingsPage.Update -> {

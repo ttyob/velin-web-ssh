@@ -7,7 +7,7 @@ import org.junit.Test
 class AiModelLabelTest {
     @Test
     fun slugWithEffortBecomesProductName() {
-        assertEquals("Gemini 4 Neon · 高", aiModelDisplayName("gemini-4-neon-high"))
+        assertEquals("Gemini 4 Neon · high", aiModelDisplayName("gemini-4-neon-high"))
         assertEquals("Claude Sonnet 5.5", aiModelDisplayName("claude-sonnet-5-5"))
     }
 
@@ -22,13 +22,13 @@ class AiModelLabelTest {
         val choices = listOf(
             AiModelChoice(id = "gemini-4-carbon", name = "Gemini 4 Carbon"),
         )
-        assertEquals("Gemini 4 Carbon · 高", aiModelDisplayName("gemini-4-carbon-high", choices))
+        assertEquals("Gemini 4 Carbon · high", aiModelDisplayName("gemini-4-carbon-high", choices))
     }
 
     @Test
-    fun composerChipDropsVendorAndGeneration() {
-        assertEquals("Neon · 高", aiCompactModelLabel("Gemini 4 Neon · 高"))
-        assertEquals("Luna · 最大", aiCompactModelLabel("GPT-5.6 Luna · 最大"))
+    fun composerChipKeepsVendorAndGeneration() {
+        assertEquals("Gemini 4 Neon · high", aiCompactModelLabel("Gemini 4 Neon · high"))
+        assertEquals("GPT-5.6 Luna · max", aiCompactModelLabel("GPT-5.6 Luna · max"))
         assertEquals("Orchestrator", aiCompactModelLabel("Orchestrator"))
     }
 
@@ -41,12 +41,16 @@ class AiModelLabelTest {
     @Test
     fun compactPartsStripProviderDatesNotesAndKeepEffortSeparate() {
         assertEquals(
-            AiCompactModelParts(name = "Sonnet 4.5", effort = "高"),
-            aiCompactModelParts("openrouter/anthropic/Claude Sonnet 4.5 20250929 (Preview) · 高"),
+            AiCompactModelParts(name = "Sonnet 4.5", effort = "high"),
+            aiCompactModelParts("openrouter/anthropic/Claude Sonnet 4.5 20250929 (Preview) · high"),
         )
         assertEquals(
-            AiCompactModelParts(name = "DeepSeek Reasoner", effort = "最大"),
-            aiCompactModelParts("deepseek/DeepSeek Reasoner 2025-05-28 [1M] · 最大"),
+            AiCompactModelParts(name = "DeepSeek Reasoner", effort = "max"),
+            aiCompactModelParts("deepseek/DeepSeek Reasoner 2025-05-28 [1M] · max"),
+        )
+        assertEquals(
+            AiCompactModelParts(name = "Gemini 4 Neon", effort = "xhigh"),
+            aiCompactModelParts("agy-cli/Gemini 4 Neon · xhigh"),
         )
     }
 }

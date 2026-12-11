@@ -90,9 +90,25 @@
 .qa-input-row textarea { min-width: 0; flex: 1; width: 100%; min-height: 36px; max-height: 180px; border: 0; outline: 0; resize: none; padding: 7px 4px; background: transparent; color: var(--text); font: inherit; line-height: 1.55; font-size: 15px; scrollbar-width: thin; }
 .qa-input-row textarea::placeholder { color: var(--qa-secondary); }
 .qa-input-options { display: flex; align-items: center; flex-shrink: 0; gap: 5px; }
-.qa-input-options select { border: 0; border-radius: 6px; background: transparent; color: var(--qa-secondary); font-family: inherit; font-size: 12px; padding: 5px 1px; max-width: 145px; cursor: pointer; text-overflow: ellipsis; }
+.qa-input-options select { border: 0; border-radius: 6px; background: transparent; color: var(--qa-secondary); font-family: inherit; font-size: 12px; padding: 5px 1px; max-width: 190px; cursor: pointer; text-overflow: ellipsis; }
 .qa-input-options select[aria-label='推理强度'] { max-width: 88px; }
 .qa-input-options option { background: var(--qa-bg); color: var(--text); }
+.qa-model-picker { position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 190px; height: 26px; overflow: hidden; color: var(--qa-secondary); border-radius: 6px; cursor: pointer; }
+.qa-model-picker select { appearance: none; -webkit-appearance: none; flex: 0 1 auto; width: auto; min-width: 0; max-width: 190px; padding: 5px 19px 5px 1px; color: transparent; text-overflow: clip; }
+.qa-model-picker:has(select:focus-visible) { outline: 2px solid var(--accent, #7bafff); outline-offset: 2px; }
+.qa-model-picker select:focus-visible { outline: 0; }
+.qa-model-picker select option { color: var(--text); background: var(--qa-bg); }
+.qa-model-picker:has(select:disabled) { opacity: .5; cursor: default; }
+.qa-model-echo { position: absolute; inset: 0 19px 0 1px; display: flex; align-items: center; overflow: hidden; pointer-events: none; container-type: inline-size; }
+.qa-model-echo-track { display: block; white-space: nowrap; font-size: 12px; line-height: 1; }
+.qa-model-chevron { position: absolute; right: 1px; top: 50%; transform: translateY(-50%); opacity: .75; pointer-events: none; }
+.qa-model-echo.scrolling .qa-model-echo-track { animation: qa-model-marquee 8s ease-in-out infinite; }
+.qa-model-picker:hover .qa-model-echo-track { animation-play-state: paused; }
+@keyframes qa-model-marquee {
+  0%, 12% { transform: translateX(0); }
+  50%, 64% { transform: translateX(min(0px, calc(100cqw - 100%))); }
+  100% { transform: translateX(0); }
+}
 .quick-ai .qa-send { display: flex; align-items: center; justify-content: center; background: var(--accent, #699fff); color: var(--bg); border: 0; width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; margin-left: 3px; }
 .quick-ai .qa-send:disabled { background: color-mix(in srgb, var(--text) 14%, transparent); color: var(--qa-secondary); opacity: .65; }
 .qa-send.qa-stop { background: var(--text); color: var(--qa-bg); }
@@ -153,6 +169,8 @@
   .qa-input-options { width: 100%; padding-left: 34px; justify-content: flex-end; }
   .qa-input-options select { margin-right: auto; max-width: 160px; }
   .qa-input-options select[aria-label='推理强度'] { margin-right: 3px; }
+  .qa-model-picker { margin-right: auto; }
+  .qa-model-picker, .qa-model-picker select { max-width: 180px; }
   .qa-messages { padding: 18px 18px 28px; }
   .quick-ai-message { font-size: 14px; line-height: 1.8; }
   .quick-ai-message.user { max-width: 90%; }
@@ -161,4 +179,8 @@
   .qa-suggestions button { font-size: 12px; padding: 10px 4px; }
   .qa-images img { max-width: 170px; }
 }
-@media (prefers-reduced-motion: reduce) { .quick-ai, .qa-sidebar { transition: none; }.qa-typing i, .qa-running-dot { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .quick-ai, .qa-sidebar { transition: none; }.qa-typing i, .qa-running-dot, .qa-model-picker .qa-model-echo-track { animation: none; } }
+@media (forced-colors: active) {
+  .qa-model-picker select { color: CanvasText; }
+  .qa-model-echo, .qa-model-chevron { display: none; }
+}

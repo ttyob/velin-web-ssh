@@ -250,6 +250,8 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/ssh-key", a.sshKeyStatus)
 		r.Post("/api/ssh-key/generate", a.generateSSHKey)
 		r.Get("/api/sessions", a.sessions)
+		r.Get("/api/local-terminal", a.localTerminalInfo)
+		r.Post("/api/local-terminal", a.createLocalTerminal)
 		r.Post("/api/sessions", a.createSession)
 		r.Post("/api/sessions/cleanup", a.cleanupSessions)
 		r.Post("/api/sessions/{id}/restore", a.restoreSession)
@@ -2297,6 +2299,10 @@ func (a *API) terminalWS(w http.ResponseWriter, r *http.Request) {
 	s, err := a.terminals.Get(u.ID, id)
 	if err != nil {
 		writeError(w, 409, "session_not_attached", "请先恢复会话")
+		return
+	}
+	if s.Meta().HostID == terminal.LocalHostID && u.Role != "admin" {
+		writeError(w, http.StatusForbidden, "forbidden", "本地终端仅供管理员使用")
 		return
 	}
 	up := websocket.Upgrader{CheckOrigin: sameOrigin, ReadBufferSize: 4096, WriteBufferSize: 32768}

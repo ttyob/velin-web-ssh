@@ -9,6 +9,7 @@ await import('./modified-lines.mjs')
 await import('./terminal-selection-unit.mjs')
 await import('./git-trace.mjs')
 await import('./git-commit-workflow.mjs')
+await import('./model-label-unit.mjs')
 
 async function loadModule(path) {
   const source = await readFile(path, 'utf8')

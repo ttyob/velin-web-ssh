@@ -1,0 +1,96 @@
+package app.jeex.terminal.feature.ai
+
+import app.jeex.terminal.core.model.AiMessage
+import app.jeex.terminal.core.model.AiStream
+
+internal data class AiConversationStreamBatch(
+    val stream: AiStream,
+    val history: AiConversationHistory,
+    val transcript: AiTranscriptMerge?,
+    val reset: Boolean,
+    val sourceChanged: Boolean,
+    val awaitingTranscript: Boolean = false,
+)
+
+/** Fold every frame in order. Dropping all but the last delta would lose text,
+ * and a usage-only frame must not discard the preceding activities/messages. */
+internal fun prepareAiConversationStreamBatch(
+    messages: List<AiMessage>,
+    history: AiConversationHistory,
+    incomingFrames: List<AiStream>,
+): AiConversationStreamBatch {
+    require(incomingFrames.isNotEmpty())
+    // A detected CLI may not have a readable resume record yet. Its pending
+    // response is not an authoritative empty transcript or a source change.
+    val frames = incomingFrames.filterNot {
+        it.pending && it.generation.isBlank() && it.messages.isEmpty()
+    }
+    if (frames.isEmpty()) return AiConversationStreamBatch(
+        stream = incomingFrames.last(), history = history, transcript = null,
+        reset = false, sourceChanged = false, awaitingTranscript = true,
+    )
+    var nextHistory = history
+    var transcript: AiTranscriptMerge? = null
+    var activity = frames.first().activity
+    var usage = frames.first().usage
+    var reset = false
+    var sourceChanged = false
+    for (frame in frames) {
+        val replaces = frame.replacesAll(nextHistory.generation)
+        if (frame.generation != nextHistory.generation) {
+            sourceChanged = true
+            activity = null
+            usage = null
+        }
+        if (frame.changed || replaces) {
+            transcript = mergeAiTranscript(transcript?.messages ?: messages, frame, nextHistory.generation)
+        }
+        reset = reset || replaces
+        frame.activity?.let { activity = it }
+        frame.usage?.let { usage = it }
+        nextHistory = nextHistory.afterStream(frame)
+    }
+    return AiConversationStreamBatch(
+        stream = frames.last().copy(activity = activity, usage = usage),
+        history = nextHistory, transcript = transcript, reset = reset, sourceChanged = sourceChanged,
+    )
+}
+
+internal data class AiConversationScrollTarget(val index: Int, val offset: Int = 0)
+
+/** Resolve just before publication, after background work, so a reader's latest
+ * position wins. Requesting this target with the data update uses one measure. */
+internal fun aiConversationRefreshTarget(
+    previous: List<AiMessage>,
+    next: List<AiMessage>,
+    firstVisibleIndex: Int,
+    firstVisibleOffset: Int,
+    following: Boolean,
+    scrolling: Boolean,
+    sourceChanged: Boolean,
+    liveRows: Int,
+    previousLiveRows: Int = 0,
+): AiConversationScrollTarget? {
+    if (scrolling || next.size + liveRows == 0) return null
+    if (following) return AiConversationScrollTarget(next.size + liveRows - 1, 100_000)
+    if (sourceChanged) return AiConversationScrollTarget(0)
+    if (previousLiveRows > 0 && liveRows > 0 && firstVisibleIndex == previous.size) {
+        return AiConversationScrollTarget(next.size, firstVisibleOffset.coerceAtLeast(0))
+    }
+    val anchor = previous.getOrNull(firstVisibleIndex)
+    val index = anchor?.let { row -> next.indexOfFirst { it.id == row.id } } ?: -1
+    if (index >= 0) return AiConversationScrollTarget(index, firstVisibleOffset.coerceAtLeast(0))
+    // If an authoritative correction removed the visible row, retain its nearest
+    // surviving neighbour instead of jumping to the end of the transcript.
+    val indices = next.withIndex().associate { it.value.id to it.index }
+    previous.drop(firstVisibleIndex.coerceAtLeast(0)).firstNotNullOfOrNull { indices[it.id] }
+        ?.let { return AiConversationScrollTarget(it) }
+    previous.take(firstVisibleIndex.coerceAtLeast(0)).asReversed()
+        .firstNotNullOfOrNull { indices[it.id] }
+        ?.let { return AiConversationScrollTarget(it) }
+    return AiConversationScrollTarget(firstVisibleIndex.coerceIn(0, next.size + liveRows - 1))
+}
+
+/** A restored answer must not briefly use the previous version's typing cursor. */
+internal fun aiMessageShownContent(content: String, visibleChars: Int, animate: Boolean): String =
+    if (animate) content.take(visibleChars.coerceIn(0, content.length)) else content

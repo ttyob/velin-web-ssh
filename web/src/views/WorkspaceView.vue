@@ -1646,7 +1646,7 @@ async function terminatePane(leafID: string) {
   }
   try {
     await ElMessageBox.confirm(
-      `终止将结束 ${session.name} 的${session.sessionMode === "normal" ? "普通 SSH 会话" : "远程 tmux 会话"}及其中任务。`,
+      `终止将结束 ${session.name} 的${session.hostID === "local" ? "本地终端进程" : session.sessionMode === "normal" ? "普通 SSH 会话" : "远程 tmux 会话"}及其中任务。`,
       "关闭分屏",
       {
         confirmButtonText: "终止并关闭",
@@ -1997,8 +1997,8 @@ async function closeTab(tabID: string) {
   try {
     const detail =
       running.length === 1
-        ? `${running[0].name} 的${running[0].sessionMode === "normal" ? "普通 SSH 会话" : "远程 tmux 会话"}及其中任务`
-        : `该标签内 ${running.length} 个远程会话及其中任务`;
+        ? `${running[0].name} 的${running[0].hostID === "local" ? "本地终端进程" : running[0].sessionMode === "normal" ? "普通 SSH 会话" : "远程 tmux 会话"}及其中任务`
+        : `该标签内 ${running.length} 个终端会话及其中任务`;
     await ElMessageBox.confirm(`终止将结束${detail}。`, "关闭终端标签", {
       confirmButtonText: "全部终止并关闭",
       cancelButtonText: "全部移到后台",
@@ -2529,10 +2529,32 @@ function credentialSaved(credential: Credential) {
 function credentialDeleted(id: string) {
   credentials.value = credentials.value.filter((item) => item.id !== id);
 }
+const localTerminalInfo = ref<{ available: boolean; platform: string; shell: string; container: boolean; reason?: string }>();
+const creatingLocalTerminal = ref(false);
+async function createLocalTerminal() {
+  if (creatingLocalTerminal.value) return;
+  creatingLocalTerminal.value = true;
+  try {
+    const session = await api<TerminalSession>("/api/local-terminal", { method: "POST", body: json({}) });
+    sessions.value.unshift(session);
+    const tree = leaf(session.id);
+    layout.trees![session.id] = tree;
+    layout.focused![session.id] = tree.id;
+    layout.tabs.push(session.id);
+    activate(session.id);
+    newTabDialog.value = false;
+    scheduleSave();
+  } catch (error) { ElMessage.error(error instanceof Error ? error.message : "创建本地终端失败"); }
+  finally { creatingLocalTerminal.value = false; }
+}
 function openNewTabDialog() {
   newTabMode.value = "choice";
   newTabHostID.value = "";
   newTabDialog.value = true;
+  localTerminalInfo.value = undefined;
+  if (auth.user?.role === "admin") {
+    void api<typeof localTerminalInfo.value>("/api/local-terminal").then(info => { localTerminalInfo.value = info; }).catch(() => {});
+  }
 }
 function chooseQuickConnect() {
   newTabDialog.value = false;
@@ -3754,6 +3776,11 @@ onBeforeUnmount(() => {
       append-to-body
     >
       <div v-if="newTabMode === 'choice'" class="new-tab-choices">
+        <button v-if="localTerminalInfo?.available" :disabled="creatingLocalTerminal" @click="createLocalTerminal">
+          <TerminalSquare :size="22" />
+          <span><strong>{{ creatingLocalTerminal ? '正在创建…' : '本地终端' }}</strong><small>{{ localTerminalInfo.container ? 'Jeex 容器内' : 'Jeex 所在机器' }} · {{ localTerminalInfo.platform }} · {{ localTerminalInfo.shell }}</small></span>
+          <ChevronRight :size="16" />
+        </button>
         <button @click="chooseQuickConnect">
           <TerminalSquare :size="22" />
           <span><strong>快速连接</strong><small>输入新的 SSH 地址</small></span>
@@ -3863,7 +3890,7 @@ onBeforeUnmount(() => {
             <strong>{{ session.name }}</strong
             ><small
               >{{ session.status }} ·
-              {{ session.sessionMode === "normal" ? "普通 SSH" : "tmux"
+              {{ session.hostID === "local" ? "本地" : session.sessionMode === "normal" ? "普通 SSH" : "tmux"
               }}<template v-if="sessionHost(session)">
                 · {{ sessionHost(session)?.name }} ·
                 {{ sessionHost(session)?.address }}</template

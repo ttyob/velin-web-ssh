@@ -133,6 +133,7 @@ type Session struct {
 	gridVersion           uint64
 	sshClient             *ssh.Client
 	sshSession            *ssh.Session
+	local                 localProcess
 	commandRunner         *commandRunner
 	stdin                 io.WriteCloser
 	subs                  map[string]*terminalSubscriber
@@ -320,7 +321,11 @@ func (m *Manager) CloseAll() {
 	}
 	m.mu.RUnlock()
 	for _, session := range sessions {
-		session.close("background", "service operation")
+		if session.Meta().HostID == LocalHostID {
+			session.close("ended", "service operation")
+		} else {
+			session.close("background", "service operation")
+		}
 	}
 }
 
@@ -400,6 +405,10 @@ func (m *Manager) Restore(ctx context.Context, userID, id, secret, passphrase, t
 	}
 	if meta.Status == "ended" {
 		return nil, errors.New("terminal session has ended")
+	}
+	if meta.HostID == LocalHostID {
+		_ = m.store.UpdateTerminalStatus(userID, id, "ended", errLocalSessionEnded.Error())
+		return nil, errLocalSessionEnded
 	}
 	if meta.SessionMode == "normal" {
 		_ = m.store.UpdateTerminalStatus(userID, id, "ended", ErrNormalSessionEnded.Error())
@@ -539,6 +548,9 @@ func (m *Manager) Terminate(ctx context.Context, userID, id string, secret, pass
 }
 
 func (m *Manager) terminateRemote(ctx context.Context, meta store.TerminalSession, s *Session, secret, passphrase string) error {
+	if meta.HostID == LocalHostID {
+		return nil
+	}
 	if s != nil {
 		return s.killRemote(ctx)
 	}
@@ -1983,6 +1995,9 @@ func (s *Session) SetTerminalColors(clientID, foreground, background string) err
 	s.mu.RLock()
 	client, meta, closed := s.sshClient, s.meta, s.closed
 	s.mu.RUnlock()
+	if !closed && meta.HostID == LocalHostID {
+		return nil
+	}
 	if closed || client == nil {
 		return errors.New("terminal not attached")
 	}
@@ -2011,16 +2026,22 @@ func (s *Session) Resize(clientID string, rows, cols int) error {
 	s.broadcastMu.Lock()
 	defer s.broadcastMu.Unlock()
 	s.mu.RLock()
-	ss := s.sshSession
+	ss, local, closed := s.sshSession, s.local, s.closed
 	sameSize := s.gridRows == rows && s.gridCols == cols
 	s.mu.RUnlock()
-	if ss == nil {
+	if closed || (ss == nil && local == nil) {
 		return errors.New("terminal not attached")
 	}
 	if sameSize {
 		return nil
 	}
-	if err := ss.WindowChange(rows, cols); err != nil {
+	var resizeErr error
+	if ss != nil {
+		resizeErr = ss.WindowChange(rows, cols)
+	} else {
+		resizeErr = local.Resize(rows, cols)
+	}
+	if err := resizeErr; err != nil {
 		return err
 	}
 	s.mu.Lock()

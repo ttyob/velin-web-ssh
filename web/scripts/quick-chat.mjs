@@ -14,7 +14,7 @@ const requests = [];
 const provider = createServer(async (req, res) => {
   if (req.url === '/v1/models') {
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ data: [{ id: 'test-model' }, { id: 'vision-model', reasoning_efforts: ['low', 'high'] }] })); return;
+    res.end(JSON.stringify({ data: [{ id: 'test-model' }, { id: 'vision-model', reasoning_efforts: ['low', 'high'] }, { id: 'meta-llama/Llama-4-Scout-17B-16E-Instruct' }] })); return;
   }
   if (req.url !== '/v1/chat/completions') { res.writeHead(404); res.end(); return; }
   let raw = ''; for await (const chunk of req) raw += chunk;
@@ -91,6 +91,23 @@ try {
   await page.getByRole('combobox', { name: '推理强度', exact: true }).selectOption('high');
   await page.waitForTimeout(4200);
   assert.equal(await page.getByRole('combobox', { name: '模型', exact: true }).inputValue(), 'vision-model');
+  assert.equal((await page.locator('.qa-model-echo').textContent()).trim(), 'Vision Model');
+  assert.equal(await page.locator('.qa-model-picker').getAttribute('title'), 'vision-model');
+  const longModel = 'meta-llama/Llama-4-Scout-17B-16E-Instruct';
+  const model = page.getByRole('combobox', { name: '模型', exact: true });
+  await model.selectOption(longModel);
+  await page.waitForFunction(() => document.querySelector('.qa-model-echo')?.classList.contains('scrolling'));
+  assert.equal(await model.inputValue(), longModel);
+  assert.equal((await page.locator('.qa-model-echo').textContent()).trim(), 'Llama 4 Scout 17B 16E Instruct');
+  const modelOverflow = await page.evaluate(() => {
+    const echo = document.querySelector('.qa-model-echo');
+    const track = echo?.firstElementChild;
+    return { echo: echo?.clientWidth || 0, track: track?.scrollWidth || 0, animation: track ? getComputedStyle(track).animationName : '' };
+  });
+  assert.ok(modelOverflow.track > modelOverflow.echo, 'long model label must overflow the pill');
+  assert.equal(modelOverflow.animation, 'qa-model-marquee');
+  await model.selectOption('vision-model');
+  await page.getByRole('combobox', { name: '推理强度', exact: true }).selectOption('high');
   await page.screenshot({ path: `${screenshots}/desktop-empty.png` });
   const firstTitle = '帮我整理项目的部署步骤';
   await send(firstTitle);

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ internal fun AiQueuedTasksStrip(
     tasks: List<QueuedAiTask>,
     paused: Boolean,
     onResume: () -> Unit,
+    onPause: () -> Unit = {},
     onEdit: (QueuedAiTask) -> Unit,
     onRemove: (QueuedAiTask) -> Unit,
     onClearAll: () -> Unit,
@@ -107,6 +109,14 @@ internal fun AiQueuedTasksStrip(
             }
         }
 
+        if (!paused) item(key = "queue_pause") {
+            Surface(onClick = onPause, shape = RoundedCornerShape(14.dp), color = cardBg) {
+                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Pause, contentDescription = "暂停服务端队列", modifier = Modifier.size(15.dp))
+                    Text("暂停", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
         itemsIndexed(tasks, key = { _, item -> item.id }) { index, item ->
             val isNext = index == 0 && !paused
             Surface(
@@ -153,7 +163,7 @@ internal fun AiQueuedTasksStrip(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = item.previewLabel(),
+                        text = when(item.status) { "submitting" -> "待提交 · " ; "dispatching" -> "投递中 · "; "unknown" -> "待核对 · "; "failed" -> "失败 · "; "failed_local" -> "未提交 · "; else -> "" } + item.previewLabel(),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -179,7 +189,7 @@ internal fun AiQueuedTasksStrip(
                         modifier = Modifier
                             .padding(start = 4.dp)
                             .size(22.dp)
-                            .clickable { onRemove(item) },
+                            .clickable(enabled = item.status != "dispatching" && item.status != "submitting") { onRemove(item) },
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -230,8 +240,11 @@ internal fun AiQueuedTaskEditDialog(
         title = { Text("队列任务 #${index + 1}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (task.status == "unknown") Text("投递结果未确认，任务可能已发送。请核对终端后删除此记录，不会自动重发。", color = MaterialTheme.colorScheme.error)
+                if (task.error.isNotBlank()) Text(task.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 OutlinedTextField(
                     value = text,
+                    enabled = task.status in setOf("queued", "failed", "failed_local"),
                     onValueChange = { text = it },
                     label = { Text("任务内容") },
                     minLines = 2,
@@ -253,7 +266,7 @@ internal fun AiQueuedTaskEditDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (index > 0) {
+                        if (index > 0 && task.status == "queued") {
                             OutlinedButton(
                                 onClick = onMoveToFront,
                                 shape = RoundedCornerShape(10.dp),
@@ -271,7 +284,7 @@ internal fun AiQueuedTaskEditDialog(
                         if (canSendNow) {
                             OutlinedButton(
                                 onClick = { if (valid) onSendNow(text) },
-                                enabled = valid,
+                                enabled = valid && (task.status in setOf("queued", "failed", "failed_local")),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
@@ -289,7 +302,7 @@ internal fun AiQueuedTaskEditDialog(
                 }
                 Button(
                     onClick = { onSave(text) },
-                    enabled = valid,
+                    enabled = valid && (task.status in setOf("queued", "failed", "failed_local")),
                 ) {
                     Text("保存")
                 }

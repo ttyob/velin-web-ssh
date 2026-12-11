@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ArrowUp, ChevronDown, CodeXml, Copy, Expand, ImagePlus, MessageSquare, MoreHorizontal, PanelLeft, PanelLeftClose, Pencil, Plus, RefreshCw, Search, Settings, Square, SquarePen, TerminalSquare, Trash2, X } from '@lucide/vue';
 import { ElMessageBox } from 'element-plus';
 import BrandLogo from './BrandLogo.vue';
 import QuickChatMarkdown from './QuickChatMarkdown.vue';
 import { api, json } from '../api';
 import { useAuthStore } from '../stores/auth';
-import { streamQuickChat, type ChatImage, type QuickChatList, type QuickChatState, type QuickChatSummary, type QuickConversation, type QuickMessage } from '../quickChat';
+import { modelCompactLabel, streamQuickChat, type ChatImage, type QuickChatList, type QuickChatState, type QuickChatSummary, type QuickConversation, type QuickMessage } from '../quickChat';
 import type { AgentModel } from '../types';
 
 const props = defineProps<{ fullscreen?: boolean }>();
@@ -25,6 +25,8 @@ const activeID = ref(''), summaries = ref<QuickChatSummary[]>([]), configured = 
 const sidebarOpen = ref(true), mobileOpen = ref(false), searchOpen = ref(false), search = ref(''), listError = ref('');
 const models = ref<(AgentModel & { reasoningEfforts?: string[] })[]>([]);
 const scroller = ref<HTMLElement>(), picker = ref<HTMLInputElement>(), textarea = ref<HTMLTextAreaElement>(), searchInput = ref<HTMLInputElement>();
+const modelEcho = ref<HTMLElement>();
+const modelScrolling = ref(false);
 const controllers = new Map<string, AbortController>();
 let poll: ReturnType<typeof setInterval> | undefined, disposed = false;
 const storageKey = `jeex-ai-chat:${auth.user?.id || 'user'}`;
@@ -38,6 +40,17 @@ const currentSummary = computed<QuickChatSummary>(() => summaries.value.find(s =
 });
 const imageURL = (id: string) => `/api/ai/chat/images/${encodeURIComponent(id)}`;
 const chatURL = (id: string) => `/api/ai/chats/${encodeURIComponent(id)}`;
+const modelLabel = (id: string) => modelCompactLabel(id);
+let echoObserver: ResizeObserver | undefined;
+function measureModelEcho() {
+  const el = modelEcho.value, track = el?.firstElementChild as HTMLElement | null | undefined;
+  modelScrolling.value = !!el && !!track && track.scrollWidth > el.clientWidth + 1;
+}
+watch(() => view.value.chat.model, async () => {
+  modelScrolling.value = false;
+  await nextTick();
+  measureModelEcho();
+});
 const groups = computed(() => {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
@@ -119,6 +132,11 @@ async function openSearch() {
   await nextTick(); searchInput.value?.focus();
 }
 onMounted(async () => {
+  echoObserver = new ResizeObserver(() => measureModelEcho());
+  if (modelEcho.value) {
+    echoObserver.observe(modelEcho.value);
+    if (modelEcho.value.firstElementChild) echoObserver.observe(modelEcho.value.firstElementChild);
+  }
   try { await loadList(true); } catch (e) { listError.value = (e as Error).message; }
   if (configured.value) void api<{ models: (AgentModel & { reasoningEfforts?: string[] })[] }>('/api/agent/models').then(result => { if (!disposed) models.value = result.models; }).catch(() => {});
   poll = setInterval(() => {
@@ -126,7 +144,7 @@ onMounted(async () => {
     if (activeID.value && !view.value.sending && !view.value.uploading) void loadChat(activeID.value, true);
   }, 4000);
 });
-onBeforeUnmount(() => { disposed = true; controllers.forEach(c => c.abort()); clearInterval(poll); });
+onBeforeUnmount(() => { disposed = true; controllers.forEach(c => c.abort()); clearInterval(poll); echoObserver?.disconnect(); });
 async function upload(files: File[]) {
   const target = view.value;
   if (busy.value || !files.length) return;
@@ -270,7 +288,11 @@ function suggestion(text: string) { view.value.input = text; void resizeInput();
               <button class="qa-attach" :disabled="busy || !listLoaded" title="添加图片" aria-label="添加图片" @click="picker?.click()"><Plus :size="22" /></button>
               <textarea ref="textarea" v-model="view.input" rows="1" maxlength="64000" aria-label="输入问题" placeholder="有什么问题，尽管问…" :disabled="!view.loaded || view.sending || view.remoteBusy" @input="resizeInput" @paste="paste" @keydown="keydown" />
               <div class="qa-input-options">
-                <select v-model="view.chat.model" :disabled="busy" aria-label="模型" @change="view.chat.reasoningEffort = ''"><option v-if="!models.some(m => m.id === view.chat.model)" :value="view.chat.model">{{ view.chat.model || '选择模型' }}</option><option v-for="model in models" :key="model.id" :value="model.id">{{ model.id }}</option></select>
+                <label class="qa-model-picker" :title="view.chat.model || '选择模型'">
+                  <select v-model="view.chat.model" :disabled="busy" aria-label="模型" @change="view.chat.reasoningEffort = ''"><option v-if="!models.some(m => m.id === view.chat.model)" :value="view.chat.model">{{ modelLabel(view.chat.model) || '选择模型' }}</option><option v-for="model in models" :key="model.id" :value="model.id">{{ modelLabel(model.id) }}</option></select>
+                  <span ref="modelEcho" class="qa-model-echo" :class="{ scrolling: modelScrolling }" aria-hidden="true"><span class="qa-model-echo-track">{{ modelLabel(view.chat.model) || '选择模型' }}</span></span>
+                  <ChevronDown class="qa-model-chevron" :size="12" aria-hidden="true" />
+                </label>
                 <select v-if="efforts.length" v-model="view.chat.reasoningEffort" :disabled="busy" aria-label="推理强度"><option value="">默认思考</option><option v-for="effort in efforts" :key="effort" :value="effort">{{ effort }}</option></select>
                 <button v-if="view.sending" class="qa-send qa-stop" title="停止生成" aria-label="停止生成" @click="controllers.get(activeID)?.abort()"><Square :size="16" /></button>
                 <button v-else class="qa-send" :disabled="busy || !listLoaded || !view.loaded || !configured || (!view.input.trim() && !view.images.length)" title="发送" aria-label="发送" @click="send()"><ArrowUp :size="20" /></button>

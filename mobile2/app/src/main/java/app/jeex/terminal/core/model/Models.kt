@@ -469,3 +469,14 @@ data class ChangePasswordRequest(
     val currentPassword: String,
     val newPassword: String,
 )
+
+@Serializable
+data class LocalTerminalInfo(
+    val available: Boolean = false,
+    val platform: String = "",
+    val shell: String = "",
+    val directory: String = "",
+    val user: String = "",
+    val container: Boolean = false,
+    val reason: String = "",
+)

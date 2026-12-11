@@ -78,8 +78,13 @@ type terminalShareViewer struct {
 func (a *API) createTerminalShare(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	sessionID := chi.URLParam(r, "id")
-	if _, err := a.terminals.Get(user.ID, sessionID); err != nil {
+	live, getErr := a.terminals.Get(user.ID, sessionID)
+	if getErr != nil {
 		writeError(w, http.StatusConflict, "session_not_attached", "只能分享当前已连接的终端会话")
+		return
+	}
+	if live.Meta().HostID == terminal.LocalHostID {
+		writeError(w, http.StatusForbidden, "local_share_disabled", "本地终端不支持公开分享")
 		return
 	}
 	var input struct {

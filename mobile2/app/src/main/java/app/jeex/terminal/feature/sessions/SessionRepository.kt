@@ -14,7 +14,10 @@ class SessionRepository(private val api: JeexApi) {
     }
 
     suspend fun create(hostId: String, name: String, mode: String): SessionRecord =
-        api.createSession(CreateSessionRequest(hostId = hostId, name = name, sessionMode = mode))
+        if (hostId == "local") api.createLocalTerminal(name)
+        else api.createSession(CreateSessionRequest(hostId = hostId, name = name, sessionMode = mode))
+
+    suspend fun localInfo() = runCatching { api.localTerminalInfo() }.getOrNull()
 
     suspend fun terminate(id: String) = api.terminateSession(id)
 

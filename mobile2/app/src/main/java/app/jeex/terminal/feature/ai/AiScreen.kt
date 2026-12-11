@@ -1,23 +1,13 @@
 package app.jeex.terminal.feature.ai
 
-import android.Manifest
-import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Bundle
 import android.provider.OpenableColumns
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,11 +15,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -38,6 +36,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -72,7 +72,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
@@ -82,12 +81,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
@@ -102,8 +99,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -135,6 +130,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -147,9 +144,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -158,8 +152,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiTaskSummary
@@ -176,6 +168,8 @@ import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -193,8 +187,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.util.Locale
-import kotlin.math.abs
 
 // Keeps the chosen conversation across tab switches; the screen itself is
 // removed from the composition when another tab is shown.
@@ -216,6 +208,7 @@ fun AiScreen(
     onOpenSessionConsumed: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
     val snapshotStore = remember(api) {
         AiConversationStore(context.cacheDir, api.json, api.auth.serverUrl + "\u0000" + api.auth.lastUsername)
@@ -247,6 +240,7 @@ fun AiScreen(
     var switchOpen by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
     var chromeVisible by remember { mutableStateOf(true) }
+    var expandedChromeHeight by remember { mutableStateOf(64.dp) }
     var inForeground by remember { mutableStateOf(true) }
     BackHandler(enabled = active && !showSessions, onBack = onBack)
 
@@ -420,7 +414,11 @@ fun AiScreen(
                 SessionRecord(id = it.sessionId, hostId = it.hostId, name = it.title, status = "cached")
             }
     }
-    val activeIds = usableIds
+    // Opening a conversation is allowed before its AI probe succeeds. The
+    // conversation performs restore/verification; usableIds only ranks readiness.
+    val switchableIds = remember(sessions) {
+        sessions.filter { it.isActive }.mapTo(HashSet()) { it.id }
+    }
 
     fun forget(sessionId: String) {
         preferences = store.remove(sessionId)
@@ -449,7 +447,7 @@ fun AiScreen(
                         ConversationTopBar(
                             binding = current,
                             bindings = bindings,
-                            activeIds = activeIds,
+                            switchableIds = switchableIds,
                             taskStates = taskStates,
                             selectedId = currentId,
                             switchOpen = switchOpen,
@@ -467,6 +465,9 @@ fun AiScreen(
                             },
                             onRefresh = { refreshKey++ },
                             onBack = onBack,
+                            modifier = Modifier.onSizeChanged { size ->
+                                if (size.height > 0) expandedChromeHeight = with(density) { size.height.toDp() }
+                            },
                         )
                     }
                 }
@@ -516,6 +517,25 @@ fun AiScreen(
                 )
 
                 else -> {
+                    // Resolve optional callbacks outside the keyed content. A
+                    // cached placeholder gaining terminal actions must not
+                    // change the composition path owning conversation state.
+                    val conversationInfo = probes[selected.id] ?: AiInfo(
+                        cli = current.cli, label = current.label, directory = current.directory,
+                    )
+                    val terminalAction = remember(selected, onOpenTerminal) {
+                        onOpenTerminal?.takeIf { selected.status != "cached" }
+                            ?.let { open -> { open(selected) } }
+                    }
+                    val filesAction = remember(selected, current.hostName, onOpenFiles) {
+                        onOpenFiles?.let { open ->
+                            val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
+                            val handler: (String) -> Unit = { dir ->
+                                open(selected.hostId, hostLabel, selected.id, dir)
+                            }
+                            handler
+                        }
+                    }
                     // Tell the background monitor which conversation is on
                     // screen so it only stays quiet for this one.
                     DisposableEffect(selected.id, active) {
@@ -531,22 +551,16 @@ fun AiScreen(
                             api = api,
                             session = selected,
                             snapshotStore = snapshotStore,
-                            initialInfo = probes[selected.id] ?: AiInfo(
-                                cli = current.cli, label = current.label, directory = current.directory,
-                            ),
+                            initialInfo = conversationInfo,
                             sessionVerified = selected.status != "cached" && !restorePending,
                             entryError = error,
                             active = active && inForeground,
                             chromeVisible = chromeVisible,
+                            chromeTopPadding = padding,
+                            expandedChromeHeight = expandedChromeHeight,
                             onChromeVisibilityChange = { chromeVisible = it },
-                            onOpenTerminal = onOpenTerminal?.takeIf { selected.status != "cached" }?.let { open -> { open(selected) } },
-                            onOpenFiles = onOpenFiles?.let { open ->
-                                val hostLabel = current.hostName.ifBlank { selected.name.ifBlank { selected.hostId } }
-                                val handler: (String) -> Unit = { dir ->
-                                    open(selected.hostId, hostLabel, selected.id, dir)
-                                }
-                                handler
-                            },
+                            onOpenTerminal = terminalAction,
+                            onOpenFiles = filesAction,
                         )
                     }
                 }
@@ -593,7 +607,7 @@ private fun SessionListTopBar(sessionCount: Int, onBack: () -> Unit, onRefresh: 
 private fun ConversationTopBar(
     binding: AiBinding?,
     bindings: List<AiBinding>,
-    activeIds: Set<String>,
+    switchableIds: Set<String>,
     taskStates: Map<String, String>,
     selectedId: String,
     switchOpen: Boolean,
@@ -603,8 +617,10 @@ private fun ConversationTopBar(
     onOpenTerminal: (() -> Unit)? = null,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     TopAppBar(
+        modifier = modifier,
         windowInsets = WindowInsets(0, 0, 0, 0),
         navigationIcon = {
             IconButton(onClick = onBack) {
@@ -629,7 +645,6 @@ private fun ConversationTopBar(
             Box {
                 IconButton(
                     onClick = { onSwitchOpen(true) },
-                    enabled = bindings.isNotEmpty(),
                 ) {
                     Icon(Icons.Rounded.ExpandMore, contentDescription = "切换会话")
                 }
@@ -701,7 +716,7 @@ private fun ConversationTopBar(
                                     }
                                 }
                             },
-                            enabled = activeIds.contains(item.sessionId),
+                            enabled = switchableIds.contains(item.sessionId),
                             onClick = { onSelect(item.sessionId) },
                         )
                     }
@@ -769,6 +784,76 @@ private fun UnavailableSessionNotice(
     }
 }
 
+/** Session state lives in one holder to keep Compose bytecode within Android 10 verifier limits. */
+private class AiConversationState(initialInfo: AiInfo) {
+    var info by mutableStateOf<AiInfo?>(initialInfo.copy(
+        available = false, inputAvailable = false, sessionDetected = false,
+    ))
+    var connectionVerified by mutableStateOf(false)
+    var cachedPosition by mutableStateOf<AiConversationSnapshot?>(null)
+    var messages by mutableStateOf<List<AiMessage>>(emptyList())
+    var activities by mutableStateOf<List<AiActivity>>(emptyList())
+    var sessionUsage by mutableStateOf<AiSessionUsage?>(null)
+    var usageDetailOpen by mutableStateOf(false)
+    var initialSnapshotSeen by mutableStateOf(false)
+    var typingMessageId by mutableStateOf<String?>(null)
+    var typingScrollTick by mutableStateOf(0)
+    var followOutput by mutableStateOf(true)
+    var historyBrowsing by mutableStateOf(false)
+    var initialScrollDone by mutableStateOf(false)
+    var forceScrollBottom by mutableStateOf(false)
+    var chromeRequest by mutableStateOf<Boolean?>(null)
+    // A reconnect or returning to this screen restores an already completed
+    // transcript. Its final answer should appear immediately; only replies
+    // arriving after the restored snapshot use the typing animation.
+    var skipTypingOnRestore by mutableStateOf(true)
+    var turnState by mutableStateOf("")
+    var error by mutableStateOf<String?>(null)
+    var loading by mutableStateOf(true)
+    var sending by mutableStateOf(false)
+    var signature by mutableStateOf("")
+    var after by mutableStateOf("")
+    var record by mutableStateOf("")
+    var history by mutableStateOf(AiConversationHistory())
+    var historyLoading by mutableStateOf(false)
+    var historyError by mutableStateOf<String?>(null)
+    var catchingUp by mutableStateOf(false)
+    var pollTick by mutableStateOf(0)
+    var lastSentAt by mutableStateOf(0L)
+    var localSeq by mutableStateOf(0)
+    var runningSince by mutableStateOf(0L)
+    var pendingSend by mutableStateOf(false)
+    var pendingSendIsSlash by mutableStateOf(false)
+    // Remembers the transcript signature at the moment the user pressed Stop so
+    // a CLI that cancels without appending a new transcript record does not stay
+    // stuck in "running" on stale pushes.
+    var interruptedGuardSig by mutableStateOf<String?>(null)
+    // A running CLI writes its resume record with the first prompt, so a bound
+    // conversation without a record yet is empty rather than unavailable.
+    var pendingTranscript by mutableStateOf(false)
+    var lastRestoreAt by mutableStateOf(0L)
+    var restoreTries by mutableStateOf(0)
+    var wsFallback by mutableStateOf(false)
+    // Restore a detached terminal before opening the AI stream. Opening the
+    // stream first can race restore and replace the terminal SSH/PTY used by
+    // the terminal screen during an AI/terminal switch.
+    var restoreReady by mutableStateOf(false)
+    var wsSocket by mutableStateOf<AiConversationSocket?>(null)
+    var controls by mutableStateOf<AiControls?>(null)
+    var controlsOpen by mutableStateOf(false)
+    var controlsLoading by mutableStateOf(false)
+    var controlsError by mutableStateOf<String?>(null)
+    var controlsAt by mutableStateOf(0L)
+    var controlBusy by mutableStateOf("")
+    // Codex / agy re-log their model on the next turn. Keep their accepted
+    // selection until that record catches up; Claude requires a CLI acknowledgement.
+    var appliedModel by mutableStateOf("")
+    var appliedEffort by mutableStateOf("")
+    var appliedAt by mutableStateOf(0L)
+    var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
+    var showSynced by mutableStateOf(false)
+}
+
 @Composable
 private fun AiConversation(
     api: JeexApi,
@@ -779,6 +864,31 @@ private fun AiConversation(
     entryError: String?,
     active: Boolean,
     chromeVisible: Boolean,
+    chromeTopPadding: PaddingValues,
+    expandedChromeHeight: Dp,
+    onChromeVisibilityChange: (Boolean) -> Unit,
+    onOpenTerminal: (() -> Unit)? = null,
+    onOpenFiles: ((String) -> Unit)? = null,
+) {
+    val state = remember(session.id) { AiConversationState(initialInfo) }
+    state.ConversationContent(
+        api, session, snapshotStore, sessionVerified, entryError, active,
+        chromeVisible, chromeTopPadding, expandedChromeHeight,
+        onChromeVisibilityChange, onOpenTerminal, onOpenFiles,
+    )
+}
+
+@Composable
+private fun AiConversationState.ConversationContent(
+    api: JeexApi,
+    session: SessionRecord,
+    snapshotStore: AiConversationStore,
+    sessionVerified: Boolean,
+    entryError: String?,
+    active: Boolean,
+    chromeVisible: Boolean,
+    chromeTopPadding: PaddingValues,
+    expandedChromeHeight: Dp,
     onChromeVisibilityChange: (Boolean) -> Unit,
     onOpenTerminal: (() -> Unit)? = null,
     onOpenFiles: ((String) -> Unit)? = null,
@@ -788,33 +898,33 @@ private fun AiConversation(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-    var info by remember(sessionId) { mutableStateOf<AiInfo?>(initialInfo.copy(
-        available = false, inputAvailable = false, sessionDetected = false,
-    )) }
-    var connectionVerified by remember(sessionId) { mutableStateOf(false) }
-    var cachedPosition by remember(sessionId) { mutableStateOf<AiConversationSnapshot?>(null) }
+    // Returning from another tab can restore the last focused text field and
+    // reopen the IME. Enter conversations in reading mode; typing is explicit.
+    LaunchedEffect(sessionId, active) {
+        if (active) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
     val streamMutex = remember(sessionId) { Mutex() }
     val markdownLinkHandler = rememberAiMarkdownLinkHandler(api, session, info?.directory.orEmpty(), onOpenFiles)
-    val markdown = rememberAiMarkdown(api, session.hostId, sessionId, info?.directory.orEmpty(), markdownLinkHandler)
-    val backgroundMarkdown = rememberAiMarkdown(api, session.hostId, sessionId, info?.directory.orEmpty(), markdownLinkHandler)
-    val renderCache = remember(markdown, backgroundMarkdown) { AiMessageRenderCache(markdown, backgroundMarkdown) }
-    var messages by remember(sessionId) { mutableStateOf<List<AiMessage>>(emptyList()) }
-    var activities by remember(sessionId) { mutableStateOf<List<AiActivity>>(emptyList()) }
-    var sessionUsage by remember(sessionId) { mutableStateOf<AiSessionUsage?>(null) }
-    var usageDetailOpen by remember(sessionId) { mutableStateOf(false) }
-    var initialSnapshotSeen by remember(sessionId) { mutableStateOf(false) }
+    val markdownImageTransformer = rememberAiMarkdownImageTransformer(
+        api = api,
+        hostId = session.hostId,
+        sessionId = sessionId,
+        directory = info?.directory.orEmpty(),
+    )
     val typedMessageIds = remember(sessionId) { HashSet<String>() }
-    var typingMessageId by remember(sessionId) { mutableStateOf<String?>(null) }
-    var typingScrollTick by remember(sessionId) { mutableStateOf(0) }
-    var followOutput by remember(sessionId) { mutableStateOf(true) }
-    var historyBrowsing by remember(sessionId) { mutableStateOf(false) }
-    var initialScrollDone by remember(sessionId) { mutableStateOf(false) }
-    var forceScrollBottom by remember(sessionId) { mutableStateOf(false) }
-    val transcriptScrollConnection = remember(sessionId) {
+    val chromeScrollIntent = remember(sessionId, density) { AiChromeScrollIntent(with(density) { 28.dp.toPx() }) }
+    val transcriptScrollConnection = remember(sessionId, chromeScrollIntent) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                    chromeScrollIntent.beginUserScroll()
                     followOutput = false
                     if (available.y < 0f) historyBrowsing = false
                     forceScrollBottom = false
@@ -822,66 +932,49 @@ private fun AiConversation(
                 }
                 return Offset.Zero
             }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (chromeScrollIntent.userScrollActive && listState.isScrollInProgress) {
+                    // Include the fling started by this touch, but never an
+                    // unrelated restore, refresh or programmatic scroll.
+                    chromeRequest = chromeScrollIntent.scroll(consumed.y)
+                }
+                return Offset.Zero
+            }
         }
     }
-    // A reconnect or returning to this screen restores an already completed
-    // transcript. Its final answer should appear immediately; only replies
-    // arriving after the restored snapshot use the typing animation.
-    var skipTypingOnRestore by remember(sessionId) { mutableStateOf(true) }
-    var turnState by remember(sessionId) { mutableStateOf("") }
-    var error by remember(sessionId) { mutableStateOf<String?>(null) }
-    var loading by remember(sessionId) { mutableStateOf(true) }
-    var sending by remember(sessionId) { mutableStateOf(false) }
-    var signature by remember(sessionId) { mutableStateOf("") }
-    var after by remember(sessionId) { mutableStateOf("") }
-    var record by remember(sessionId) { mutableStateOf("") }
-    var history by remember(sessionId) { mutableStateOf(AiConversationHistory()) }
-    var historyLoading by remember(sessionId) { mutableStateOf(false) }
-    var historyError by remember(sessionId) { mutableStateOf<String?>(null) }
-    var catchingUp by remember(sessionId) { mutableStateOf(false) }
-    var pollTick by remember(sessionId) { mutableStateOf(0) }
-    var lastSentAt by remember(sessionId) { mutableStateOf(0L) }
-    var localSeq by remember(sessionId) { mutableStateOf(0) }
-    var runningSince by remember(sessionId) { mutableStateOf(0L) }
-    var pendingSend by remember(sessionId) { mutableStateOf(false) }
-    var pendingSendIsSlash by remember(sessionId) { mutableStateOf(false) }
-    // Remembers the transcript signature at the moment the user pressed Stop so
-    // a CLI that cancels without appending a new transcript record does not stay
-    // stuck in "running" on stale pushes.
-    var interruptedGuardSig by remember(sessionId) { mutableStateOf<String?>(null) }
-    // A running CLI writes its resume record with the first prompt, so a bound
-    // conversation without a record yet is empty rather than unavailable.
-    var pendingTranscript by remember(sessionId) { mutableStateOf(false) }
-    var lastRestoreAt by remember(sessionId) { mutableStateOf(0L) }
-    var restoreTries by remember(sessionId) { mutableStateOf(0) }
-    var wsFallback by remember(sessionId) { mutableStateOf(false) }
-    // Restore a detached terminal before opening the AI stream. Opening the
-    // stream first can race restore and replace the terminal SSH/PTY used by
-    // the terminal screen during an AI/terminal switch.
-    var restoreReady by remember(sessionId) { mutableStateOf(false) }
-    var wsSocket by remember(sessionId) { mutableStateOf<AiConversationSocket?>(null) }
-    var controls by remember(sessionId) { mutableStateOf<AiControls?>(null) }
-    var controlsOpen by remember(sessionId) { mutableStateOf(false) }
-    var controlsLoading by remember(sessionId) { mutableStateOf(false) }
-    var controlsError by remember(sessionId) { mutableStateOf<String?>(null) }
-    var controlsAt by remember(sessionId) { mutableStateOf(0L) }
-    var controlBusy by remember(sessionId) { mutableStateOf("") }
-    // Codex / agy re-log their model on the next turn. Keep their accepted
-    // selection until that record catches up; Claude requires a CLI acknowledgement.
-    var appliedModel by remember(sessionId) { mutableStateOf("") }
-    var appliedEffort by remember(sessionId) { mutableStateOf("") }
-    var appliedAt by remember(sessionId) { mutableStateOf(0L) }
     val queueStore = remember(context, api.json) { AiTaskQueueStore(context, api.json) }
-    var queuedTasks by remember(sessionId) { mutableStateOf(queueStore.load(sessionId)) }
-    // A queue restored from disk stays paused: auto-sending a prompt the user
-    // wrote before killing the app would act without a fresh, visible intent.
-    var queuePaused by remember(sessionId) { mutableStateOf(queuedTasks.isNotEmpty()) }
-    var editingQueuedTask by remember(sessionId) { mutableStateOf<QueuedAiTask?>(null) }
-
-    fun updateQueue(next: List<QueuedAiTask>) {
-        queuedTasks = next
-        queueStore.save(sessionId, next)
-        if (next.isEmpty()) queuePaused = false
+    val queueIdentity = api.auth.serverUrl + "\u0000" + api.auth.lastUsername
+    val queueController = remember(api, sessionId, queueIdentity) {
+        val expectedServer = api.auth.serverUrl
+        val expectedUser = api.auth.lastUsername
+        fun checkIdentity() { check(api.auth.serverUrl == expectedServer && api.auth.lastUsername == expectedUser) { "服务器或账号已切换，请重新打开会话" } }
+        AiServerQueueController(
+            gateway = object : AiQueueGateway {
+                override suspend fun load(): app.jeex.terminal.core.model.AiRemoteQueue { checkIdentity(); return api.aiQueue(sessionId) }
+                override suspend fun submit(task: QueuedAiTask): app.jeex.terminal.core.model.AiRemoteQueue { checkIdentity(); return api.enqueueAiTask(sessionId, task, task.migrated) }
+                override suspend fun control(action: String, revision: Long): app.jeex.terminal.core.model.AiRemoteQueue { checkIdentity(); return api.controlAiQueue(sessionId, action, revision) }
+                override suspend fun edit(id: String, action: String, text: String, revision: Long): app.jeex.terminal.core.model.AiRemoteQueue { checkIdentity(); return api.editAiQueue(sessionId, id, action, text, revision) }
+                override suspend fun delete(id: String, revision: Long): app.jeex.terminal.core.model.AiRemoteQueue { checkIdentity(); return api.deleteAiQueue(sessionId, id, revision) }
+            },
+            outbox = object : AiQueueOutbox {
+                override fun load() = queueStore.outbox(queueIdentity, sessionId)
+                override fun put(task: QueuedAiTask) = queueStore.putOutbox(queueIdentity, sessionId, task)
+                override fun remove(id: String) = queueStore.removeOutbox(queueIdentity, sessionId, id)
+                override fun legacy() = queueStore.load(sessionId)
+                override fun removeLegacy(id: String) { synchronized(AiTaskQueueStore::class.java) { queueStore.save(sessionId, queueStore.load(sessionId).filterNot { it.id == id }) } }
+            },
+            scope = aiSendScope,
+        )
+    }
+    val queueState by queueController.state.collectAsState()
+    val queuedTasks = queueState.tasks
+    val queuePaused = queueState.paused
+    LaunchedEffect(active, sessionVerified, info?.cli, info?.directory, record, queueController) {
+        if (active && sessionVerified) while (true) {
+            queueController.sync(info?.cli.orEmpty(), info?.directory.orEmpty(), record)
+            delay(3_000)
+        }
     }
 
     val confirmation = rememberAiTerminalConfirmation(
@@ -921,20 +1014,26 @@ private fun AiConversation(
     LaunchedEffect(sessionId) {
         val snapshot = withContext(Dispatchers.IO) { snapshotStore.load(sessionId) }
         if (snapshot != null && !initialSnapshotSeen && messages.isEmpty()) {
-            if (snapshot.directory == info?.directory) {
-                withContext(Dispatchers.Default) { snapshot.messages.takeLast(4).forEach { renderCache.prepare(it) } }
-            }
             // A live snapshot may have arrived while the cache was being read.
             streamMutex.withLock {
                 if (!initialSnapshotSeen && messages.isEmpty()) {
-                    cachedPosition = snapshot
-                    info = info?.copy(cli = snapshot.cli, label = snapshot.label, directory = snapshot.directory)
-                    messages = snapshot.messages
-                    history = history.copy(generation = snapshot.generation)
+                    Snapshot.withMutableSnapshot {
+                        cachedPosition = snapshot
+                        info = info?.copy(cli = snapshot.cli, label = snapshot.label, directory = snapshot.directory)
+                        messages = snapshot.messages
+                        activities = snapshot.activities
+                        turnState = snapshot.turnState
+                        runningSince = if (snapshot.turnState == "running") {
+                            snapshot.messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
+                                ?.timestamp?.let { parseAiTimestamp(it) } ?: System.currentTimeMillis()
+                        } else 0L
+                        sessionUsage = snapshot.usage
+                        history = history.copy(generation = snapshot.generation)
+                        snapshot.messages.forEach { typedMessageIds.add(it.id) }
+                    }
                     // Generation is source identity only. Never resume signature/after
                     // from this bounded display snapshot.
                     wsSocket?.updateCursors(signature, after, record, history.generation)
-                    snapshot.messages.forEach { typedMessageIds.add(it.id) }
                 }
             }
         }
@@ -946,6 +1045,7 @@ private fun AiConversation(
             AiConversationSnapshot(sessionId = sessionId, cli = info?.cli.orEmpty(),
                 label = info?.label.orEmpty(), directory = info?.directory.orEmpty(),
                 generation = history.generation, messages = messages,
+                activities = activities, turnState = turnState, usage = sessionUsage,
                 anchorId = messages.getOrNull(listState.firstVisibleItemIndex)?.id.orEmpty(),
                 anchorOffset = listState.firstVisibleItemScrollOffset, atBottom = followOutput)
                 .takeIf { initialSnapshotSeen && connectionVerified && (initialScrollDone || messages.isEmpty()) }
@@ -957,149 +1057,162 @@ private fun AiConversation(
         }
     }
 
-    suspend fun applyStream(stream: AiStream) {
-        val previousGeneration = history.generation
-        val reset = stream.replacesAll(previousGeneration)
-        val nextHistory = history.afterStream(stream)
-        val sameDirectory = info?.directory == stream.directory
-        if (history.cursorInvalidated && !nextHistory.cursorInvalidated) historyError = null
-        if (reset) {
-            after = ""
-            historyError = null
-            if (stream.generation != previousGeneration) {
-                typedMessageIds.clear()
-                typingMessageId = null
-                cachedPosition = null
-                activities = emptyList()
-                sessionUsage = null
-                interruptedGuardSig = null
-            }
+    suspend fun applyStreams(frames: List<AiStream>) {
+        val currentMessages = messages
+        val currentHistory = history
+        val hadPendingSend = pendingSend
+        // Finish background work before changing any visible state. Otherwise
+        // activities/turn state can paint against the old message bodies.
+        val (batch, hasNewAssistant, userEchoed) = withContext(Dispatchers.Default) {
+            val prepared = prepareAiConversationStreamBatch(currentMessages, currentHistory, frames)
+            val result = prepared.transcript
+            val previousAssistant = if (hadPendingSend) {
+                currentMessages.filter { it.role.equals("assistant", ignoreCase = true) }
+                    .mapTo(HashSet()) { it.id }
+            } else emptySet()
+            val hadPendingLocal = hadPendingSend && currentMessages.any { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+            val replied = hadPendingSend && result?.messages?.any {
+                it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
+            } == true
+            val echoed = hadPendingLocal && result?.messages?.none { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) } == true
+            Triple(prepared, replied, echoed)
         }
-        catchingUp = stream.catchingUp
-        // The server reports the CLI's live turn boundary on every push, so the
-        // badge follows Codex / Claude / Antigravity even when no message changed.
-        if (stream.cli.isNotEmpty() && (info?.available != true || info?.inputAvailable != true ||
-            info?.cli != stream.cli || info?.directory != stream.directory)) {
-            info = AiInfo(
-                available = true,
-                cli = stream.cli,
-                label = stream.label,
-                directory = stream.directory,
-                inputAvailable = true,
-                supportsFiles = true,
-                sessionDetected = true,
-            )
-        }
-        if (signature != stream.signature) signature = stream.signature
-        if (record != stream.record) record = stream.record
-        val guardedInterrupt = interruptedGuardSig != null &&
-            stream.turnState == "running" &&
-            stream.signature == interruptedGuardSig
-        if (!guardedInterrupt) {
-            if (interruptedGuardSig != null && (stream.turnState != "running" || stream.signature != interruptedGuardSig)) {
-                interruptedGuardSig = null
-            }
-            if (turnState != stream.turnState) turnState = stream.turnState
-        } else if (turnState != "idle") {
-            turnState = "idle"
-        }
-        if (pendingTranscript != stream.pending) pendingTranscript = stream.pending
-        if (stream.activity != null) {
-            activities = stream.activity
-        }
-        if (stream.usage != null) {
-            sessionUsage = stream.usage
-        }
-        if (stream.turnState == "running" && runningSince == 0L) {
-            // Re-entry mid-turn: count from the prompt that opened the turn
-            // instead of from this screen opening.
-            runningSince = stream.messages
-                .lastOrNull { it.role.equals("user", ignoreCase = true) }
-                ?.timestamp
-                ?.let { parseAiTimestamp(it) }
-                ?: System.currentTimeMillis()
-        }
-        if (stream.changed || reset) {
-            val currentMessages = messages
-            val (merged, hasNewAssistant, userEchoed) = withContext(Dispatchers.Default) {
-                val previousAssistant = if (pendingSend) {
-                    currentMessages
-                        .filter { it.role.equals("assistant", ignoreCase = true) }
-                        .mapTo(HashSet()) { it.id }
-                } else {
-                    emptySet()
+        val stream = batch.stream
+        if (batch.awaitingTranscript) {
+            // Keep the displayed cache, pagination and scroll anchor intact
+            // until the server can identify an authoritative transcript.
+            Snapshot.withMutableSnapshot {
+                pendingTranscript = true
+                loading = false
+                error = null
+                // A brand new CLI has no transcript until its first prompt;
+                // keep its composer usable without acknowledging cached rows.
+                if (messages.isEmpty() && history.generation.isBlank()) connectionVerified = true
+                if (stream.cli.isNotEmpty() && messages.isEmpty()) {
+                    info = AiInfo(
+                        available = true, cli = stream.cli, label = stream.label,
+                        directory = stream.directory, inputAvailable = true,
+                        supportsFiles = true, sessionDetected = true,
+                    )
                 }
-                val hadPendingLocal = pendingSend && currentMessages.any { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-                val result = mergeAiTranscript(currentMessages, stream, previousGeneration)
-                // Only the bottom viewport blocks first paint. Older rows warm
-                // after publication; never parse 600 messages before showing one.
-                if (sameDirectory) result.messages.takeLast(4).forEach { renderCache.prepare(it) }
-                val replied = pendingSend && result.messages.any {
-                    it.role.equals("assistant", ignoreCase = true) && it.id !in previousAssistant
-                }
-                val echoed = hadPendingLocal && result.messages.none { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-                Triple(result, replied, echoed)
             }
-            val completedRestore = skipTypingOnRestore &&
-                stream.turnState != "running" &&
-                !confirmation.waiting
-            if (!initialSnapshotSeen || completedRestore) {
-                // The first snapshot after opening/reconnecting is historical
-                // state. Do not replay a finished answer character by character.
-                merged.messages.forEach { typedMessageIds.add(it.id) }
-                typingMessageId = null
-                if (completedRestore) skipTypingOnRestore = false
-                initialSnapshotSeen = true
+            return
+        }
+        val reset = batch.reset
+        val nextHistory = batch.history
+
+        // Capture at publication time: the reader or a local send can move while
+        // preparation runs. All presentation fields become visible together.
+        val displayedBefore = messages
+        val activitiesBefore = activities
+        val liveBefore = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty()) == "running" || confirmation.waiting
+        val visibleIndex = listState.firstVisibleItemIndex
+        val visibleOffset = listState.firstVisibleItemScrollOffset
+        val wasScrolling = listState.isScrollInProgress
+        Snapshot.withMutableSnapshot {
+            if (history.cursorInvalidated && !nextHistory.cursorInvalidated) historyError = null
+            if (reset) {
+                after = ""
+                historyError = null
+                if (batch.sourceChanged) {
+                    typedMessageIds.clear()
+                    typingMessageId = null
+                    cachedPosition = null
+                    activities = emptyList()
+                    sessionUsage = null
+                    interruptedGuardSig = null
+                }
+            }
+            catchingUp = stream.catchingUp
+            if (stream.cli.isNotEmpty() && (info?.available != true || info?.inputAvailable != true ||
+                info?.cli != stream.cli || info?.directory != stream.directory)) {
+                info = AiInfo(
+                    available = true, cli = stream.cli, label = stream.label, directory = stream.directory,
+                    inputAvailable = true, supportsFiles = true, sessionDetected = true,
+                )
+            }
+            signature = stream.signature
+            record = stream.record
+            val guardedInterrupt = interruptedGuardSig != null &&
+                stream.turnState == "running" && stream.signature == interruptedGuardSig
+            if (!guardedInterrupt) {
+                if (interruptedGuardSig != null && (stream.turnState != "running" || stream.signature != interruptedGuardSig)) {
+                    interruptedGuardSig = null
+                }
+                turnState = stream.turnState
             } else {
-                val unseenAssistants = merged.messages.filter {
-                    it.role.equals("assistant", ignoreCase = true) && it.id !in typedMessageIds
+                turnState = "idle"
+            }
+            pendingTranscript = stream.pending
+            stream.activity?.let { activities = it }
+            stream.usage?.let { sessionUsage = it }
+            if (stream.turnState == "running" && runningSince == 0L) {
+                runningSince = stream.messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
+                    ?.timestamp?.let { parseAiTimestamp(it) } ?: System.currentTimeMillis()
+            }
+            val merged = batch.transcript
+            if (merged != null) {
+                val completedRestore = skipTypingOnRestore && stream.turnState != "running" && !confirmation.waiting
+                if (!initialSnapshotSeen || completedRestore) {
+                    merged.messages.forEach { typedMessageIds.add(it.id) }
+                    typingMessageId = null
+                    if (completedRestore) skipTypingOnRestore = false
+                    initialSnapshotSeen = true
+                } else {
+                    val unseenAssistants = merged.messages.filter {
+                        it.role.equals("assistant", ignoreCase = true) && it.id !in typedMessageIds
+                    }
+                    if (unseenAssistants.isNotEmpty()) {
+                        unseenAssistants.dropLast(1).forEach { typedMessageIds.add(it.id) }
+                        typingMessageId = unseenAssistants.last().id
+                    }
                 }
-                if (unseenAssistants.isNotEmpty()) {
-                    unseenAssistants.dropLast(1).forEach { typedMessageIds.add(it.id) }
-                    typingMessageId = unseenAssistants.last().id
+                // Preserve sends and failures that occurred during preparation.
+                messages = if (messages === currentMessages) merged.messages else {
+                    val pendingNow = messages.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
+                    val pendingIds = pendingNow.mapTo(HashSet()) { it.id }
+                    val previousIds = currentMessages.mapTo(HashSet()) { it.id }
+                    merged.messages.filter { !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) || it.id in pendingIds } +
+                        pendingNow.filter { it.id !in previousIds }
+                }
+                after = merged.lastTranscriptId
+                if (stream.turnState == "running" || hasNewAssistant || (userEchoed && stream.turnState == "idle")) {
+                    pendingSend = false
+                    pendingSendIsSlash = false
+                }
+            } else {
+                initialSnapshotSeen = true
+                if (stream.turnState == "running") {
+                    pendingSend = false
+                    pendingSendIsSlash = false
                 }
             }
-            // A send can add/remove a local echo while background rendering
-            // yields. Keep those UI changes without reviving failed sends.
-            messages = if (messages === currentMessages) merged.messages else {
-                val pendingNow = messages.filter { it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) }
-                val pendingIds = pendingNow.mapTo(HashSet()) { it.id }
-                val previousIds = currentMessages.mapTo(HashSet()) { it.id }
-                merged.messages.filter { !it.id.startsWith(LOCAL_AI_MESSAGE_PREFIX) || it.id in pendingIds } +
-                    pendingNow.filter { it.id !in previousIds }
-            }
-            if (after != merged.lastTranscriptId) after = merged.lastTranscriptId
-            if (stream.turnState == "running" || hasNewAssistant || (userEchoed && stream.turnState == "idle")) {
+            if (pendingSend && pendingSendIsSlash && stream.turnState == "idle" &&
+                lastSentAt > 0L && System.currentTimeMillis() - lastSentAt >= 3_000L) {
                 pendingSend = false
                 pendingSendIsSlash = false
             }
-        } else if (stream.turnState == "running") {
-            if (!initialSnapshotSeen) initialSnapshotSeen = true
-            pendingSend = false
-            pendingSendIsSlash = false
-        } else if (!initialSnapshotSeen) {
-            initialSnapshotSeen = true
+            history = nextHistory
+            connectionVerified = true
+            error = null
+            loading = false
         }
-        if (pendingSend && pendingSendIsSlash && stream.turnState == "idle" &&
-            lastSentAt > 0L && System.currentTimeMillis() - lastSentAt >= 3_000L
-        ) {
-            pendingSend = false
-            pendingSendIsSlash = false
+        val nextTurn = effectiveAiTurnState(turnState, pendingSend, confirmation.waiting, messages.isNotEmpty())
+        val liveAfter = nextTurn == "running" || confirmation.waiting
+        if (initialScrollDone && (displayedBefore != messages || activitiesBefore != activities || liveBefore != liveAfter)) {
+            aiConversationRefreshTarget(
+                previous = displayedBefore, next = messages,
+                firstVisibleIndex = visibleIndex, firstVisibleOffset = visibleOffset,
+                following = (followOutput && !historyBrowsing) || forceScrollBottom,
+                scrolling = wasScrolling, sourceChanged = batch.sourceChanged,
+                liveRows = if (liveAfter) 1 else 0,
+                previousLiveRows = if (liveBefore) 1 else 0,
+            )?.let { target ->
+                // No suspend/second frame between publishing rows and pinning them.
+                listState.requestScrollToItem(target.index, target.offset)
+            }
         }
-        history = nextHistory
-        connectionVerified = true
         wsSocket?.updateCursors(signature, after, record, history.generation)
-    }
-
-    LaunchedEffect(renderCache, messages, active) {
-        if (!active || messages.isEmpty()) return@LaunchedEffect
-        delay(180)
-        // Keep newest/nearby rows warm without delaying first paint or making
-        // the bounded cache thrash through the entire 600-message transcript.
-        for (message in messages.asReversed().take(160)) {
-            snapshotFlow { listState.isScrollInProgress }.first { !it }
-            withContext(Dispatchers.Default) { renderCache.prepare(message) }
-        }
     }
 
     ObserveNetworkRecovery(enabled = active) {
@@ -1148,24 +1261,44 @@ private fun AiConversation(
         // The socket is recreated when the user returns to this conversation.
         // Treat its first completed stream as restored history.
         skipTypingOnRestore = true
+        val streamFrames = Channel<AiStream>(Channel.UNLIMITED)
+        val streamJob = scope.launch {
+            for (first in streamFrames) {
+                val frames = arrayListOf(first)
+                // A fixed deadline (not a debounce) bounds latency under load.
+                // Never conflate deltas: every frame is folded in source order.
+                val deadline = async { delay(if (first.catchingUp) 100L else 16L) }
+                try {
+                    while (frames.size < 8) {
+                        // Select a timeout without cancelling a pending receive:
+                        // receive + withTimeout can consume an undelivered delta.
+                        val next = select<AiStream?> {
+                            deadline.onAwait { null }
+                            streamFrames.onReceive { it }
+                        } ?: break
+                        frames.add(next)
+                        if (first.catchingUp && !next.catchingUp) break
+                    }
+                } finally {
+                    deadline.cancel()
+                }
+                streamMutex.withLock { applyStreams(frames) }
+            }
+        }
         val socket = AiConversationSocket(
             api = api,
             sessionId = sessionId,
             listener = object : AiConversationSocket.Listener {
                 override fun onStream(stream: AiStream) {
-                    scope.launch {
-                        streamMutex.withLock {
-                            applyStream(stream)
-                            error = null
-                            loading = false
-                        }
-                    }
+                    streamFrames.trySend(stream)
                 }
 
                 override fun onStatus(nextInfo: AiInfo) {
                     scope.launch {
                         info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
-                        connectionVerified = nextInfo.inputAvailable
+                        // A status probe does not acknowledge the restored
+                        // transcript. Keep cached input disabled until its stream.
+                        if (!nextInfo.inputAvailable) connectionVerified = false
                         error = nextInfo.reason.takeIf { it.isNotBlank() }
                         loading = false
                     }
@@ -1214,6 +1347,8 @@ private fun AiConversation(
         socket.start(since = signature, after = after, record = record, generation = history.generation)
         onDispose {
             socket.stop()
+            streamJob.cancel()
+            streamFrames.cancel()
             if (wsSocket === socket) wsSocket = null
         }
     }
@@ -1238,7 +1373,7 @@ private fun AiConversation(
                         generation = history.generation,
                     )
                     streamMutex.withLock {
-                        applyStream(stream)
+                        applyStreams(listOf(stream))
                         error = null
                     }
                 }
@@ -1364,7 +1499,6 @@ private fun AiConversation(
     // Collapsing or expanding the chrome resizes the viewport, which moves the
     // first visible row by itself; programmatic scrolling does the same. Both
     // must stay out of the gesture detector.
-    val quietUntil = remember { longArrayOf(0L) }
     val bottomTolerance = with(density) { 24.dp.roundToPx() }
     val atBottom by remember(listState, bottomTolerance) {
         derivedStateOf {
@@ -1437,7 +1571,6 @@ private fun AiConversation(
                                     val merged = mergeAiHistoryPage(messages, page, history.liveWindowStart)
                                     val inserted = merged !== messages
                                     val anchorIndex = merged.indexOfFirst { it.id == anchorId }
-                                    quietUntil[0] = System.currentTimeMillis() + 800L
                                     page.messages.forEach { typedMessageIds.add(it.id) }
                                     followOutput = false
                                     forceScrollBottom = false
@@ -1476,23 +1609,32 @@ private fun AiConversation(
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length, effectiveTurnState,
-        typingScrollTick, liveActivities.size, forceScrollBottom, followOutput) {
+    LaunchedEffect(messages, liveExtraCount, initialScrollDone) {
         val count = messages.size + liveExtraCount
-        if (count > 0 && shouldFollowAiTranscript(initialScrollDone, followOutput, listState.isScrollInProgress, forceScrollBottom)) {
-            quietUntil[0] = System.currentTimeMillis() + 800L
-            val position = cachedPosition?.takeIf { !initialScrollDone && !it.atBottom }
-            val anchor = position?.let { saved -> messages.indexOfFirst { it.id == saved.anchorId } } ?: -1
-            if (anchor >= 0 && position != null) {
-                listState.scrollToItem(anchor, position.anchorOffset)
-                followOutput = false
-            } else {
-                listState.scrollToItem(count - 1, 100_000)
-            }
-            // Don't expose the initial top-of-list measurement for a frame.
-            if (!initialScrollDone) withFrameNanos { }
-            initialScrollDone = true
-            cachedPosition = null
+        if (initialScrollDone || count == 0) return@LaunchedEffect
+        val position = cachedPosition?.takeIf { !it.atBottom }
+        val anchor = position?.let { saved -> messages.indexOfFirst { it.id == saved.anchorId } } ?: -1
+        if (anchor >= 0 && position != null) {
+            listState.scrollToItem(anchor, position.anchorOffset)
+            followOutput = false
+        } else {
+            listState.scrollToItem(messages.size + liveExtraCount - 1, 100_000)
+        }
+        // Only reveal once the initial anchor has been measured.
+        withFrameNanos { }
+        initialScrollDone = true
+        cachedPosition = null
+        forceScrollBottom = false
+    }
+
+    // Stream updates pin during publication. This effect is only for typing,
+    // local sends and explicit follow actions; it must not scroll again one
+    // frame after a refreshed message window has already been measured.
+    LaunchedEffect(typingScrollTick, forceScrollBottom, followOutput, confirmation.waiting) {
+        val count = messages.size + liveExtraCount
+        if (initialScrollDone && count > 0 &&
+            shouldFollowAiTranscript(true, followOutput, listState.isScrollInProgress, forceScrollBottom)) {
+            listState.requestScrollToItem(count - 1, 100_000)
             forceScrollBottom = false
         }
     }
@@ -1500,52 +1642,25 @@ private fun AiConversation(
     val chromeState = rememberUpdatedState(chromeVisible)
     val onChromeChange = rememberUpdatedState(onChromeVisibilityChange)
 
-    LaunchedEffect(listState) {
-        // Scrolling down (toward newer rows) hands the chrome's space to the
-        // transcript; scrolling back up brings it in again.
-        val threshold = with(density) { 28.dp.toPx() }
-        var lastIndex = listState.firstVisibleItemIndex
-        var lastOffset = listState.firstVisibleItemScrollOffset
-        var lastDirection = 0
-        var travelled = 0f
-        var requestedChrome: Boolean? = null
+    LaunchedEffect(listState, active, chromeScrollIntent) {
+        chromeScrollIntent.reset()
+        chromeRequest = null
+        if (!active) return@LaunchedEffect
         snapshotFlow {
-            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
-        }.collect { (index, offset, scrolling) ->
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress) to chromeRequest
+        }.collect { (position, requested) ->
+            val scrolling = position.third
             if (!scrolling && atBottom && !historyBrowsing && !historyLoading) followOutput = true
-            if (System.currentTimeMillis() < quietUntil[0]) {
-                lastIndex = index
-                lastOffset = offset
-                return@collect
+            // Apply touch/drag-initiated fling intent as soon as its distance
+            // threshold is reached. The stable viewport allows chrome to animate
+            // during scrolling without moving the reader's content.
+            val visible = if (!listState.canScrollBackward) true else requested
+            if (visible != null && visible != chromeState.value) onChromeChange.value(visible)
+            if (!scrolling) {
+                chromeRequest = null
+                chromeScrollIntent.reset()
             }
-            val direction = when {
-                index > lastIndex -> 1
-                index < lastIndex -> -1
-                else -> (offset - lastOffset).coerceIn(-1, 1)
-            }
-            if (direction != 0) {
-                if (direction != lastDirection) travelled = 0f
-                travelled += if (index != lastIndex) {
-                    threshold
-                } else {
-                    abs((offset - lastOffset).toFloat())
-                }
-                if (travelled >= threshold) {
-                    requestedChrome = direction < 0
-                    travelled = 0f
-                }
-                lastDirection = direction
-            }
-            // Keep viewport height fixed through both the drag and its fling.
-            if (!scrolling) requestedChrome?.let { visible ->
-                if (visible != chromeState.value) {
-                    onChromeChange.value(visible)
-                    quietUntil[0] = System.currentTimeMillis() + 350L
-                }
-                requestedChrome = null
-            }
-            lastIndex = index
-            lastOffset = offset
         }
     }
 
@@ -1613,6 +1728,13 @@ private fun AiConversation(
 
     var composerHeightPx by remember { mutableStateOf(0) }
     val composerHeightDp = with(density) { composerHeightPx.toDp() }.coerceAtLeast(108.dp)
+    LaunchedEffect(active, connectionVerified, catchingUp) {
+        showSynced = active && connectionVerified && !catchingUp
+        if (showSynced) {
+            delay(1_000)
+            showSynced = false
+        }
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         // The nav row collapses on scroll; this status row stays so the
@@ -1635,11 +1757,27 @@ private fun AiConversation(
             verticalAlignment = Alignment.CenterVertically) {
             val status = error?.takeIf { it.isNotBlank() } ?: entryError?.takeIf { !sessionVerified && it.isNotBlank() } ?: if (!connectionVerified) {
                 if (messages.isEmpty()) "正在连接对话…" else "正在同步，显示上次内容"
-            } else if (catchingUp) "正在追赶最新记录…" else ""
-            if (status.isNotBlank()) {
-                Text(status, style = MaterialTheme.typography.labelSmall,
-                    color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else if (catchingUp) "正在追赶最新记录…" else if (showSynced) "已同步最新内容" else ""
+            AnimatedContent(
+                targetState = status,
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                label = "conversationSyncStatus",
+            ) { text ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (text.isNotBlank()) {
+                        if (text == "已同步最新内容") {
+                            Icon(Icons.Rounded.Check, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(6.dp))
+                        } else if (error == null && (!connectionVerified || catchingUp)) {
+                            CircularProgressIndicator(Modifier.size(11.dp), strokeWidth = 1.5.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(text, style = MaterialTheme.typography.labelSmall,
+                            color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
 
@@ -1693,13 +1831,16 @@ private fun AiConversation(
                     }
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize().alpha(if (initialScrollDone) 1f else 0f)
-                            .nestedScroll(transcriptScrollConnection),
+                        modifier = Modifier.fillMaxSize()
+                            .aiChromeViewport(chromeTopPadding, WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                            .graphicsLayer {
+                                alpha = if (initialScrollDone) 1f else 0f
+                            }.nestedScroll(transcriptScrollConnection),
                         userScrollEnabled = initialScrollDone,
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
-                            top = if (history.generation.isNotBlank()) 48.dp else 4.dp,
+                            top = expandedChromeHeight + if (history.generation.isNotBlank()) 48.dp else 4.dp,
                             bottom = composerHeightDp + 12.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1714,8 +1855,8 @@ private fun AiConversation(
                                 message.id == typingMessageId
                             MessageBubble(
                                 message = message,
-                                markdown = markdown,
-                                renderCache = renderCache,
+                                imageTransformer = markdownImageTransformer,
+                                onLink = markdownLinkHandler,
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
@@ -1782,12 +1923,16 @@ private fun AiConversation(
                 }
             }
 
-            if (initialScrollDone && (!atBottom || historyBrowsing) && messages.isNotEmpty()) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = initialScrollDone && (!atBottom || historyBrowsing) && messages.isNotEmpty(),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = composerHeightDp + 10.dp),
+                enter = fadeIn(tween(160)) + scaleIn(tween(180), initialScale = 0.92f),
+                exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f),
+            ) {
                 val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Surface(
                     onClick = {
                         val target = (messages.size + liveExtraCount - 1).coerceAtLeast(0)
-                        quietUntil[0] = System.currentTimeMillis() + 800L
                         historyBrowsing = false
                         followOutput = true
                         scope.launch { listState.animateScrollToItem(target, 100_000) }
@@ -1803,9 +1948,6 @@ private fun AiConversation(
                         0.5.dp,
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     ),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = composerHeightDp + 10.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -1828,9 +1970,6 @@ private fun AiConversation(
             }
 
             fun interrupt() {
-                if (queuedTasks.isNotEmpty()) {
-                    queuePaused = true
-                }
                 scope.launch {
                     try {
                         api.aiInterrupt(sessionId)
@@ -1845,42 +1984,6 @@ private fun AiConversation(
                     } catch (failure: Exception) {
                         error = failure.message
                     }
-                }
-            }
-
-            // Auto-dispatch the next queued task once the CLI settles back to idle.
-            LaunchedEffect(
-                active,
-                effectiveTurnState,
-                confirmation.waiting,
-                sending,
-                inputEnabled,
-                queuePaused,
-                queuedTasks.firstOrNull()?.id,
-            ) {
-                if (!active ||
-                    effectiveTurnState != "idle" ||
-                    confirmation.waiting ||
-                    sending ||
-                    !inputEnabled ||
-                    queuePaused ||
-                    queuedTasks.isEmpty()
-                ) {
-                    return@LaunchedEffect
-                }
-                delay(700L)
-                val (head, rest) = AiTaskQueueOps.popFirst(queuedTasks)
-                if (head == null) return@LaunchedEffect
-                updateQueue(rest)
-                val started = send(head.toPayload()) { _ ->
-                    updateQueue(AiTaskQueueOps.prepend(queuedTasks, head))
-                    queuePaused = true
-                }
-                if (!started) {
-                    // The CLI became busy or non-interactive during the delay;
-                    // put the task back instead of dropping it silently.
-                    updateQueue(AiTaskQueueOps.prepend(queuedTasks, head))
-                    queuePaused = true
                 }
             }
 
@@ -1921,14 +2024,20 @@ private fun AiConversation(
                     }
                 }
 
+                if (queueState.message.isNotBlank() && (queuedTasks.isNotEmpty() || queueState.error != null)) {
+                    Text(queueState.message, style = MaterialTheme.typography.labelSmall,
+                        color = if (queueState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
                 if (queuedTasks.isNotEmpty()) {
                     AiQueuedTasksStrip(
                         tasks = queuedTasks,
                         paused = queuePaused,
-                        onResume = { queuePaused = false },
+                        onResume = { queueController.control("resume") },
+                        onPause = { queueController.control("pause") },
                         onEdit = { editingQueuedTask = it },
-                        onRemove = { item -> updateQueue(AiTaskQueueOps.remove(queuedTasks, item.id)) },
-                        onClearAll = { updateQueue(emptyList()) },
+                        onRemove = { item -> queueController.delete(item) },
+                        onClearAll = { queueController.control("clear") },
                         modifier = Modifier.padding(bottom = 2.dp),
                     )
                 }
@@ -1939,6 +2048,7 @@ private fun AiConversation(
                     sessionId = sessionId,
                     cli = cli,
                     projectDirectory = info?.directory.orEmpty(),
+                    active = active,
                     enabled = inputEnabled,
                     running = effectiveTurnState == "running",
                     sending = sending,
@@ -1953,23 +2063,9 @@ private fun AiConversation(
                     onOpenControls = { controlsOpen = true },
                     onStop = { interrupt() },
                     onEnqueue = { text, files ->
-                        val (next, added) = AiTaskQueueOps.enqueue(queuedTasks, text, files)
-                        if (!added) {
-                            Toast.makeText(
-                                context,
-                                "最多可排队 $MAX_AI_QUEUE_SIZE 条任务",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            false
-                        } else {
-                            updateQueue(next)
-                            Toast.makeText(
-                                context,
-                                "已加入队列（共 ${next.size} 条）",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            true
-                        }
+                        val added = queueController.enqueue(text, files, cli, info?.directory.orEmpty(), record)
+                        Toast.makeText(context, if (added) "正在提交到服务端队列" else "队列已满或当前会话暂不可排队", Toast.LENGTH_SHORT).show()
+                        added
                     },
                     onSend = { text, restore -> send(text, restore) },
                 )
@@ -1987,31 +2083,22 @@ private fun AiConversation(
             AiQueuedTaskEditDialog(
                 task = editing,
                 index = idx,
-                canSendNow = effectiveTurnState == "idle" && inputEnabled && !sending && !confirmation.waiting,
+                canSendNow = editing.status == "queued" && effectiveTurnState == "idle" && inputEnabled && !sending && !confirmation.waiting,
                 onDismiss = { editingQueuedTask = null },
                 onSave = { updatedText ->
-                    updateQueue(AiTaskQueueOps.updateText(queuedTasks, editing.id, updatedText))
+                    queueController.edit(editing, "edit", updatedText)
                     editingQueuedTask = null
                 },
                 onMoveToFront = {
-                    updateQueue(AiTaskQueueOps.moveToFront(queuedTasks, editing.id))
+                    queueController.edit(editing, "first")
                     editingQueuedTask = null
                 },
                 onSendNow = { updatedText ->
-                    val updated = editing.copy(text = updatedText.trim())
-                    updateQueue(AiTaskQueueOps.remove(queuedTasks, editing.id))
+                    queueController.edit(editing, "send", updatedText)
                     editingQueuedTask = null
-                    val started = send(updated.toPayload()) { _ ->
-                        updateQueue(AiTaskQueueOps.prepend(queuedTasks, updated))
-                        queuePaused = true
-                    }
-                    if (!started) {
-                        updateQueue(AiTaskQueueOps.prepend(queuedTasks, updated))
-                        queuePaused = true
-                    }
                 },
                 onDelete = {
-                    updateQueue(AiTaskQueueOps.remove(queuedTasks, editing.id))
+                    queueController.delete(editing)
                     editingQueuedTask = null
                 },
             )
@@ -2335,6 +2422,7 @@ private fun Composer(
     sessionId: String,
     cli: String,
     projectDirectory: String,
+    active: Boolean,
     enabled: Boolean,
     running: Boolean,
     sending: Boolean,
@@ -2347,23 +2435,13 @@ private fun Composer(
     onSend: (String, (String) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     var value by remember(sessionId) { mutableStateOf("") }
     val attachments = remember(sessionId) { mutableStateListOf<UploadedAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
     var uploading by remember(sessionId) { mutableStateOf(false) }
-    var listeningVoice by remember(sessionId) { mutableStateOf(false) }
-    var speechRecognizer by remember(sessionId) { mutableStateOf<SpeechRecognizer?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(sessionId) {
-        onDispose {
-            runCatching { speechRecognizer?.destroy() }
-            speechRecognizer = null
-        }
-    }
 
     fun addAttachment(label: String, remotePath: String, isImage: Boolean) {
         attachments.add(
@@ -2472,165 +2550,6 @@ private fun Composer(
             } finally {
                 uploading = false
             }
-        }
-    }
-
-    fun appendSpokenText(spoken: String) {
-        val cleaned = spoken.trim()
-        if (cleaned.isEmpty()) return
-        val base = value.trimEnd()
-        value = if (base.isEmpty()) cleaned else "$base $cleaned"
-        notice = null
-        focusRequester.requestFocus()
-    }
-
-    fun stopInlineSpeech() {
-        listeningVoice = false
-        runCatching { speechRecognizer?.stopListening() }
-        runCatching { speechRecognizer?.destroy() }
-        speechRecognizer = null
-    }
-
-    fun speechLanguage(): String {
-        return when (Locale.getDefault().language.lowercase(Locale.ROOT)) {
-            "zh" -> "zh-CN"
-            "en" -> "en-US"
-            else -> Locale.getDefault().language
-        }
-    }
-
-    fun startInlineSpeech() {
-        stopInlineSpeech()
-        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-        if (recognizer == null) {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
-            return
-        }
-        speechRecognizer = recognizer
-        listeningVoice = true
-        notice = "正在聆听，请说话…"
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                notice = "正在聆听，请说话…"
-            }
-
-            override fun onBeginningOfSpeech() = Unit
-            override fun onRmsChanged(rmsdB: Float) = Unit
-            override fun onBufferReceived(buffer: ByteArray?) = Unit
-            override fun onEndOfSpeech() {
-                notice = "正在识别…"
-            }
-
-            override fun onError(errorCode: Int) {
-                listeningVoice = false
-                notice = null
-                runCatching { recognizer.destroy() }
-                if (speechRecognizer === recognizer) speechRecognizer = null
-                val hint = when (errorCode) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "未识别到语音，请重试"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "请先授予麦克风权限"
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络超时，请检查网络"
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音识别服务正忙，请稍后重试"
-                    SpeechRecognizer.ERROR_SERVER -> "语音识别服务暂时不可用"
-                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "系统语音服务不支持当前语言"
-                    else -> "语音识别失败（错误码 $errorCode），可改用输入法键盘上的语音键"
-                }
-                Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
-            }
-
-            override fun onResults(results: Bundle?) {
-                listeningVoice = false
-                notice = null
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    .orEmpty()
-                appendSpokenText(spoken)
-                runCatching { recognizer.destroy() }
-                if (speechRecognizer === recognizer) speechRecognizer = null
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    ?.trim()
-                    .orEmpty()
-                if (partial.isNotEmpty() && listeningVoice) {
-                    notice = "正在聆听：$partial"
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) = Unit
-        })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        }
-        runCatching { recognizer.startListening(intent) }.onFailure {
-            stopInlineSpeech()
-            notice = null
-            focusRequester.requestFocus()
-            keyboardController?.show()
-            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    val recordAudioPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            startInlineSpeech()
-        } else {
-            Toast.makeText(context, "需要麦克风权限才能使用语音输入", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            ?.firstOrNull()
-            .orEmpty()
-        appendSpokenText(spoken)
-    }
-
-    fun startVoiceInput() {
-        if (listeningVoice) {
-            stopInlineSpeech()
-            notice = null
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            recordAudioPermission.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-
-        // Prefer the headless recognizer so the app can handle permission,
-        // network and service errors itself instead of losing them in the
-        // system recognition Activity.
-        if (SpeechRecognizer.isRecognitionAvailable(context)) {
-            startInlineSpeech()
-            return
-        }
-
-        // Some ROMs expose only the recognition Activity. Keep it as a last
-        // resort, and handle a cancelled result below.
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, speechLanguage())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "说出你想让 AI 做的事")
-        }
-        try {
-            voiceLauncher.launch(intent)
-        } catch (_: ActivityNotFoundException) {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-            Toast.makeText(context, "系统未内置语音识别服务，请使用输入法键盘上的语音键", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2839,7 +2758,8 @@ private fun Composer(
                         .fillMaxWidth()
                         .heightIn(min = 42.dp)
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
-                        .focusRequester(focusRequester),
+                        .focusRequester(focusRequester)
+                        .focusProperties { canFocus = active },
                     enabled = true,
                     readOnly = !enabled,
                     textStyle = inputStyle,
@@ -2927,34 +2847,7 @@ private fun Composer(
 
                     Spacer(Modifier.width(6.dp))
 
-                    Surface(
-                        onClick = { startVoiceInput() },
-                        enabled = enabled,
-                        shape = CircleShape,
-                        color = if (listeningVoice) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            chipBg
-                        },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.Mic,
-                                contentDescription = if (listeningVoice) "停止语音识别" else "语音输入",
-                                tint = if (listeningVoice) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(19.dp),
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(6.dp))
-
-                    // The chip takes whatever is left so attach + mic + send
+                    // The chip takes whatever is left so attach + send
                     // always fit on a narrow phone, while keeping breathing
                     // room before the send/stop button.
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -3039,6 +2932,7 @@ private fun Composer(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerModelChip(
     controls: AiControls?,
@@ -3061,7 +2955,7 @@ private fun ComposerModelChip(
             0.5.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
         ),
-        modifier = Modifier.widthIn(max = 168.dp),
+        modifier = Modifier.widthIn(max = 220.dp),
     ) {
         Row(
             modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
@@ -3080,8 +2974,9 @@ private fun ComposerModelChip(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .basicMarquee(initialDelayMillis = 800, repeatDelayMillis = 1400),
             )
             if (parts.effort.isNotBlank()) {
                 Spacer(Modifier.width(4.dp))
@@ -3141,8 +3036,8 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String,
 @Composable
 private fun MessageBubble(
     message: AiMessage,
-    markdown: io.noties.markwon.Markwon,
-    renderCache: AiMessageRenderCache,
+    imageTransformer: com.mikepenz.markdown.model.ImageTransformer,
+    onLink: (String) -> Unit,
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
@@ -3166,10 +3061,10 @@ private fun MessageBubble(
                 modifier = Modifier.widthIn(max = 312.dp),
             ) {
                 SelectionContainer {
-                    AiMarkdownRendered(
-                        markwon = markdown,
-                        rendered = renderCache.user(message.id, message.content),
+                    AiMarkdown(
+                        content = message.content,
                         textColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        compact = true,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
@@ -3212,14 +3107,8 @@ private fun MessageBubble(
             }
             latestOnFinished()
         }
-        val isTypingNow = visibleChars < message.content.length
-        val shownContent = if (isTypingNow) message.content.substring(0, visibleChars) else message.content
-        var fullscreenCode by remember { mutableStateOf<Pair<String, String>?>(null) }
-        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val blocks = remember(shownContent, markdown, renderCache, isTypingNow) {
-            if (isTypingNow) aiMarkdownBlocks(markdown.parse(shownContent))
-            else renderCache.blocks(message.id, shownContent)
-        }
+        val shownContent = aiMessageShownContent(message.content, visibleChars, shouldAnimate)
+        val isTypingNow = shouldAnimate && visibleChars < message.content.length
         val displaySender = remember(message.model, senderFallback) {
             aiModelDisplayName(message.model).ifBlank { senderFallback }
         }
@@ -3298,113 +3187,27 @@ private fun MessageBubble(
                         )
                     }
                     SelectionContainer {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            blocks.forEach { block ->
-                                AiMarkdownBlockView(
-                                    markwon = markdown,
-                                    block = block,
-                                    textColor = MaterialTheme.colorScheme.onSurface,
-                                ) { language, code ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                                        border = BorderStroke(
-                                            0.5.dp,
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Column(Modifier.fillMaxWidth()) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(
-                                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f),
-                                                    )
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                            ) {
-                                                Text(
-                                                    text = language.ifBlank { "code" },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            fullscreenCode = language to code
-                                                        }
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.OpenInFull,
-                                                        contentDescription = "全屏查看代码",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(12.dp),
-                                                    )
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .clickable {
-                                                            copyToSystemClipboard(
-                                                                context,
-                                                                "code",
-                                                                code,
-                                                                "已复制代码",
-                                                            )
-                                                        }
-                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.ContentCopy,
-                                                        contentDescription = "复制代码",
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(12.dp),
-                                                    )
-                                                    Spacer(Modifier.width(3.dp))
-                                                    Text(
-                                                        text = "复制",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                    )
-                                                }
-                                            }
-                                            val highlightedCode = remember(code, language, isDarkTheme) {
-                                                highlightCodeBlock(code, language, isDarkTheme)
-                                            }
-                                            Text(
-                                                text = highlightedCode,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 12.sp,
-                                                lineHeight = 18.sp,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .horizontalScroll(rememberScrollState())
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        if (isTypingNow) {
+                            Text(
+                                text = shownContent,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                            )
+                        } else {
+                            AiMarkdown(
+                                content = shownContent,
+                                textColor = MaterialTheme.colorScheme.onSurface,
+                                imageTransformer = imageTransformer,
+                                onLink = onLink,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 11.dp),
+                            )
                         }
                     }
                 }
             }
-        }
-        fullscreenCode?.let { (lang, code) ->
-            FullScreenCodeDialog(
-                language = lang,
-                code = code,
-                onCopy = { copyToSystemClipboard(context, "code", code, "已复制代码") },
-                onDismiss = { fullscreenCode = null },
-            )
         }
     }
 }

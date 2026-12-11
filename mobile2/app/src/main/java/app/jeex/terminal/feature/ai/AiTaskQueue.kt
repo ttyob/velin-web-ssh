@@ -1,51 +1,23 @@
 package app.jeex.terminal.feature.ai
 
 import android.content.Context
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.UUID
+import java.security.MessageDigest
 
 internal const val MAX_AI_QUEUE_SIZE = 10
 
-@Serializable
-internal data class QueuedAttachment(
-    val remotePath: String,
-    val label: String,
-    val isImage: Boolean,
-)
-
-@Serializable
-internal data class QueuedAiTask(
-    val id: String,
-    val text: String,
-    val attachments: List<QueuedAttachment> = emptyList(),
-    val createdAt: Long = 0L,
-) {
-    fun toPayload(): String {
-        val draftText = text.trim()
-        val fileLines = attachments.joinToString("\n") { item ->
-            if (item.remotePath.any { it.isWhitespace() }) "\"${item.remotePath}\"" else item.remotePath
-        }
-        return when {
-            draftText.isEmpty() -> fileLines
-            fileLines.isEmpty() -> draftText
-            else -> "$draftText\n$fileLines"
-        }
-    }
-
-    fun previewLabel(): String {
-        val singleLine = text.trim().replace(Regex("\\s+"), " ")
-        if (singleLine.isNotEmpty()) return singleLine
-        val first = attachments.firstOrNull()?.label?.trim().orEmpty()
-        return when {
-            attachments.size > 1 && first.isNotEmpty() -> "$first 等 ${attachments.size} 个附件"
-            first.isNotEmpty() -> first
-            attachments.isNotEmpty() -> "${attachments.size} 个附件"
-            else -> "空任务"
-        }
-    }
+// Scope contains a NUL delimiter, which cannot appear in SharedPreferences XML.
+// Hash the complete identity before using it as a preference key.
+internal fun aiQueueOutboxKey(scope: String, sessionId: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest((scope + "\u0000" + sessionId).toByteArray(Charsets.UTF_8))
+    return "v2|" + bytes.joinToString("") { "%02x".format(it) }
 }
+
+
+internal typealias QueuedAttachment = app.jeex.terminal.core.model.AiQueueAttachment
+internal typealias QueuedAiTask = app.jeex.terminal.core.model.AiQueueTask
 
 internal object AiTaskQueueOps {
     fun enqueue(
@@ -119,6 +91,24 @@ internal class AiTaskQueueStore(
         return runCatching {
             json.decodeFromString(ListSerializer(QueuedAiTask.serializer()), raw)
         }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun outbox(scope: String, sessionId: String): List<QueuedAiTask> = load(aiQueueOutboxKey(scope, sessionId))
+
+    fun putOutbox(scope: String, sessionId: String, task: QueuedAiTask) {
+        synchronized(AiTaskQueueStore::class.java) {
+            val key = aiQueueOutboxKey(scope, sessionId)
+            val current = load(key)
+            save(key, current.filterNot { it.id == task.id } + task)
+        }
+    }
+
+    fun removeOutbox(scope: String, sessionId: String, id: String) {
+        synchronized(AiTaskQueueStore::class.java) {
+            val key = aiQueueOutboxKey(scope, sessionId)
+            save(key, load(key).filterNot { it.id == id })
+        }
     }
 
     fun save(sessionId: String, tasks: List<QueuedAiTask>) {

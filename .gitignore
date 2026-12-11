@@ -31,3 +31,5 @@ dist/
 /build/bin/
 /desktop/wailsjs/
 .well-known/acme-challenge/
+
+!/docs/local-terminal.md

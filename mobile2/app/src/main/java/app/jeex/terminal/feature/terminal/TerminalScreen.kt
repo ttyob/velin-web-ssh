@@ -1225,11 +1225,11 @@ private fun TerminalScreenContent(
                         DropdownMenu(
                             expanded = showMenu,
                             onDismissRequest = { showMenu = false },
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
                         ) {
                             TerminalMenuContent(
                                 controlled = controlled,
                                 uploadingImage = uploadingImage,
+                                filesAvailable = session.hostId != "local",
                                 immersive = immersive,
                                 onDismiss = { showMenu = false },
                                 onPasteComposer = { pasteIntoComposer() },
@@ -1346,11 +1346,11 @@ private fun TerminalScreenContent(
                         DropdownMenu(
                             expanded = showMenu,
                             onDismissRequest = { showMenu = false },
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
                         ) {
                             TerminalMenuContent(
                                 controlled = controlled,
                                 uploadingImage = uploadingImage,
+                                filesAvailable = session.hostId != "local",
                                 immersive = immersive,
                                 onDismiss = { showMenu = false },
                                 onPasteComposer = { pasteIntoComposer() },
@@ -2171,6 +2171,7 @@ private fun TerminalComposer(
 
 @Composable
 private fun TerminalMenuContent(
+    filesAvailable: Boolean,
     controlled: Boolean,
     uploadingImage: Boolean,
     immersive: Boolean,
@@ -2220,7 +2221,7 @@ private fun TerminalMenuContent(
     DropdownMenuItem(
         text = { Text(if (uploadingImage) "发送图片…" else "发送图片") },
         leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
-        enabled = !uploadingImage,
+        enabled = !uploadingImage && filesAvailable,
         onClick = {
             onDismiss()
             onSendImage()
@@ -2229,6 +2230,7 @@ private fun TerminalMenuContent(
     DropdownMenuItem(
         text = { Text("文件管理") },
         leadingIcon = { Icon(Icons.Rounded.Folder, contentDescription = null) },
+        enabled = filesAvailable,
         onClick = {
             onDismiss()
             onFiles()

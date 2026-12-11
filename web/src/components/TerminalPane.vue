@@ -2998,6 +2998,7 @@ defineExpose({
       </div>
       <div class="terminal-tools">
         <TerminalResourceStrip
+          v-if="session.hostID !== 'local'"
           :hostID="session.hostID"
           :sessionID="session.id"
           :active="visible && connected"

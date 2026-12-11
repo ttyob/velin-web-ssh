@@ -1,7 +1,10 @@
 package app.jeex.terminal.feature.ai
 
+import app.jeex.terminal.core.model.AiActivity
 import app.jeex.terminal.core.model.AiMessage
+import app.jeex.terminal.core.model.AiSessionUsage
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +48,51 @@ class AiConversationStoreTest {
     }
 
     @Test
+    fun displayFieldsSurviveRecreationWithoutPersistingInputAuthority() {
+        val root = temporary.newFolder()
+        val saved = snapshot().copy(
+            activities = listOf(
+                AiActivity(id = "tool", turnID = "turn", text = "Read source", kind = "tool",
+                    timestamp = "2026-01-01", messageIDs = listOf("answer")),
+                AiActivity(id = "live", turnID = "turn", text = "Working", kind = "thinking"),
+            ),
+            turnState = "awaiting_input",
+            usage = AiSessionUsage(inputTokens = 100, cachedTokens = 20, cacheWriteTokens = 5,
+                outputTokens = 40, reasoningTokens = 10, totalTokens = 140, cost = 0.25,
+                currency = "USD", costKnown = true, estimated = true),
+        )
+        AiConversationStore(root, json, "scope").save(saved)
+        assertEquals(saved, AiConversationStore(root, json, "scope").load("session"))
+        val encoded = root.walkTopDown().single { it.extension == "json" }.readText()
+        val keys = json.parseToJsonElement(encoded).jsonObject.keys
+        assertTrue(keys.containsAll(listOf("activities", "turnState", "usage")))
+        assertTrue(keys.intersect(setOf("inputEnabled", "awaitingInput", "pending", "confirmation",
+            "terminalInteraction", "requestID", "fingerprint", "signature", "activitySignature",
+            "after", "historyCursor", "windowStart", "catchingUp")).isEmpty())
+    }
+
+    @Test
+    fun legacyVersionOneSnapshotsDefaultDisplayFieldsAndIgnoreRealtimeFields() {
+        val root = temporary.newFolder()
+        val store = AiConversationStore(root, json, "scope")
+        store.save(snapshot())
+        val file = root.walkTopDown().single { it.extension == "json" }
+        file.writeText("""{"version":1,"sessionId":"session","messages":[{"id":"old"}],
+            "inputEnabled":true,"signature":"must-not-persist","after":42,"historyCursor":"cursor"}""")
+        val loaded = store.load("session")!!
+        assertEquals(1, loaded.version)
+        assertEquals(emptyList<AiActivity>(), loaded.activities)
+        assertEquals("", loaded.turnState)
+        assertNull(loaded.usage)
+        store.save(loaded)
+        val keys = json.parseToJsonElement(file.readText()).jsonObject.keys
+        assertFalse(keys.contains("inputEnabled"))
+        assertFalse(keys.contains("signature"))
+        assertFalse(keys.contains("after"))
+        assertFalse(keys.contains("historyCursor"))
+    }
+
+    @Test
     fun accountsServersAndSessionsDoNotShareHistory() {
         val root = temporary.newFolder()
         AiConversationStore(root, json, "server/account").save(snapshot())
@@ -66,6 +114,73 @@ class AiConversationStoreTest {
             AiMessage(id = "m$it", role = "assistant", content = "x".repeat(70_000))
         }))
         assertEquals(listOf("m3", "m4"), byCharacters.messages.map { it.id })
+    }
+
+    @Test
+    fun activitiesOnlyReferenceRetainedMessagesAndEvictedReferencesDoNotBecomeLive() {
+        val bounded = boundedAiConversationSnapshot(snapshot().copy(
+            messages = (0..99).map { AiMessage(id = "m$it") } + AiMessage(id = "local:pending"),
+            activities = listOf(
+                AiActivity(id = "expired", messageIDs = listOf("m0", "missing", "local:pending")),
+                AiActivity(id = "mixed", messageIDs = listOf("m0", "m20", "m99", "m99", "local:pending")),
+                AiActivity(id = "live", text = "Working"),
+            ),
+        ))
+        assertEquals(listOf("mixed", "live"), bounded.activities.map { it.id })
+        assertEquals(listOf("m20", "m99"), bounded.activities.first().messageIDs)
+        assertTrue(bounded.activities.last().messageIDs.isEmpty())
+        assertEquals(bounded, boundedAiConversationSnapshot(bounded))
+    }
+
+    @Test
+    fun newestActivitiesAndLiveActivitiesHaveSeparateCountBounds() {
+        val bounded = boundedAiConversationSnapshot(snapshot().copy(
+            activities = (0..199).map {
+                AiActivity(id = "bound$it", messageIDs = listOf("answer"))
+            } + (0..39).map { AiActivity(id = "live$it") },
+        ))
+        assertEquals(160, bounded.activities.size)
+        assertEquals((60..199).map { "bound$it" } + (20..39).map { "live$it" }, bounded.activities.map { it.id })
+        assertEquals(20, bounded.activities.count { it.messageIDs.isEmpty() })
+    }
+
+    @Test
+    fun activityTextSharesTranscriptBudgetAndOversizedLiveTextIsTruncated() {
+        val bounded = boundedAiConversationSnapshot(snapshot().copy(
+            messages = listOf(AiMessage(id = "answer", content = "x".repeat(159_000))),
+            activities = listOf(AiActivity(id = "live", text = "y".repeat(1_000_000))),
+        ))
+        assertEquals(159_000, bounded.messages.single().content.length)
+        assertEquals("y".repeat(996), bounded.activities.single().text)
+        assertEquals(160_000, snapshotCharacters(bounded))
+        assertEquals(bounded, boundedAiConversationSnapshot(bounded))
+        val full = boundedAiConversationSnapshot(bounded.copy(
+            messages = listOf(AiMessage(id = "answer", content = "x".repeat(160_000))),
+        ))
+        assertTrue(full.activities.isEmpty())
+    }
+
+    @Test
+    fun largeActivityFieldsAreBoundedOnSaveAndLoad() {
+        val root = temporary.newFolder()
+        val store = AiConversationStore(root, json, "scope")
+        val large = snapshot().copy(
+            activities = listOf(
+                AiActivity(id = "x".repeat(10_000), text = "oversized identity"),
+                AiActivity(id = "live", turnID = "turn", kind = "tool", timestamp = "now",
+                    text = "z".repeat(100_000)),
+            ),
+            turnState = "s".repeat(1_000), usage = AiSessionUsage(currency = "c".repeat(1_000)),
+        )
+        store.save(large)
+        val loaded = store.load("session")!!
+        assertEquals(listOf("live"), loaded.activities.map { it.id })
+        assertEquals(4_096, snapshotCharacters(loaded) - loaded.messages.sumOf { it.content.length })
+        assertEquals(64, loaded.turnState.length)
+        assertEquals(16, loaded.usage!!.currency.length)
+        val file = root.walkTopDown().single { it.extension == "json" }
+        file.writeText(json.encodeToString(AiConversationSnapshot.serializer(), large))
+        assertEquals(loaded, store.load("session"))
     }
 
     @Test
@@ -96,6 +211,47 @@ class AiConversationStoreTest {
         assertTrue(root.walkTopDown().single { it.extension == "json" }.length() <= 512 * 1024)
         assertFalse(root.walkTopDown().any { it.extension == "tmp" })
     }
+
+    @Test
+    fun escapedActivitiesRespectCharacterAndDiskBoundsWithoutEvictingMessages() {
+        val root = temporary.newFolder()
+        val store = AiConversationStore(root, json, "scope")
+        val saved = snapshot().copy(activities = (0..159).map {
+            AiActivity(id = "tool$it", turnID = "turn", kind = "tool", timestamp = "now",
+                text = "\u0001".repeat(10_000), messageIDs = listOf("answer"))
+        })
+        val bounded = boundedAiConversationSnapshot(saved)
+        assertTrue(snapshotCharacters(bounded) <= 160_000)
+        assertTrue(bounded.activities.all { activity ->
+            snapshotCharacters(snapshot().copy(messages = emptyList(), activities = listOf(activity))) <= 4_096
+        })
+        store.save(saved)
+        val loaded = store.load("session")!!
+        assertEquals(saved.messages, loaded.messages)
+        assertTrue(loaded.activities.isNotEmpty())
+        assertTrue(loaded.activities.size < bounded.activities.size)
+        assertEquals(bounded.activities.takeLast(loaded.activities.size), loaded.activities)
+        assertTrue(snapshotCharacters(loaded) <= 160_000)
+        assertTrue(loaded.activities.all { it.messageIDs == listOf("answer") })
+        assertTrue(root.walkTopDown().single { it.extension == "json" }.length() <= 512 * 1024)
+        assertFalse(root.walkTopDown().any { it.extension == "tmp" })
+    }
+
+    @Test
+    fun oversizedNonTranscriptMetadataNeverWritesAnUnreadableSnapshot() {
+        val root = temporary.newFolder()
+        val store = AiConversationStore(root, json, "scope")
+        store.save(snapshot().copy(label = "x".repeat(512 * 1024 + 1), messages = emptyList(),
+            activities = listOf(AiActivity(id = "live", text = "working"))))
+        assertNull(store.load("session"))
+        assertFalse(root.walkTopDown().any { it.extension == "json" || it.extension == "tmp" })
+    }
+
+    private fun snapshotCharacters(snapshot: AiConversationSnapshot): Int =
+        snapshot.messages.sumOf { it.content.length } + snapshot.activities.sumOf { activity ->
+            activity.id.length + activity.turnID.length + activity.kind.length + activity.timestamp.length +
+                activity.text.length + activity.messageIDs.sumOf { it.length }
+        }
 
     @Test
     fun pruningAndForgettingBoundDiskUsage() {

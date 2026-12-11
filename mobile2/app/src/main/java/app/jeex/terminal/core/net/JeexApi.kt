@@ -192,7 +192,14 @@ class JeexApi(val auth: AuthStore) {
         return builder.method(method, body).build()
     }
 
-    suspend fun ensureCsrf(force: Boolean = false): String {
+    private fun queueIdentity(): String = auth.serverUrl + "\u0000" + auth.lastUsername
+
+    private fun requireIdentity(expected: String?) {
+        if (expected != null && expected != queueIdentity()) throw ApiException(0, "identity_changed", "服务器或账号已切换，请重新打开会话")
+    }
+
+    suspend fun ensureCsrf(force: Boolean = false, expectedIdentity: String? = null): String {
+        requireIdentity(expectedIdentity)
         if (!force && auth.csrfToken.isNotEmpty()) return auth.csrfToken
         val request = Request.Builder()
             .url(url("/api/csrf"))
@@ -205,18 +212,23 @@ class JeexApi(val auth: AuthStore) {
             json.parseToJsonElement(text).jsonObject["token"]?.jsonPrimitive?.content
         }.getOrNull().orEmpty()
         if (token.isBlank()) throw ApiException(code, "csrf_failed", "无法获取安全令牌")
+        requireIdentity(expectedIdentity)
         auth.csrfToken = token
         return token
     }
 
-    private suspend fun raw(path: String, method: String, body: RequestBody? = null, timeoutMillis: Long = 0): String {
+    private suspend fun raw(path: String, method: String, body: RequestBody? = null, timeoutMillis: Long = 0, expectedIdentity: String? = null): String {
+        requireIdentity(expectedIdentity)
         var (code, text) = executeText(buildRequest(path, method, body), timeoutMillis)
+        requireIdentity(expectedIdentity)
         if (code == 403 && text.contains("csrf_rejected")) {
-            ensureCsrf(force = true)
+            ensureCsrf(force = true, expectedIdentity = expectedIdentity)
+            requireIdentity(expectedIdentity)
             val retry = executeText(buildRequest(path, method, body), timeoutMillis)
             code = retry.first
             text = retry.second
         }
+        requireIdentity(expectedIdentity)
         if (code == 401) auth.loggedIn = false
         if (code !in 200..299) throw decodeError(code, text)
         return text
@@ -313,6 +325,15 @@ class JeexApi(val auth: AuthStore) {
 
     suspend fun me(): User = decode(raw("/api/auth/me", "GET"))
 
+    suspend fun serverUpdate(refresh: Boolean = false): ServerUpdateInfo =
+        decode(raw("/api/system/update" + if (refresh) "?refresh=1" else "", "GET", timeoutMillis = 12_000))
+
+    suspend fun startServerUpdate(): ServerUpdateInfo {
+        ensureCsrf()
+        return decode(raw("/api/admin/system/update", "POST", emptyBody(), timeoutMillis = 15_000))
+    }
+
+
     suspend fun logout() {
         runCatching { raw("/api/auth/logout", "POST", emptyBody()) }
         cookieJar.clear()
@@ -354,6 +375,13 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun sessions(): List<SessionRecord> = decode(raw("/api/sessions", "GET"))
+
+    suspend fun localTerminalInfo(): app.jeex.terminal.core.model.LocalTerminalInfo =
+        decode(raw("/api/local-terminal", "GET"))
+
+    suspend fun createLocalTerminal(name: String = ""): SessionRecord =
+        decode(raw("/api/local-terminal", "POST", encode(mapOf("name" to name))))
+
 
     suspend fun createSession(request: CreateSessionRequest): SessionRecord =
         decode(raw("/api/sessions", "POST", encode(request)))
@@ -411,6 +439,35 @@ class JeexApi(val auth: AuthStore) {
         val query = "before=" + encodeQuery(before) + "&generation=" + encodeQuery(generation) +
             "&record=" + encodeQuery(record)
         return decode(raw("/api/sessions/$sessionId/ai-conversation/stream?$query", "GET"))
+    }
+
+    suspend fun aiQueue(sessionId: String): AiRemoteQueue {
+        val identity = queueIdentity()
+        return decode(raw("/api/sessions/$sessionId/ai-queue", "GET", expectedIdentity = identity))
+    }
+
+    suspend fun enqueueAiTask(sessionId: String, task: AiQueueTask, paused: Boolean = false): AiRemoteQueue {
+        val identity = queueIdentity()
+        ensureCsrf(expectedIdentity = identity)
+        return decode(raw("/api/sessions/$sessionId/ai-queue", "POST", encode(AiQueueSubmit(task.toWire(), paused)), expectedIdentity = identity))
+    }
+
+    suspend fun controlAiQueue(sessionId: String, action: String, revision: Long): AiRemoteQueue {
+        val identity = queueIdentity()
+        ensureCsrf(expectedIdentity = identity)
+        return decode(raw("/api/sessions/$sessionId/ai-queue/control", "POST", encode(AiQueueControl(action = action, revision = revision)), expectedIdentity = identity))
+    }
+
+    suspend fun editAiQueue(sessionId: String, taskId: String, action: String, text: String, revision: Long): AiRemoteQueue {
+        val identity = queueIdentity()
+        ensureCsrf(expectedIdentity = identity)
+        return decode(raw("/api/sessions/$sessionId/ai-queue/${encodeQuery(taskId)}", "PATCH", encode(AiQueueEdit(action, text, revision)), expectedIdentity = identity))
+    }
+
+    suspend fun deleteAiQueue(sessionId: String, taskId: String, revision: Long): AiRemoteQueue {
+        val identity = queueIdentity()
+        ensureCsrf(expectedIdentity = identity)
+        return decode(raw("/api/sessions/$sessionId/ai-queue/${encodeQuery(taskId)}", "DELETE", encode(AiQueueDelete(revision = revision)), expectedIdentity = identity))
     }
 
     suspend fun aiSend(sessionId: String, text: String) {

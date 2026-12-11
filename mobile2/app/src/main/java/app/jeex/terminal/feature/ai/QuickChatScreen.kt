@@ -6,9 +6,6 @@ import android.widget.EditText
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,9 +29,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
 import app.jeex.terminal.core.model.*
 import app.jeex.terminal.core.net.JeexApi
-import io.noties.markwon.Markwon
-import io.noties.markwon.ext.tables.TablePlugin
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -61,12 +55,6 @@ fun QuickChatScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
     var modelMenu by remember { mutableStateOf(false) }
     var effortMenu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val markwon = remember(context, colors) {
-        Markwon.builder(context)
-            .usePlugin(TablePlugin.create(context))
-            .usePlugin(StrikethroughPlugin.create())
-            .build()
-    }
     val disabled = busy || remoteBusy || uploading || !loaded
     suspend fun reload() {
         val result = api.quickChat()
@@ -176,22 +164,12 @@ fun QuickChatScreen(api: JeexApi, active: Boolean = true, onBack: () -> Unit) {
                             if (expanded) SelectionContainer { Text(message.reasoning, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                         }
                         SelectionContainer {
-                            if (message.role == "user") Text(message.content)
-                            else Column {
-                                val blocks = remember(markwon, message.content) { aiMarkdownBlocks(markwon.parse(message.content)) }
-                                blocks.forEach { block ->
-                                    AiMarkdownBlockView(markwon, block, colors.onSurface) { language, code ->
-                                        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                                Text(language.ifBlank { "text" }, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                                                TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) { Text("复制代码") }
-                                            }
-                                            val dark = colors.surface.luminance() < 0.5f
-                                            Text(highlightCodeBlock(code, language, dark), fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, modifier = Modifier.horizontalScroll(rememberScrollState()))
-                                        }
-                                    }
-                                }
-                            }
+                            AiMarkdown(
+                                content = message.content,
+                                textColor = colors.onSurface,
+                                compact = message.role == "user",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                         if (message.status != "complete") Text(if (message.status == "streaming") "正在生成…" else "生成已停止", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

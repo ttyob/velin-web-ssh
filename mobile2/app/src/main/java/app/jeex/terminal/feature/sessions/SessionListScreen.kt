@@ -92,6 +92,7 @@ fun SessionListScreen(
     val hostsById = remember(state.hosts) { state.hosts.associateBy { it.id } }
 
     var showCreate by remember { mutableStateOf(false) }
+    var newSessionMenu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SessionRecord?>(null) }
     var disconnecting by remember { mutableStateOf<SessionRecord?>(null) }
 
@@ -133,8 +134,9 @@ fun SessionListScreen(
                     }
                 },
                 actions = {
+                    Box {
                     Surface(
-                        onClick = { onCreateAiSession?.invoke() ?: run { showCreate = true } },
+                        onClick = { newSessionMenu = true },
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                         contentColor = MaterialTheme.colorScheme.primary,
@@ -147,6 +149,26 @@ fun SessionListScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
+                    }
+                    DropdownMenu(expanded = newSessionMenu, onDismissRequest = { newSessionMenu = false }) {
+                        state.localTerminal?.takeIf { it.available }?.let { local ->
+                            DropdownMenuItem(
+                                text = { Column {
+                                    Text("本地终端")
+                                    Text("${if (local.container) "Jeex 容器内" else "Jeex 所在机器"} · ${local.platform} · ${local.shell}", style = MaterialTheme.typography.labelSmall)
+                                } },
+                                enabled = !state.creating,
+                                onClick = {
+                                    newSessionMenu = false
+                                    viewModel.create("local", "", "normal") { onOpenSession(it) }
+                                },
+                            )
+                        }
+                        DropdownMenuItem(text = { Text("SSH 终端") }, onClick = { newSessionMenu = false; showCreate = true })
+                        if (onCreateAiSession != null) {
+                            DropdownMenuItem(text = { Text("AI 会话") }, onClick = { newSessionMenu = false; onCreateAiSession() })
+                        }
+                    }
                     }
                 },
             )
@@ -353,7 +375,7 @@ private fun SessionCard(
                             },
                         ) {
                             Text(
-                                text = if (isTmux) "tmux" else "普通",
+                                text = if (session.hostId == "local") "本地" else if (isTmux) "tmux" else "普通",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
                                     lineHeight = 12.sp,
@@ -405,7 +427,7 @@ private fun SessionCard(
                 // Quick actions
                 Surface(
                     onClick = onFiles,
-                    enabled = !busy,
+                    enabled = !busy && session.hostId != "local",
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,

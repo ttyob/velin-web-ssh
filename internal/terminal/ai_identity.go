@@ -40,11 +40,48 @@ func (s *Session) noteAIIdentityInput(data []byte) {
 	}
 }
 
-// InspectAIStatus serializes a bounded, non-model /status query with all
-// browser/mobile input. The caller must first prove an idle, empty composer.
-// Rechecking the observation under the input lock prevents overwriting a draft.
-func (s *Session) InspectAIStatus(ctx context.Context, fingerprint string, inspect func(func([]byte) error) (string, error)) (string, error) {
-	return s.inspectAIStatus(ctx, fingerprint, inspect, s.ObserveInteraction)
+// ObserveAIStatus preserves foreground and user-input checks while allowing
+// assistant output to advance. A read-only /status query is valid mid-turn.
+func (s *Session) ObserveAIStatus(ctx context.Context) (InteractionObservation, error) {
+	return s.observeAIStatus(ctx, s.ForegroundCommandLines, s.BridgeScreenSnapshot)
+}
+func (s *Session) observeAIStatus(ctx context.Context, foreground func(context.Context) ([]string, error), capture func(context.Context) (BridgeSnapshot, error)) (InteractionObservation, error) {
+	before := s.interactionCursor()
+	if before.Closed || before.HistoryMode {
+		return InteractionObservation{}, ErrInteractionStale
+	}
+	lines, err := foreground(ctx)
+	if err != nil {
+		return InteractionObservation{}, err
+	}
+	screen, err := capture(ctx)
+	if err != nil {
+		return InteractionObservation{}, err
+	}
+	after := s.interactionCursor()
+	if !sameInteractionInput(before, after) {
+		return InteractionObservation{}, ErrInteractionStale
+	}
+	empty := ""
+	fingerprint := interactionFingerprint(BridgeSnapshot{Capture: &empty}, lines, after)
+	return InteractionObservation{Screen: screen, Foreground: lines, Fingerprint: fingerprint}, nil
+}
+
+// InspectAIStatus serializes a read-only status query with browser/mobile input.
+// The foreground, input generation and empty composer are rechecked under the
+// input lock. Changes to the answer body do not invalidate a safe query.
+func (s *Session) InspectAIStatus(ctx context.Context, fingerprint string, allow func(BridgeSnapshot) bool, inspect func(func([]byte) error) (string, error)) (string, error) {
+	observe := func(ctx context.Context) (InteractionObservation, error) {
+		observation, err := s.ObserveAIStatus(ctx)
+		if err != nil {
+			return observation, err
+		}
+		if !allow(observation.Screen) {
+			return observation, ErrInteractionStale
+		}
+		return observation, nil
+	}
+	return s.inspectAIStatus(ctx, fingerprint, inspect, observe)
 }
 func (s *Session) inspectAIStatus(ctx context.Context, fingerprint string, inspect func(func([]byte) error) (string, error), observe func(context.Context) (InteractionObservation, error)) (string, error) {
 

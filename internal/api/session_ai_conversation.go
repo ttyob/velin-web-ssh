@@ -33,6 +33,7 @@ type sessionAIConversation struct {
 	SupportsEffort  bool                    `json:"supportsEffort"`
 	Foreground      []string                `json:"foreground,omitempty"`
 	SessionDetected bool                    `json:"sessionDetected"`
+	CodexThreadID   string                  `json:"codexThreadId,omitempty"`
 	Context         agentChatContextSummary `json:"context"`
 }
 
@@ -141,6 +142,13 @@ func (a *API) sessionAIConversationInfo(w http.ResponseWriter, r *http.Request) 
 		SupportsFiles:   transcriptSupported,
 		SessionDetected: transcriptSupported,
 		Foreground:      lines,
+	}
+	// A startup resume ID is exact evidence only until a slash command can
+	// switch the TUI in place. Never infer a thread from cwd or recency.
+	if cli == "codex" && live.AIIdentityGeneration() == 0 {
+		if id := resumeSessionID(lines, "codex"); aiStatusID.MatchString(id) {
+			result.CodexThreadID = id
+		}
 	}
 	if directory, directoryErr := live.BridgeDirectory(ctx); directoryErr == nil {
 		result.Directory = strings.TrimSpace(directory)

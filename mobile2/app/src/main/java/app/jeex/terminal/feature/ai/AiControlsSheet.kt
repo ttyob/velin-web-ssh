@@ -298,6 +298,7 @@ internal fun AiControlsSheet(
     onModel: (String) -> Unit,
     onEffort: (String) -> Unit,
     onCompact: () -> Unit,
+    onCodexTrial: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -371,6 +372,12 @@ internal fun AiControlsSheet(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+            }
+
+            if (onCodexTrial != null) {
+                TextButton(onClick = onCodexTrial, modifier = Modifier.fillMaxWidth()) {
+                    Text("试用 Codex 结构化对话")
                 }
             }
 

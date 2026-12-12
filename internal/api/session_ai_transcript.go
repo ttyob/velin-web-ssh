@@ -585,6 +585,8 @@ func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Clie
 		}
 		if record, err := resolveAIObservedTranscript(ctx, live, sshClient, client, procRoot, home, sessionID, panePID, cli, directory, foregroundProcesses); err == nil || errors.Is(err, errAITranscriptPending) {
 			return record, err
+		} else if live != nil {
+			recordAIIdentityFailure(sessionID, cli, err)
 		}
 		// PID logs describe historical thread activity too. Never let them
 		// override the live TUI's status or a pending runtime identity switch.
@@ -600,10 +602,10 @@ func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Clie
 	if len(records) != 1 || foreground != 1 {
 		message := "无法唯一定位当前终端前台 CLI 打开的可写会话记录，不会读取其他会话"
 		if cli == "codex" {
-			return "", fmt.Errorf("%w；终端空闲且输入框为空时将自动重试", errAITranscriptUnbound)
+			return "", fmt.Errorf("%w；输入框可用时将自动重试识别", errAITranscriptUnbound)
 		}
 		if cli == "agy" || cli == "claude" {
-			return "", fmt.Errorf("%w；终端空闲且输入框为空时将自动重试", errAITranscriptUnbound)
+			return "", fmt.Errorf("%w；输入框可用时将自动重试识别", errAITranscriptUnbound)
 		}
 		return "", errors.New(message)
 	}

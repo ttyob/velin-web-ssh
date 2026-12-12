@@ -85,6 +85,7 @@ data class AiInfo(
     val supportsFiles: Boolean = false,
     val sessionDetected: Boolean = false,
     val bindingRequired: Boolean = false,
+    val codexThreadId: String = "",
 )
 
 @Serializable

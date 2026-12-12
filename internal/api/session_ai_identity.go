@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"regexp"
 	"sort"
@@ -13,27 +14,121 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	uv "github.com/charmbracelet/ultraviolet"
+	vt "github.com/charmbracelet/x/vt"
 	"github.com/pkg/sftp"
+	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
 	"github.com/ttyob/velin-web-ssh/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 
-var aiStatusID = regexp.MustCompile(`(?im)^\s*(?:Session(?:\s+ID)?|Thread ID)\s*[:：]\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s*$`)
+var aiStatusID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var aiStatusLabel = regexp.MustCompile(`(?i)^[ \t]*(?:Session(?:[ \t]+ID)?|Thread[ \t]+ID)[ \t]*[:：][ \t]*(.*)$`)
+var aiStatusIDFragment = regexp.MustCompile(`(?i)^[0-9a-f-]+$`)
 var aiObservedBindings sync.Map
 var aiObservedBindingLocks sync.Map
+var aiIdentityFailures sync.Map
 
 type aiObservedBinding struct {
 	record, title string
 	generation    uint64
-	at            time.Time
+}
+
+// Both tmux capture and the terminal replay describe the same visible screen.
+// Replaying VT output is required for normal PTYs and tmux versions for which
+// capture-pane is unavailable. Stripping ANSI alone would retain old popups.
+func aiStatusScreen(screen terminal.BridgeSnapshot) string {
+	if screen.Capture != nil {
+		return terminalPlainText(*screen.Capture)
+	}
+	return terminalPlainText(sessionbridge.RenderText(screen.Raw, screen.Cols, screen.Rows, max(2, screen.Rows)))
+}
+
+// Codex changes its empty-composer suggestions between versions. A suggestion
+// is rendered faint; actual draft text is not. Inspect those cells rather than
+// requiring one English placeholder or mistaking a suggestion for a draft.
+func aiStatusComposerEmptyScreen(screen terminal.BridgeSnapshot, cli string) bool {
+	plain := aiStatusScreen(screen)
+	if cli != "codex" {
+		return aiStatusComposerEmpty(plain, cli)
+	}
+	cols, rows, raw := max(2, min(1000, screen.Cols)), max(2, min(500, screen.Rows)), screen.Raw
+	if screen.Capture != nil {
+		text := strings.ReplaceAll(*screen.Capture, "\r\n", "\n")
+		cols, rows = 1000, max(2, min(500, strings.Count(text, "\n")+1))
+		raw = []byte(strings.ReplaceAll(text, "\n", "\r\n"))
+	}
+	emulator := vt.NewEmulator(cols, rows)
+	_ = emulator.InputPipe().(io.Closer).Close()
+	defer emulator.Close()
+	_, _ = emulator.Write(raw)
+	for row := rows - 1; row >= max(0, rows-12); row-- {
+		marker, content, faint := false, false, true
+		for col := 0; col < cols; col++ {
+			cell := emulator.CellAt(col, row)
+			if cell == nil || strings.TrimFunc(cell.Content, unicode.IsSpace) == "" {
+				continue
+			}
+			if !marker {
+				if cell.Content != "›" {
+					break
+				}
+				marker = true
+				continue
+			}
+			content = true
+			faint = faint && cell.Style.Attrs&uv.AttrFaint != 0
+		}
+		if marker {
+			return !content || faint
+		}
+	}
+	return false
+}
+
+func recordAIIdentityFailure(sessionID, cli string, err error) {
+	if err == nil {
+		return
+	}
+	key := sessionID + "\x00" + cli
+	now := time.Now()
+	previous, loaded := aiIdentityFailures.LoadOrStore(key, now)
+	if loaded {
+		if now.Sub(previous.(time.Time)) < 30*time.Second || !aiIdentityFailures.CompareAndSwap(key, previous, now) {
+			return
+		}
+	}
+	slog.Warn("AI session identity pending", "session_id", sessionID, "cli", cli, "reason", err.Error())
 }
 
 func aiStatusIdentity(screen string) string {
-	matches := aiStatusID.FindAllStringSubmatch(screen, -1)
+	// The status dialog can overlay prior conversation text containing IDs.
+	// Read its own fields, not the transcript remaining above the dialog.
+	if start := strings.LastIndex(screen, ">_ Session status"); start >= 0 {
+		screen = screen[start:]
+	}
+	lines := strings.Split(strings.ReplaceAll(screen, "\r\n", "\n"), "\n")
 	ids := map[string]bool{}
-	for _, m := range matches {
-		ids[m[1]] = true
+	for i, line := range lines {
+		match := aiStatusLabel.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		id := strings.TrimSpace(match[1])
+		// Narrow TUI layouts put the value below its label and wrap the UUID.
+		// Join only hexadecimal UUID fragments belonging to this field.
+		for j := i + 1; len(id) < 36 && j < len(lines) && j <= i+4; j++ {
+			fragment := strings.TrimSpace(lines[j])
+			if fragment == "" || !aiStatusIDFragment.MatchString(fragment) {
+				break
+			}
+			id += fragment
+		}
+		if aiStatusID.MatchString(id) {
+			ids[id] = true
+		}
 	}
 	if len(ids) != 1 {
 		return ""
@@ -66,28 +161,34 @@ func aiStatusComposerEmpty(screen, cli string) bool {
 }
 
 func probeAIStatusIdentity(ctx context.Context, live *terminal.Session, cli string) (string, error) {
-	observation, err := live.ObserveInteraction(ctx)
-	if err != nil || observation.Screen.Capture == nil {
-		return "", terminal.ErrInteractionStale
+	observation, err := live.ObserveAIStatus(ctx)
+	if err != nil {
+		return "", err
 	}
 	if detected, _ := detectAICLI(observation.Foreground); detected != cli {
 		return "", terminal.ErrInteractionStale
 	}
 
-	initialScreen := terminalPlainText(*observation.Screen.Capture)
+	initialScreen := aiStatusScreen(observation.Screen)
 	if aiStatusHeader(initialScreen) {
 		if id := aiStatusIdentity(initialScreen); id != "" {
 			return id, nil
 		}
 	}
 	warning := cli == "codex" && strings.Contains(initialScreen, "esc dismiss & close") && strings.Contains(initialScreen, "keep & next")
-	if !warning && !aiStatusComposerEmpty(initialScreen, cli) {
-		return "", errors.New("等待当前任务结束或清空终端输入后自动识别会话")
+	if !warning && !aiStatusComposerEmptyScreen(observation.Screen, cli) {
+		return "", errors.New("当前终端输入框未处于可查询状态，保留或发送草稿后将自动重试")
 	}
 
 	queryCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
-	return live.InspectAIStatus(queryCtx, observation.Fingerprint, func(write func([]byte) error) (string, error) {
+	return live.InspectAIStatus(queryCtx, observation.Fingerprint, func(screen terminal.BridgeSnapshot) bool {
+		if warning {
+			plain := aiStatusScreen(screen)
+			return strings.Contains(plain, "esc dismiss & close") && strings.Contains(plain, "keep & next")
+		}
+		return aiStatusComposerEmptyScreen(screen, cli)
+	}, func(write func([]byte) error) (string, error) {
 		capture := func() (string, error) {
 			captureCtx, done := context.WithTimeout(context.WithoutCancel(queryCtx), 500*time.Millisecond)
 			defer done()
@@ -95,10 +196,7 @@ func probeAIStatusIdentity(ctx context.Context, live *terminal.Session, cli stri
 			if e != nil {
 				return "", e
 			}
-			if shot.Capture == nil {
-				return "", terminal.ErrInteractionStale
-			}
-			return terminalPlainText(*shot.Capture), nil
+			return aiStatusScreen(shot), nil
 		}
 
 		if warning {
@@ -108,8 +206,8 @@ func probeAIStatusIdentity(ctx context.Context, live *terminal.Session, cli stri
 			if e := waitAIStatus(queryCtx, 100*time.Millisecond); e != nil {
 				return "", e
 			}
-			screen, e := capture()
-			if e != nil || !aiStatusComposerEmpty(screen, cli) {
+			shot, e := live.BridgeScreenSnapshot(queryCtx)
+			if e != nil || !aiStatusComposerEmptyScreen(shot, cli) {
 				return "", terminal.ErrInteractionStale
 			}
 		}
@@ -333,7 +431,9 @@ func resolveAIObservedTranscript(ctx context.Context, live *terminal.Session, cl
 
 	if value, ok := aiObservedBindings.Load(key); ok {
 		binding := value.(aiObservedBinding)
-		if title != "" && binding.title == title && binding.generation == generation && time.Since(binding.at) < 15*time.Minute {
+		// An observed identity stays valid for this process and input generation.
+		// Expiring it by wall time strands busy conversations after 15 minutes.
+		if binding.title == title && binding.generation == generation {
 			if _, e := files.Stat(binding.record); e == nil {
 				return binding.record, nil
 			}
@@ -369,6 +469,6 @@ func resolveAIObservedTranscript(ctx context.Context, live *terminal.Session, cl
 			return "", terminal.ErrInteractionStale
 		}
 	}
-	aiObservedBindings.Store(key, aiObservedBinding{record, title, generation, time.Now()})
+	aiObservedBindings.Store(key, aiObservedBinding{record, title, generation})
 	return record, nil
 }

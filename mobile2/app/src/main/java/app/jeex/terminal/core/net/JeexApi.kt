@@ -474,6 +474,9 @@ class JeexApi(val auth: AuthStore) {
         raw("/api/sessions/$sessionId/ai-conversation/input", "POST", encode(AiInputRequest(text)))
     }
 
+    suspend fun codexAppThreads(sessionId: String, cursor: String = ""): CodexThreadPage =
+        decode(raw("/api/sessions/$sessionId/codex-app-server/threads?cursor=" + encodeQuery(cursor), "GET"))
+
     suspend fun aiInterrupt(sessionId: String) {
         raw("/api/sessions/$sessionId/ai-conversation/interrupt", "POST", emptyBody())
     }

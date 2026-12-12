@@ -71,3 +71,30 @@ func TestAIIdentityProbeSerializesStatusWithUserInput(t *testing.T) {
 		t.Fatalf("interleaved input: %q", got)
 	}
 }
+
+func TestAIStatusObservationAllowsOutputButRejectsUserInput(t *testing.T) {
+	s, _, _ := interactionFixture()
+	foreground := func(context.Context) ([]string, error) { return []string{"codex"}, nil }
+	capture := func(ctx context.Context) (BridgeSnapshot, error) { return s.BridgeScreenSnapshot(ctx) }
+	initial, e := s.observeAIStatus(context.Background(), foreground, capture)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.broadcastOutput([]byte("\x1b[Hassistant continues streaming"))
+	current, e := s.observeAIStatus(context.Background(), foreground, capture)
+	if e != nil || current.Fingerprint != initial.Fingerprint {
+		t.Fatalf("answer output invalidated status: %v", e)
+	}
+	s.recordInputActivity(5, []byte("draft"))
+	changed, e := s.observeAIStatus(context.Background(), foreground, capture)
+	if e != nil || changed.Fingerprint == initial.Fingerprint {
+		t.Fatalf("draft input did not invalidate observation: %v", e)
+	}
+	racingForeground := func(context.Context) ([]string, error) {
+		s.recordInputActivity(1, []byte("x"))
+		return []string{"codex"}, nil
+	}
+	if _, e := s.observeAIStatus(context.Background(), racingForeground, capture); !errors.Is(e, ErrInteractionStale) {
+		t.Fatalf("racing user input accepted: %v", e)
+	}
+}

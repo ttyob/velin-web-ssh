@@ -571,7 +571,16 @@ fun AiScreen(
                         }
                     }
                     key(selected.id) {
-                        AiConversation(
+                        if (conversationInfo.cli.ifBlank { current.cli } == "codex") {
+                            CodexMainConversation(
+                                api = api,
+                                session = selected,
+                                active = active && inForeground,
+                                sessionVerified = selected.status != "cached" && !restorePending,
+                                explicitThreadId = conversationInfo.codexThreadId,
+                                onOpenTerminal = terminalAction,
+                            )
+                        } else AiConversation(
                             api = api,
                             session = selected,
                             snapshotStore = snapshotStore,
@@ -874,6 +883,7 @@ private class AiConversationState(initialInfo: AiInfo) {
     var wsSocket by mutableStateOf<AiConversationSocket?>(null)
     var controls by mutableStateOf<AiControls?>(null)
     var controlsOpen by mutableStateOf(false)
+    var codexTrialOpen by mutableStateOf(false)
     var controlsLoading by mutableStateOf(false)
     var controlsError by mutableStateOf<String?>(null)
     var controlsAt by mutableStateOf(0L)
@@ -933,7 +943,7 @@ private fun AiConversation(
 ) {
     val state = remember(session.id) { AiConversationState(initialInfo) }
     state.ConversationContent(
-        api, session, snapshotStore, sessionVerified, entryError, active,
+        api, session, snapshotStore, sessionVerified, entryError, active && !state.codexTrialOpen,
         chromeVisible, chromeTopPadding, expandedChromeHeight,
         onChromeVisibilityChange, initialMessageId, onInitialMessageConsumed,
         onOpenTerminal, onOpenFiles,
@@ -1895,9 +1905,6 @@ private fun AiConversationState.ConversationContent(
                 { usageDetailOpen = true }
             } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
-            searchActive = searchOpen,
-            onSearch = { searchOpen = !searchOpen },
-            onJumpLatestUser = ::jumpToLatestUserTask,
         )
         if (searchOpen) {
             AiConversationSearchBar(
@@ -2340,6 +2347,10 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
+    if (codexTrialOpen) {
+        CodexAppTrial(api, sessionId, onDismiss = { codexTrialOpen = false })
+    }
+
     if (controlsOpen) {
         AiControlsSheet(
             controls = controls,
@@ -2370,6 +2381,9 @@ private fun AiConversationState.ConversationContent(
             },
             onEffort = { level -> applyControl("effort", controls?.model.orEmpty(), level) },
             onCompact = { applyControl("compact") },
+            onCodexTrial = if (info?.cli == "codex" || controls?.cli == "codex") {
+                { controlsOpen = false; codexTrialOpen = true }
+            } else null,
         )
     }
 }
@@ -2383,9 +2397,6 @@ private fun ConversationHeader(
     onDirectoryClick: (() -> Unit)? = null,
     onUsageClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
-    searchActive: Boolean = false,
-    onSearch: (() -> Unit)? = null,
-    onJumpLatestUser: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -2492,21 +2503,6 @@ private fun ConversationHeader(
             }
         } else {
             TurnBadge(turnState = turnState, runningSince = runningSince)
-        }
-        onJumpLatestUser?.let { jump ->
-            IconButton(onClick = jump, modifier = Modifier.size(38.dp)) {
-                Icon(Icons.Rounded.Person, contentDescription = "跳到最近一条任务", modifier = Modifier.size(19.dp))
-            }
-        }
-        onSearch?.let { search ->
-            IconButton(onClick = search, modifier = Modifier.size(38.dp)) {
-                Icon(
-                    Icons.Rounded.Search,
-                    contentDescription = if (searchActive) "关闭对话搜索" else "搜索对话",
-                    tint = if (searchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
         onConfirmation?.let { open ->
             IconButton(onClick = open) {

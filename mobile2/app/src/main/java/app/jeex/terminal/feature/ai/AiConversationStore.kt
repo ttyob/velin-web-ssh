@@ -30,6 +30,8 @@ internal data class AiConversationSnapshot(
 )
 
 private const val MAX_SNAPSHOT_CHARACTERS = 160_000
+private const val MAX_SNAPSHOT_ACTIVITIES = 160
+private const val MAX_LIVE_ACTIVITIES = 20
 private const val MAX_ACTIVITY_CHARACTERS = 4_096
 
 internal fun boundedAiConversationSnapshot(snapshot: AiConversationSnapshot): AiConversationSnapshot {
@@ -42,12 +44,14 @@ internal fun boundedAiConversationSnapshot(snapshot: AiConversationSnapshot): Ai
         }
     }.asReversed()
     val messageIds = tail.mapTo(hashSetOf()) { it.id }
+    var liveCount = 0
     val activities = ArrayList<AiActivity>()
-    for (activity in recentAiActivityWindow(snapshot.messages, snapshot.activities).asReversed()) {
+    for (activity in snapshot.activities.asReversed()) {
+        if (activities.size >= MAX_SNAPSHOT_ACTIVITIES) break
         val live = activity.messageIDs.isEmpty()
         val references = activity.messageIDs.filter { it in messageIds }.distinct()
         // An activity whose messages were evicted must not become a live activity.
-        if (!live && references.isEmpty()) continue
+        if ((!live && references.isEmpty()) || (live && liveCount >= MAX_LIVE_ACTIVITIES)) continue
         val metadataCharacters = activity.id.length.toLong() + activity.turnID.length +
             activity.kind.length + activity.timestamp.length + references.sumOf { it.length.toLong() }
         val budget = minOf(MAX_ACTIVITY_CHARACTERS, MAX_SNAPSHOT_CHARACTERS - characters)
@@ -56,6 +60,7 @@ internal fun boundedAiConversationSnapshot(snapshot: AiConversationSnapshot): Ai
         if (text.isEmpty() && activity.text.isNotEmpty()) continue
         activities.add(activity.copy(text = text, messageIDs = references))
         characters += metadataCharacters.toInt() + text.length
+        if (live) liveCount++
     }
     val anchorPresent = tail.any { it.id == snapshot.anchorId }
     return snapshot.copy(messages = tail, activities = activities.asReversed(),

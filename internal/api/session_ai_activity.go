@@ -19,6 +19,7 @@ import (
 const (
 	aiActivityTailBytes   = 1 << 20
 	aiActivityMaxLine     = 256 << 10
+	aiActivityMaxItems    = 160
 	aiActivityMaxText     = 2048
 	aiActivityCacheLimit  = 64
 	aiActivityMaxMessages = 600
@@ -189,6 +190,9 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 		if turn == "" {
 			turn = cli + ":window:" + aiActivityHash(stamp+"\x00"+identity)
 			provisional = true
+		}
+		if len(items) >= aiActivityMaxItems*4 {
+			items = items[1:]
 		}
 		items = append(items, candidate{aiTranscriptActivity{TurnID: turn, Kind: kind, Text: text, Timestamp: aiActivityBound(stamp, 80)}, aiActivityBound(identity, 256)})
 	}
@@ -537,7 +541,9 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 		a.MessageIDs = finals[a.TurnID]
 		bundle.Activities = append(bundle.Activities, a)
 	}
-	bundle.Activities = recentAIActivityTurns(bundle.Activities, bundle.MessageTurns, bundle.MessagePhases, messageOrder)
+	if len(bundle.Activities) > aiActivityMaxItems {
+		bundle.Activities = bundle.Activities[len(bundle.Activities)-aiActivityMaxItems:]
+	}
 	if len(messageOrder) > aiActivityMaxMessages {
 		for _, id := range messageOrder[:len(messageOrder)-aiActivityMaxMessages] {
 			delete(bundle.MessageTurns, id)
@@ -545,38 +551,6 @@ func parseAITranscriptActivityBundle(data []byte, cli string) aiTranscriptActivi
 		}
 	}
 	return bundle
-}
-
-// Keep the complete process for the latest completed answer and, while a turn
-// is running, the complete process for that current turn. Older completed
-// turns are intentionally omitted so their displayed step counts cannot fall
-// as newer activities enter a shared sliding window.
-func recentAIActivityTurns(activities []aiTranscriptActivity, messageTurns, messagePhases map[string]string, messageOrder []string) []aiTranscriptActivity {
-	latestFinalTurn := ""
-	for _, id := range messageOrder {
-		phase := messagePhases[id]
-		if phase == "final" || phase == "unknown" {
-			latestFinalTurn = messageTurns[id]
-		}
-	}
-	liveTurn, hasLiveTurn := "", false
-	if len(activities) > 0 && len(activities[len(activities)-1].MessageIDs) == 0 {
-		liveTurn, hasLiveTurn = activities[len(activities)-1].TurnID, true
-	}
-	if latestFinalTurn == "" && !hasLiveTurn {
-		return []aiTranscriptActivity{}
-	}
-	kept := make([]aiTranscriptActivity, 0, len(activities))
-	for _, activity := range activities {
-		if latestFinalTurn != "" && activity.TurnID == latestFinalTurn {
-			kept = append(kept, activity)
-			continue
-		}
-		if hasLiveTurn && activity.TurnID == liveTurn && len(activity.MessageIDs) == 0 {
-			kept = append(kept, activity)
-		}
-	}
-	return kept
 }
 
 // Known commentary moves out of the main history; unknown legacy messages stay.

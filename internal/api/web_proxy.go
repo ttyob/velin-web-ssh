@@ -625,6 +625,7 @@ func (s *webProxySession) modifyResponse(response *http.Response) error {
 	prefix := s.prefix()
 	response.Header.Del("Content-Security-Policy")
 	response.Header.Del("Content-Security-Policy-Report-Only")
+	response.Header.Del("X-Frame-Options")
 	response.Header.Del("Clear-Site-Data")
 	if s.viteModeEnabled() {
 		allowSandboxModuleResponse(response)

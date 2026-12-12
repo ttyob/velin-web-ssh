@@ -127,8 +127,6 @@ type Session struct {
 	historyScrollMu       sync.Mutex
 	commandMu             sync.Mutex
 	inputMu               sync.Mutex
-	aiIdentityGeneration  uint64
-	aiIdentityInput       []byte
 	mobileInputs          map[string]mobileInputReceipt
 	gridRows              int
 	gridCols              int
@@ -472,19 +470,16 @@ func (s *Session) WriteTask(data []byte) error {
 		return errors.New("terminal not attached")
 	}
 	n, err := w.Write(data)
-	s.recordInputActivity(n, data)
+	s.recordInputActivity(n)
 	return err
 }
 
-func (s *Session) recordInputActivity(n int, data ...[]byte) {
+func (s *Session) recordInputActivity(n int) {
 	if n <= 0 {
 		return
 	}
 	s.mu.Lock()
 	s.lastInputAt = time.Now().UTC()
-	if len(data) > 0 {
-		s.noteAIIdentityInput(data[0][:min(n, len(data[0]))])
-	}
 	s.mu.Unlock()
 	s.notifyActivity()
 }
@@ -1564,7 +1559,7 @@ func (s *Session) writeBytes(clientID string, data []byte) (int, error) {
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
 	}
-	s.recordInputActivity(n, data)
+	s.recordInputActivity(n)
 	return n, err
 }
 

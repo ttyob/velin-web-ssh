@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -47,8 +46,6 @@ var aiTranscriptCacheLocks sync.Map
 // written its first resume record yet. The conversation is still usable: the
 // first prompt creates the record, so the phone shows an empty transcript
 // instead of an error and the user can start typing right away.
-var errAITranscriptUnbound = errors.New("正在确认当前终端的 AI 对话身份")
-
 var errAITranscriptPending = errors.New("当前 CLI 还没有写入会话记录，发送第一条消息后即可同步")
 
 const (
@@ -130,12 +127,6 @@ func readAICLITranscriptSnapshot(ctx context.Context, client *sftp.Client, cli, 
 	if len(liveRecord) > 0 {
 		processRecord = liveRecord[0]
 	}
-	// /new and /resume can switch a running TUI while its original argv stays
-	// unchanged. A freshly observed runtime identity is authoritative.
-	if processRecord != "" {
-		resumeID = ""
-	}
-
 	// The client record is a cursor hint, never proof of foreground ownership.
 	identity := ""
 	if processRecord != "" {
@@ -427,16 +418,96 @@ func foregroundCLIDirectory(ctx context.Context, client *sftp.Client, procRoot, 
 	return "", errors.New("foreground CLI directory unavailable")
 }
 
+// newestDirectoryTranscript picks the resume record a foreground CLI is
+// writing when its descriptors cannot be inspected. Callers may only use it
+// after proving this pane runs exactly one such CLI in that directory.
+func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, cli, directory string, started time.Time) (string, error) {
+	if cli != "codex" && cli != "claude" {
+		return "", errors.New("CLI 会话目录回退仅适用于 Codex 与 Claude Code")
+	}
+	root, depth := path.Join(home, ".codex/sessions"), 3
+	if cli == "claude" {
+		root, depth = path.Join(home, ".claude/projects"), 2
+	}
+	type candidate struct {
+		path     string
+		modified int64
+	}
+	found := []candidate{}
+	_ = walkRemoteFiles(ctx, client, root, depth, func(name string, size, modified int64) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if size <= 0 || !strings.HasSuffix(name, ".jsonl") {
+			return true
+		}
+		found = append(found, candidate{name, modified})
+		return true
+	})
+	if len(found) == 0 {
+		return "", errAITranscriptPending
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].modified > found[j].modified })
+	// Cap the number of SFTP file inspections so large historical session
+	// archives cannot blow the 8s WS foreground probe deadline.
+	const maxInspect = 40
+	if len(found) > maxInspect {
+		found = found[:maxInspect]
+	}
+	matched := []candidate{}
+	unreadable := false
+	for _, item := range found {
+		if ctx.Err() != nil {
+			break
+		}
+		ok, err := aiTranscriptFileMatches(client, item.path, cli, directory, "")
+		if err != nil {
+			unreadable = true
+		}
+		if err == nil && ok {
+			matched = append(matched, item)
+			// Once we already have the newest live record updated after process
+			// start, no older archive can beat it.
+			if !started.IsZero() && !time.Unix(0, item.modified).Before(started.Add(-2*time.Minute)) {
+				break
+			}
+		}
+	}
+	if len(matched) == 0 {
+		// A freshly started CLI has no record for this directory yet; the
+		// first prompt creates it. A record that could not be parsed keeps the
+		// ambiguity error so a half-read identity is never read out.
+		if !unreadable {
+			return "", errAITranscriptPending
+		}
+		return "", errors.New("CLI 会话记录与当前目录不匹配")
+	}
+	if len(matched) == 1 {
+		return matched[0].path, nil
+	}
+	// Several sessions share one directory. A record updated after this CLI
+	// process started belongs to it; pick the newest one even if the session
+	// later went idle for >15m or rotated within the same process.
+	if !started.IsZero() {
+		for _, item := range matched {
+			if !time.Unix(0, item.modified).Before(started.Add(-2 * time.Minute)) {
+				return item.path, nil
+			}
+		}
+	}
+	// Without a start time, only a record still being appended right now is
+	// attributable to the running CLI.
+	if time.Since(time.Unix(0, matched[0].modified)) < 15*time.Minute {
+		return matched[0].path, nil
+	}
+	return "", errors.New("当前目录有多个 CLI 会话记录，请先 resume 到具体会话")
+}
+
 // resolveAIProcessTranscript binds a record to a foreground CLI, never to cwd
 // alone. Normal shells carry an exact session marker; tmux supplies pane_pid.
 // cwd is only a consistency check. If the CLI closes its JSONL fd between
 // writes, or several records are open, callers must report unknown identity.
 func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, sshClients ...*ssh.Client) (string, error) {
-	return resolveAIProcessTranscriptForSession(ctx, client, procRoot, home, sessionID, panePID, cli, directory, nil, sshClients...)
-}
-
-func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, live *terminal.Session, sshClients ...*ssh.Client) (string, error) {
-
 	read := func(name string, limit int64) (string, error) {
 		file, err := client.Open(name)
 		if err != nil {
@@ -480,7 +551,10 @@ func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Clie
 	// is showing, so count groups rather than individual processes.
 	foregroundGroups := map[string]bool{}
 	foreground := 0
-	foregroundProcesses := []codexProcessIdentity{}
+	foregroundPIDs := []string{}
+	// /proc/<pid> carries the process start time in its inode timestamps.
+	// The newest start in the foreground group is when the CLI was launched.
+	var started time.Time
 	// A CLI that holds a resume file open read-only is not the writer; the
 	// fallback below must stay off so that ambiguity is still reported.
 	described := 0
@@ -528,7 +602,10 @@ func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Clie
 			foregroundGroups[fields[2]] = true
 			foreground++
 		}
-		foregroundProcesses = append(foregroundProcesses, codexProcessIdentity{PID: entry.Name(), StartTicks: fields[19]})
+		foregroundPIDs = append(foregroundPIDs, entry.Name())
+		if info, statErr := client.Stat(root); statErr == nil && info.ModTime().After(started) {
+			started = info.ModTime()
+		}
 		fds, err := client.ReadDir(path.Join(root, "fd"))
 		if err != nil {
 			continue
@@ -572,40 +649,41 @@ func resolveAIProcessTranscriptForSession(ctx context.Context, client *sftp.Clie
 			records[name] = true
 		}
 	}
-	// Closed descriptors require an exact process-to-thread mapping. Directory,
-	// startup proximity and update recency never establish record ownership.
+	// Codex 0.174 appends resume records with short-lived descriptors, so a
+	// running turn can own no open .jsonl at all. When this pane holds exactly
+	// one foreground CLI in the given directory, the newest record matching
+	// that directory is the one it is writing; no other process in this pane
+	// can be appending there.
 	if len(records) == 0 && foreground == 1 && described == 0 {
 		if cli == "agy" {
+			// A fresh Antigravity TUI holds no presence lock until its first
+			// prompt creates the session. That is an empty conversation, not an
+			// unknown identity.
 			return "", errAITranscriptPending
 		}
-
-		var sshClient *ssh.Client
-		if len(sshClients) > 0 {
-			sshClient = sshClients[0]
-		}
-		if record, err := resolveAIObservedTranscript(ctx, live, sshClient, client, procRoot, home, sessionID, panePID, cli, directory, foregroundProcesses); err == nil || errors.Is(err, errAITranscriptPending) {
-			return record, err
-		} else if live != nil {
-			recordAIIdentityFailure(sessionID, cli, err)
-		}
-		// PID logs describe historical thread activity too. Never let them
-		// override the live TUI's status or a pending runtime identity switch.
-		if live == nil {
-			if cli == "codex" && len(sshClients) > 0 && sshClients[0] != nil {
-				if record, err := resolveCodexTranscriptFromSQLite(ctx, sshClients[0], home, directory, foregroundProcesses); err == nil {
-					return record, nil
-				}
+		if cli == "codex" && len(sshClients) > 0 && sshClients[0] != nil {
+			if dbPath, dbErr := resolveCodexTranscriptFromSQLite(ctx, sshClients[0], home, directory, foregroundPIDs, started); dbErr == nil {
+				return dbPath, nil
+			} else if errors.Is(dbErr, errAITranscriptPending) {
+				return "", errAITranscriptPending
 			}
 		}
-
+		name, pickErr := newestDirectoryTranscript(ctx, client, home, cli, directory, started)
+		if pickErr == nil {
+			return name, nil
+		}
+		// No record in this directory is a pending first prompt, not ambiguity.
+		if errors.Is(pickErr, errAITranscriptPending) {
+			return "", errAITranscriptPending
+		}
 	}
-	if len(records) != 1 || foreground != 1 {
+	if len(records) != 1 {
 		message := "无法唯一定位当前终端前台 CLI 打开的可写会话记录，不会读取其他会话"
 		if cli == "codex" {
-			return "", fmt.Errorf("%w；输入框可用时将自动重试识别", errAITranscriptUnbound)
+			message += "；可使用 codex resume <具体会话ID> 后重试"
 		}
-		if cli == "agy" || cli == "claude" {
-			return "", fmt.Errorf("%w；输入框可用时将自动重试识别", errAITranscriptUnbound)
+		if cli == "agy" {
+			message = "无法确认当前终端里 Antigravity 的会话身份，不会读取其他会话"
 		}
 		return "", errors.New(message)
 	}

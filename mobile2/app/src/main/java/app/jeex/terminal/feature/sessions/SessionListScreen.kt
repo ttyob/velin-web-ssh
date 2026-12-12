@@ -39,10 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,13 +55,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.jeex.terminal.core.model.Host
 import app.jeex.terminal.core.model.SessionRecord
@@ -73,7 +67,6 @@ import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.EmptyBlock
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
-import app.jeex.terminal.ui.SyncStatusBar
 import app.jeex.terminal.ui.theme.LocalAppBackground
 import java.time.Duration
 import java.time.Instant
@@ -90,19 +83,9 @@ fun SessionListScreen(
     onSignedOut: () -> Unit,
     onCreateAiSession: (() -> Unit)? = null,
     refreshKey: Int = 0,
-    active: Boolean = true,
 ) {
-    val context = LocalContext.current
-    val cache = remember(api, api.auth.serverUrl, api.auth.lastUsername) {
-        SessionListCache(
-            context = context,
-            json = api.json,
-            scope = api.auth.serverUrl + "\u0000" + api.auth.lastUsername,
-        )
-    }
-    val viewModel: SessionsViewModel = viewModel(factory = SessionsViewModel.factory(api, cache))
+    val viewModel: SessionsViewModel = viewModel(factory = SessionsViewModel.factory(api))
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
     val activeSessions = remember(state.sessions) {
         state.sessions.filter { it.isActive }.sortedByDescending { it.updatedAt }
     }
@@ -113,25 +96,7 @@ fun SessionListScreen(
     var renaming by remember { mutableStateOf<SessionRecord?>(null) }
     var disconnecting by remember { mutableStateOf<SessionRecord?>(null) }
 
-    LaunchedEffect(refreshKey) {
-        if (refreshKey > 0) viewModel.refresh(silent = state.sessions.isNotEmpty())
-    }
-
-    LifecycleStartEffect(active) {
-        if (active) viewModel.refreshOnVisible()
-        onStopOrDispose { }
-    }
-
-    LaunchedEffect(state.errorEvent) {
-        if (state.errorEvent <= 0) return@LaunchedEffect
-        val result = snackbar.showSnackbar(
-            message = state.error ?: "刷新会话失败",
-            actionLabel = "重试",
-            withDismissAction = true,
-            duration = SnackbarDuration.Long,
-        )
-        if (result == SnackbarResult.ActionPerformed) viewModel.refresh(silent = state.sessions.isNotEmpty())
-    }
+    LaunchedEffect(refreshKey) { if (refreshKey > 0) viewModel.refresh() }
 
     LaunchedEffect(state.signedOut) {
         if (state.signedOut) {
@@ -146,7 +111,6 @@ fun SessionListScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = containerBg,
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -221,40 +185,31 @@ fun SessionListScreen(
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    Column(Modifier.fillMaxSize()) {
-                        SyncStatusBar(
-                            syncing = state.syncing,
-                            lastSyncedAt = state.lastSyncedAt,
-                            error = state.error,
-                            onRetry = { viewModel.refresh(silent = state.sessions.isNotEmpty()) },
-                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 6.dp),
-                        )
-                        if (activeSessions.isEmpty()) {
-                            EmptyBlock("没有会话", "点右上角新建一个 tmux 会话")
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                items(activeSessions, key = { it.id }) { session ->
-                                    val host = hostsById[session.hostId]
-                                    SessionCard(
-                                        session = session,
-                                        host = host,
-                                        busy = state.busySessionId == session.id,
-                                        onOpen = { onOpenSession(session) },
-                                        onFiles = {
-                                            onOpenFiles(
-                                                session.hostId,
-                                                host?.name.orEmpty(),
-                                                session.id,
-                                            )
-                                        },
-                                        onRename = { renaming = session },
-                                        onDisconnect = { disconnecting = session },
-                                    )
-                                }
+                    if (activeSessions.isEmpty()) {
+                        EmptyBlock("没有会话", "点右上角新建一个 tmux 会话")
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(activeSessions, key = { it.id }) { session ->
+                                val host = hostsById[session.hostId]
+                                SessionCard(
+                                    session = session,
+                                    host = host,
+                                    busy = state.busySessionId == session.id,
+                                    onOpen = { onOpenSession(session) },
+                                    onFiles = {
+                                        onOpenFiles(
+                                            session.hostId,
+                                            host?.name.orEmpty(),
+                                            session.id,
+                                        )
+                                    },
+                                    onRename = { renaming = session },
+                                    onDisconnect = { disconnecting = session },
+                                )
                             }
                         }
                     }

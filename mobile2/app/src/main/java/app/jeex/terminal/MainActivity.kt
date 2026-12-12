@@ -23,9 +23,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
@@ -61,9 +58,6 @@ import app.jeex.terminal.ui.theme.loadThemeMode
 import app.jeex.terminal.ui.theme.loadThemePalette
 import app.jeex.terminal.ui.theme.saveThemeMode
 import app.jeex.terminal.ui.theme.saveThemePalette
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,30 +170,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleAiIntent(intent: Intent?) {
-        val target = intent?.data
-        if (target?.scheme == "jeex" && target.host == "ai") {
-            val sessionId = target.pathSegments.firstOrNull().orEmpty()
-            if (sessionId.isNotBlank()) {
-                AiTaskNavigation.request(sessionId, target.getQueryParameter("message").orEmpty())
-                intent.data = null
-                return
-            }
-        }
         val sessionId = intent?.getStringExtra(AiTaskNavigation.EXTRA_SESSION) ?: return
         AiTaskNavigation.request(sessionId)
         intent.removeExtra(AiTaskNavigation.EXTRA_SESSION)
     }
 }
 
-@Serializable
 private sealed interface Route {
-    @Serializable
     data object Home : Route
-
-    @Serializable
     data class Terminal(val session: SessionRecord) : Route
-
-    @Serializable
     data class Files(
         val hostId: String,
         val hostName: String,
@@ -207,7 +186,6 @@ private sealed interface Route {
         val initialPath: String = "",
     ) : Route
 
-    @Serializable
     data class Editor(
         val hostId: String,
         val hostName: String,
@@ -215,15 +193,11 @@ private sealed interface Route {
         val path: String,
     ) : Route
 
-    @Serializable
     data class WebProxy(
         val title: String,
         val url: String,
     ) : Route
 }
-
-@Serializable
-private data class SavedRouteStack(val routes: List<Route> = emptyList())
 
 @Composable
 private fun JeexApp(
@@ -241,22 +215,7 @@ private fun JeexApp(
 ) {
     var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
     var workspaceEpoch by remember { mutableIntStateOf(0) }
-    val stackSaver = remember(container.api.json) {
-        Saver<SnapshotStateList<Route>, String>(
-            save = { stack ->
-                if (stack.isEmpty()) null else container.api.json.encodeToString(
-                    SavedRouteStack.serializer(),
-                    SavedRouteStack(stack.toList()),
-                )
-            },
-            restore = { raw ->
-                runCatching {
-                    container.api.json.decodeFromString(SavedRouteStack.serializer(), raw).routes
-                }.getOrDefault(emptyList()).let { routes -> mutableStateListOf<Route>().apply { addAll(routes) } }
-            },
-        )
-    }
-    val stack = rememberSaveable(saver = stackSaver) { mutableStateListOf<Route>() }
+    val stack = remember { mutableStateListOf<Route>() }
     val route = stack.lastOrNull() ?: Route.Home
     val appContext = LocalContext.current
 

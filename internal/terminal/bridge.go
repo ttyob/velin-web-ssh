@@ -440,7 +440,7 @@ func (s *Session) WriteExternal(ctx context.Context, data []byte) (int, error) {
 		if err == nil && n != len(data) {
 			err = io.ErrShortWrite
 		}
-		s.recordInputActivity(n, data)
+		s.recordInputActivity(n)
 		done <- written{n, err}
 	}()
 	select {

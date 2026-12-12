@@ -519,6 +519,40 @@ func TestStableOrdinaryResponseKeepsPathsAndNASAuthorization(t *testing.T) {
 	}
 }
 
+func TestProxyResponseStripsUpstreamFrameRestrictions(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		_, _ = io.WriteString(w, `<html><body><iframe src="/nested"></iframe></body></html>`)
+	}))
+	defer upstream.Close()
+
+	target, _ := url.Parse(upstream.URL)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	defer transport.CloseIdleConnections()
+	session := &webProxySession{
+		target: target, upstream: target.Host, transport: transport,
+		routePrefix: "/web-service-proxy/service-id", stable: true, pageMode: webPageModeHTML,
+	}
+	session.proxy = session.reverseProxy()
+	request := httptest.NewRequest(http.MethodGet, "https://velin.example/web-service-proxy/service-id/nested", nil)
+	recorder := httptest.NewRecorder()
+
+	serveWebProxySession(recorder, request, session)
+
+	if actual := recorder.Header().Get("X-Frame-Options"); actual != "" {
+		t.Fatalf("upstream X-Frame-Options reached the proxied frame: %q", actual)
+	}
+	policies := recorder.Result().Header.Values("Content-Security-Policy")
+	if len(policies) != 1 || strings.Contains(policies[0], "frame-ancestors") {
+		t.Fatalf("upstream frame restriction reached the proxied frame: %q", policies)
+	}
+	if !strings.Contains(recorder.Body.String(), `src="/web-service-proxy/service-id/nested"`) {
+		t.Fatalf("nested iframe URL was not rewritten: %s", recorder.Body.String())
+	}
+}
+
 func TestPathProxyDisablesConditionalUpstreamCache(t *testing.T) {
 	target, _ := url.Parse("http://router.internal")
 	session := &webProxySession{routePrefix: "/web-service-proxy/id", target: target, upstream: "router.internal"}

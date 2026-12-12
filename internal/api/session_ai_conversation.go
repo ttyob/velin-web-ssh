@@ -33,7 +33,6 @@ type sessionAIConversation struct {
 	SupportsEffort  bool                    `json:"supportsEffort"`
 	Foreground      []string                `json:"foreground,omitempty"`
 	SessionDetected bool                    `json:"sessionDetected"`
-	CodexThreadID   string                  `json:"codexThreadId,omitempty"`
 	Context         agentChatContextSummary `json:"context"`
 }
 
@@ -142,13 +141,6 @@ func (a *API) sessionAIConversationInfo(w http.ResponseWriter, r *http.Request) 
 		SupportsFiles:   transcriptSupported,
 		SessionDetected: transcriptSupported,
 		Foreground:      lines,
-	}
-	// A startup resume ID is exact evidence only until a slash command can
-	// switch the TUI in place. Never infer a thread from cwd or recency.
-	if cli == "codex" && live.AIIdentityGeneration() == 0 {
-		if id := resumeSessionID(lines, "codex"); aiStatusID.MatchString(id) {
-			result.CodexThreadID = id
-		}
 	}
 	if directory, directoryErr := live.BridgeDirectory(ctx); directoryErr == nil {
 		result.Directory = strings.TrimSpace(directory)
@@ -322,7 +314,7 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 	scope := strings.Join([]string{currentUser(r).ID, meta.HostID, meta.ID, client.User(), client.RemoteAddr().String()}, "\x00")
 	record := strings.TrimSpace(r.URL.Query().Get("record"))
 	processRecord := ""
-	if resumeSessionID(lines, cli) == "" || live.AIIdentityGeneration() > 0 {
+	if resumeSessionID(lines, cli) == "" {
 		panePID := ""
 		if meta.SessionMode != "normal" {
 			panePID, err = runRemoteCommand(ctx, client, "tmux -L "+shellQuote(meta.TmuxSocket)+" display-message -p -t "+shellQuote(meta.TmuxName)+" '#{pane_pid}'", nil)
@@ -344,17 +336,13 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 			directory = cwd
 		}
-		processRecord, err = resolveAIProcessTranscriptForSession(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, live, client)
+		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
 		if errors.Is(err, errAITranscriptPending) {
 			writeAIPendingStreamOrHistoryReset(w, r, cli, label, directory)
 			return
 		}
 		if err != nil {
-			code := "transcript_not_found"
-			if errors.Is(err, errAITranscriptUnbound) {
-				code = "ai_binding_required"
-			}
-			writeError(w, http.StatusNotFound, code, err.Error())
+			writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
 			return
 		}
 	}

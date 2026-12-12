@@ -219,7 +219,7 @@ func (s *Session) writeObserved(ctx context.Context, fingerprint string, require
 		if err == nil && n != len(data) {
 			err = io.ErrShortWrite
 		}
-		s.recordInputActivity(n, data)
+		s.recordInputActivity(n)
 		done <- result{n, err}
 	}()
 	select {

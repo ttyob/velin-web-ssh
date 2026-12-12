@@ -13,21 +13,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 object AiTaskNavigation {
     const val EXTRA_SESSION = "app.jeex.terminal.extra.AI_SESSION"
 
-    data class Target(val sessionId: String, val messageId: String = "")
-
-    var pendingTarget by mutableStateOf<Target?>(null)
+    var pendingSessionId by mutableStateOf<String?>(null)
         private set
 
-    val pendingSessionId: String?
-        get() = pendingTarget?.sessionId
-
-    fun request(sessionId: String, messageId: String = "") {
-        if (sessionId.isNotBlank()) pendingTarget = Target(sessionId, messageId)
+    fun request(sessionId: String) {
+        if (sessionId.isNotBlank()) pendingSessionId = sessionId
     }
 
-    fun consume(): Target? {
-        val current = pendingTarget
-        pendingTarget = null
+    fun consume(): String? {
+        val current = pendingSessionId
+        pendingSessionId = null
         return current
     }
 }

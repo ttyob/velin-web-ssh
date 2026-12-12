@@ -119,8 +119,7 @@ class AiConversationStoreTest {
     @Test
     fun activitiesOnlyReferenceRetainedMessagesAndEvictedReferencesDoNotBecomeLive() {
         val bounded = boundedAiConversationSnapshot(snapshot().copy(
-            messages = (0..99).map { AiMessage(id = "m$it", role = if (it == 99) "assistant" else "user") } +
-                AiMessage(id = "local:pending", role = "user"),
+            messages = (0..99).map { AiMessage(id = "m$it") } + AiMessage(id = "local:pending"),
             activities = listOf(
                 AiActivity(id = "expired", messageIDs = listOf("m0", "missing", "local:pending")),
                 AiActivity(id = "mixed", messageIDs = listOf("m0", "m20", "m99", "m99", "local:pending")),
@@ -134,15 +133,15 @@ class AiConversationStoreTest {
     }
 
     @Test
-    fun activitiesForTheLatestAnswerAndLiveTurnSurviveWithoutACountBound() {
+    fun newestActivitiesAndLiveActivitiesHaveSeparateCountBounds() {
         val bounded = boundedAiConversationSnapshot(snapshot().copy(
             activities = (0..199).map {
-                AiActivity(id = "bound$it", turnID = "answer-turn", messageIDs = listOf("answer"))
+                AiActivity(id = "bound$it", messageIDs = listOf("answer"))
             } + (0..39).map { AiActivity(id = "live$it") },
         ))
-        assertEquals(240, bounded.activities.size)
-        assertEquals((0..199).map { "bound$it" } + (0..39).map { "live$it" }, bounded.activities.map { it.id })
-        assertEquals(40, bounded.activities.count { it.messageIDs.isEmpty() })
+        assertEquals(160, bounded.activities.size)
+        assertEquals((60..199).map { "bound$it" } + (20..39).map { "live$it" }, bounded.activities.map { it.id })
+        assertEquals(20, bounded.activities.count { it.messageIDs.isEmpty() })
     }
 
     @Test

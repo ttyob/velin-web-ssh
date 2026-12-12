@@ -81,33 +81,6 @@ class AiConversationPresentationTest {
         ))
     }
 
-    @Test
-    fun activityWindowKeepsLatestAnswerAndOnlyTheRunningTurn() {
-        val messages = listOf(
-            AiMessage(id = "old-answer", role = "assistant"),
-            AiMessage(id = "latest-answer", role = "assistant"),
-        )
-        val activities = listOf(
-            AiActivity(id = "old", turnID = "turn-old", messageIDs = listOf("old-answer")),
-            AiActivity(id = "latest", turnID = "turn-latest", messageIDs = listOf("latest-answer")),
-            AiActivity(id = "live", turnID = "turn-live"),
-        )
-        assertEquals(listOf("latest", "live"), recentAiActivityWindow(messages, activities).map { it.id })
-        assertEquals(listOf("latest"), recentAiActivityWindow(messages, activities.dropLast(1)).map { it.id })
-    }
-
-    @Test
-    fun conversationSearchFindsMessagesAndRetryUsesThePrecedingUserPrompt() {
-        val messages = listOf(
-            AiMessage(id = "u1", role = "user", content = "修复登录"),
-            AiMessage(id = "a1", role = "assistant", content = "先检查网络", model = "GPT-5"),
-            AiMessage(id = "u2", role = "user", content = "继续修改"),
-            AiMessage(id = "a2", role = "assistant", content = "已更新登录流程"),
-        )
-        assertEquals(listOf("u1", "a2"), aiConversationSearchMatches(messages, "登录"))
-        assertEquals("继续修改", aiPreviousUserPrompt(messages, "a2"))
-    }
-
     private fun frame(vararg ids: String, generation: String = "source", catchingUp: Boolean = false) = AiStream(
         changed = true, generation = generation, messages = rows(*ids), catchingUp = catchingUp,
         record = "record", signature = ids.joinToString(),

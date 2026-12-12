@@ -9,14 +9,17 @@ import (
 	"time"
 )
 
-// A directory match cannot identify a process, even when only one record exists.
-func TestAITranscriptDoesNotGuessRecordWithoutDescriptor(t *testing.T) {
+// Codex 0.174 appends a resume record with short-lived descriptors, so a
+// running turn may own no open .jsonl at all. A pane with exactly one
+// foreground CLI in one directory must still resolve its record.
+func TestAITranscriptFallsBackToNewestRecordWithoutDescriptor(t *testing.T) {
 	client, home := transcriptTestClient(t)
 	proc := filepath.Join(home, "proc")
-	writeTranscriptFixture(t, home, "codex", "other-session", time.Now())
+	record := writeTranscriptFixture(t, home, "codex", "no-fd", time.Now())
 	writeProcFixture(t, proc, "101", "terminal", "101", "11", "101", "")
-	if selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project"); err == nil || selected != "" {
-		t.Fatalf("unowned record accepted: %q %v", selected, err)
+	selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project")
+	if err != nil || selected != record {
+		t.Fatalf("selected=%q err=%v", selected, err)
 	}
 }
 
@@ -46,15 +49,16 @@ func TestAITranscriptFallbackRejectsStaleDuplicateSessions(t *testing.T) {
 	}
 }
 
-// Another terminal's fresh record does not belong to this idle terminal.
-func TestAITranscriptRejectsLiveDuplicateWithoutOwnership(t *testing.T) {
+// A record that is still being appended is the one the running CLI owns.
+func TestAITranscriptFallbackPrefersLiveDuplicateSession(t *testing.T) {
 	client, home := transcriptTestClient(t)
 	proc := filepath.Join(home, "proc")
 	writeTranscriptFixture(t, home, "codex", "older", time.Now().Add(-2*time.Hour))
-	writeTranscriptFixture(t, home, "codex", "live", time.Now())
+	live := writeTranscriptFixture(t, home, "codex", "live", time.Now())
 	writeProcFixture(t, proc, "101", "terminal", "101", "11", "101", "")
-	if selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project"); err == nil || selected != "" {
-		t.Fatalf("unowned live record accepted: %q %v", selected, err)
+	selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project")
+	if err != nil || selected != live {
+		t.Fatalf("selected=%q want=%q err=%v", selected, live, err)
 	}
 }
 
@@ -79,14 +83,55 @@ func TestForegroundCLIDirectoryUsesProcessCwd(t *testing.T) {
 	}
 }
 
-// Without an exact identity, an unwritten Codex process is unbound rather than
-// reading another session or claiming a verified empty conversation.
-func TestAITranscriptUnwrittenCodexRequiresBinding(t *testing.T) {
+// A freshly started CLI owns no record yet. That is a usable, empty
+// conversation: the first prompt creates the record, so the phone must not see
+// a "cannot identify" error and block the composer.
+func TestAITranscriptFallbackReportsPendingWithoutRecords(t *testing.T) {
 	client, home := transcriptTestClient(t)
 	proc := filepath.Join(home, "proc")
 	writeProcFixture(t, proc, "101", "terminal", "101", "11", "101", "")
 	selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project")
-	if err == nil || errors.Is(err, errAITranscriptPending) || selected != "" {
-		t.Fatalf("unverified conversation: %q %v", selected, err)
+	if !errors.Is(err, errAITranscriptPending) || selected != "" {
+		t.Fatalf("selected=%q err=%v", selected, err)
+	}
+}
+
+// Records that belong to other directories cannot be this pane's session, so a
+// directory without its own record is pending instead of ambiguous.
+func TestAITranscriptFallbackReportsPendingForUnwrittenDirectory(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	writeTranscriptFixture(t, home, "codex", "elsewhere", time.Now())
+	selected, err := newestDirectoryTranscript(context.Background(), client, home, "codex", "/other", time.Time{})
+	if !errors.Is(err, errAITranscriptPending) || selected != "" {
+		t.Fatalf("selected=%q err=%v", selected, err)
+	}
+}
+
+// Codex runs as a node shim plus the native binary in one foreground group.
+// That is one CLI, so a pane without a record is still a pending first turn.
+func TestAITranscriptFallbackCountsProcessGroupsNotProcesses(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	proc := filepath.Join(home, "proc")
+	writeProcFixture(t, proc, "101", "terminal", "101", "11", "101", "")
+	writeProcFixture(t, proc, "102", "terminal", "101", "11", "101", "")
+	selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project")
+	if !errors.Is(err, errAITranscriptPending) || selected != "" {
+		t.Fatalf("selected=%q err=%v", selected, err)
+	}
+}
+
+// Two idle sessions share a directory. Only the record created after this CLI
+// process started can belong to it, so the start time resolves the ambiguity.
+func TestNewestDirectoryTranscriptUsesProcessStart(t *testing.T) {
+	client, home := transcriptTestClient(t)
+	older := writeTranscriptFixture(t, home, "codex", "older", time.Now().Add(-2*time.Hour))
+	live := writeTranscriptFixture(t, home, "codex", "live", time.Now().Add(-20*time.Minute))
+	started := time.Now().Add(-30 * time.Minute)
+	selected, err := newestDirectoryTranscript(context.Background(), client, home, "codex", "/project", started)
+	if err != nil || selected != live {
+		t.Fatalf("selected=%q want=%q err=%v", selected, live, err)
+	}
+	if _, err := newestDirectoryTranscript(context.Background(), client, home, "codex", "/project", time.Time{}); err == nil {
+		t.Fatalf("ambiguous idle records accepted without a start time; older=%q", older)
 	}
 }

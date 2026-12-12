@@ -260,8 +260,6 @@ func (a *API) Router() http.Handler {
 		r.Get("/api/hosts/{id}/ai-tools", a.hostAITools)
 		r.Post("/api/sessions/{id}/ai-conversation/start", a.startAIConversation)
 		r.Get("/api/sessions/{id}/ai-conversation", a.sessionAIConversationInfo)
-		r.Get("/api/sessions/{id}/codex-app-server/threads", a.sessionCodexThreads)
-		r.Get("/ws/sessions/{id}/codex-app-server", a.sessionCodexAppServerWS)
 		r.Post("/api/sessions/{id}/ai-conversation/input", a.sessionAIConversationInput)
 		r.Post("/api/sessions/{id}/ai-conversation/interrupt", a.sessionAIConversationInterrupt)
 		r.Get("/api/sessions/{id}/ai-conversation/screen", a.sessionAIConversationScreen)

@@ -78,6 +78,24 @@ const chatInput = ref("");
 const quotedSelection = ref("");
 const chatInputRef = ref<{ focus?: () => void }>();
 const chatting = ref(false);
+const serverTaskActive = ref(false);
+const taskState = ref("");
+const taskMessage = ref("");
+const currentTaskGoal = ref("");
+let taskLoopSupported = false;
+let activeRunRequestID = "";
+type AgentTaskEvent = {
+  type: string; state?: string; message?: string; delta?: string;
+  command?: AgentCommandProposal; output?: string; success?: boolean;
+  response?: { message: string; promptTokens?: number; completionTokens?: number; totalTokens?: number };
+};
+type AgentTaskResult = { state: string; message: string; verification?: string; history: AgentHistoryMessage[] };
+const taskStateLabel = computed(() => ({
+  running: "执行中", executing: "命令执行中", retrying: "正在重试模型请求",
+  awaiting_approval: "等待确认", completed: "已完成", waiting_input: "等待补充信息",
+  blocked: "无法继续", failed: "执行失败", needs_check: "需要核查执行结果",
+  stopped: "已停止", interrupted: "连接已中断",
+}[taskState.value] || taskState.value));
 const quotedLineCount = computed(() =>
   quotedSelection.value ? quotedSelection.value.split(/\r?\n/).length : 0,
 );
@@ -91,7 +109,8 @@ let rejectAgentSocketReady: ((reason?: unknown) => void) | undefined;
 let activeChatRequestID = "";
 const activeCommandRequestIDs = new Set<string>();
 type AgentPendingRequest = {
-  kind: "chat" | "command";
+  kind: "chat" | "command" | "run";
+  onTaskEvent?: (event: AgentTaskEvent) => void;
   onDelta: (delta: string) => void;
   resolve: (value: any) => void;
   reject: (reason: unknown) => void;
@@ -114,6 +133,9 @@ type AgentCommandProposal = {
   requiresApproval: boolean;
 };
 type AgentConversation = {
+  taskGoal?: string;
+  taskState?: string;
+  taskMessage?: string;
   id: string;
   title: string;
   updatedAt: string;
@@ -223,6 +245,9 @@ watch(
     modelServiceAvailable.value = false;
     status.value = undefined;
     lastUsage.value = undefined;
+    serverTaskActive.value = false;
+    taskState.value = "";
+    taskMessage.value = "";
     loadAgentPreferences();
     loadConversations();
     await loadStatus();
@@ -552,18 +577,33 @@ async function sendChat() {
     ElMessage.error("消息内容过长，请缩短输入或减少引用内容");
     return;
   }
+  clearCommandFollowupTimer();
+  currentTaskGoal.value = taskState.value === "waiting_input" && currentTaskGoal.value
+    ? truncateAgentMessage(`${currentTaskGoal.value}\n\n用户补充信息：\n${content}`)
+    : content;
   chatInput.value = "";
   quotedSelection.value = "";
   chatMessages.value.push({ id: messageID(), role: "user", content });
   chatHistory.value.push({ role: "user", content });
   scheduleChatScroll(true);
   persistCurrentConversation(content);
+  chatting.value = true;
   await requestAI();
 }
 
 function requestAI() {
   const conversationID = activeConversationID.value;
-  const next = aiRequestQueue.then(() => requestAIOnce(conversationID));
+  const next = aiRequestQueue.then(async () => {
+    if (conversationID !== activeConversationID.value) return;
+    try {
+      await ensureAgentSocket();
+      if (taskLoopSupported) await requestServerTask(conversationID);
+      else await requestAIOnce(conversationID);
+    } catch (error) {
+      chatting.value = false;
+      ElMessage.error(error instanceof Error ? error.message : "Agent 连接失败");
+    }
+  });
   aiRequestQueue = next.catch(() => undefined);
   return next;
 }
@@ -652,6 +692,122 @@ async function requestAIOnce(conversationID: string) {
   }
 }
 
+async function requestServerTask(conversationID: string) {
+  if (!props.host || conversationID !== activeConversationID.value) return;
+  const hostID = props.host.id;
+  const requestID = messageID();
+  activeRunRequestID = requestID;
+  activeChatRequestID = requestID;
+  serverTaskActive.value = true;
+  chatting.value = true;
+  taskState.value = "running";
+  taskMessage.value = "";
+  commandProposals.value = [];
+  const commandMessages = new Map<string, AgentChatMessage>();
+  let streamed: AgentChatMessage | undefined;
+  const current = () => activeRunRequestID === requestID && conversationID === activeConversationID.value && hostID === props.host?.id;
+  const commandMessage = (command: AgentCommandProposal) => {
+    let message = commandMessages.get(command.id);
+    if (!message) {
+      message = reactive<AgentChatMessage>({ id: messageID(), role: "result", content: `$ ${command.command}\n`, reason: command.reason });
+      commandMessages.set(command.id, message);
+      chatMessages.value.push(message);
+      expandedResultIDs.value = new Set(expandedResultIDs.value).add(message.id);
+    }
+    return message;
+  };
+  persistCurrentConversation();
+  try {
+    const result = await sendAgentRequest<AgentTaskResult>("run", requestID, {
+      messages: normalizeAgentHistory(chatHistory.value), model: selectedModel.value || undefined,
+      reasoningEffort: reasoningEffort.value || undefined, backend: "native", conversationID,
+      permission: permissionLevel.value, goal: currentTaskGoal.value,
+    }, () => {}, (event) => {
+      if (!current()) return;
+      if (event.state) taskState.value = event.state;
+      if (event.type === "status") {
+        taskMessage.value = event.message || "";
+        if (streamed && event.state === "retrying") streamed.content += "\n\n（本次响应中断，正在重新请求）";
+      } else if (event.type === "assistant_start") {
+        streamed = undefined;
+        taskMessage.value = "";
+      } else if (event.type === "assistant_delta") {
+        if (!streamed) {
+          streamed = reactive<AgentChatMessage>({ id: messageID(), role: "assistant", content: "" });
+          chatMessages.value.push(streamed);
+        }
+        streamed.content += event.delta || "";
+      } else if (event.type === "assistant_end" && event.response) {
+        const response = event.response;
+        lastUsage.value = { promptTokens: response.promptTokens || 0, completionTokens: response.completionTokens || 0, totalTokens: response.totalTokens || 0 };
+        if (response.message) {
+          if (streamed) streamed.content = response.message;
+          else chatMessages.value.push({ id: messageID(), role: "assistant", content: response.message });
+          chatHistory.value.push({ role: "assistant", content: response.message });
+        }
+      } else if (event.type === "approval" && event.command) {
+        commandProposals.value = [event.command];
+        taskMessage.value = "确认后将继续执行";
+      } else if (event.type === "command_start" && event.command) {
+        commandProposals.value = [];
+        taskMessage.value = event.command.reason;
+        executingIDs.value = new Set(executingIDs.value).add(event.command.id);
+        commandMessage(event.command);
+      } else if (event.type === "command_delta" && event.command) {
+        commandMessage(event.command).content += event.delta || "";
+      } else if (event.type === "command_end" && event.command) {
+        const message = commandMessage(event.command);
+        message.content = `$ ${event.command.command}\n${event.output || "命令已完成，无输出"}`;
+        message.success = event.success === true;
+        const next = new Set(executingIDs.value); next.delete(event.command.id); executingIDs.value = next;
+        commandProposals.value = [];
+        chatHistory.value.push({ role: "user", content: `命令：${event.command.command}\n结果：${event.output || ""}` });
+      }
+      persistCurrentConversation();
+      scheduleChatScroll();
+    });
+    if (!current()) return;
+    if (!result || !result.state) throw new Error("服务端未返回有效的任务结果");
+    taskState.value = result.state;
+    taskMessage.value = result.message;
+    chatHistory.value = normalizeAgentHistory(result.history);
+    const content = result.message + (result.verification ? `\n\n验证：${result.verification}` : "");
+    const last = chatMessages.value.at(-1);
+    if (last?.role === "assistant" && last.content === result.message) last.content = content;
+    else chatMessages.value.push({ id: messageID(), role: "assistant", content });
+  } catch (error) {
+    if (!current()) return;
+    taskState.value = error instanceof DOMException && error.name === "AbortError" ? "stopped" : error instanceof Error && "code" in error ? "failed" : "interrupted";
+    taskMessage.value = taskState.value === "stopped" ? "已停止后续执行；已运行的远端操作请核查结果。" : (error instanceof Error ? error.message : "连接中断，请核查远端执行状态后继续。");
+    for (const message of commandMessages.values()) if (message.success === undefined) {
+      message.success = false;
+      message.content += "\n执行结果未确认，请先核查远端状态。";
+    }
+  } finally {
+    if (current()) {
+      serverTaskActive.value = false;
+      chatting.value = false;
+      commandProposals.value = [];
+      executingIDs.value = new Set();
+      activeRunRequestID = "";
+      if (activeChatRequestID === requestID) activeChatRequestID = "";
+      persistCurrentConversation();
+    }
+  }
+}
+
+function sendTaskApproval(proposal: AgentCommandProposal, approved: boolean) {
+  if (!activeRunRequestID || agentSocket?.readyState !== WebSocket.OPEN) return;
+  agentSocket.send(JSON.stringify({ type: "approve", requestID: activeRunRequestID, commandID: proposal.id, approved }));
+  commandProposals.value = [];
+  taskState.value = "running";
+  taskMessage.value = "";
+}
+
+function stopServerTask() {
+  if (activeRunRequestID) cancelAgentRequest(activeRunRequestID);
+}
+
 function streamAgentChat<T>(input: object, onDelta: (delta: string) => void): Promise<T> {
   cancelAgentChat();
   const requestID = messageID();
@@ -671,7 +827,7 @@ function applyPermissionLevelToPendingCommands() {
   const automatic = commandProposals.value.filter(
     (proposal) => !commandNeedsApproval(proposal),
   );
-  if (!automatic.length) return;
+  if (serverTaskActive.value || !automatic.length) return;
   const automaticIDs = new Set(automatic.map((proposal) => proposal.id));
   commandProposals.value = commandProposals.value.filter(
     (proposal) => !automaticIDs.has(proposal.id),
@@ -762,14 +918,15 @@ function clearAgentPendingTimer(pending: AgentPendingRequest) {
 }
 
 function sendAgentRequest<T>(
-  kind: "chat" | "command",
+  kind: "chat" | "command" | "run",
   requestID: string,
   payload: object,
   onDelta: (delta: string) => void,
+  onTaskEvent?: (event: AgentTaskEvent) => void,
 ): Promise<T> {
   return ensureAgentSocket().then((socket) => new Promise<T>((resolve, reject) => {
     let pending: AgentPendingRequest;
-    const timeout = kind === "chat" ? 3 * 60 * 1000 : 10 * 60 * 1000;
+    const timeout = kind === "run" ? 45_000 : kind === "chat" ? 3 * 60 * 1000 : 10 * 60 * 1000;
     const armTimeout = () => {
       if (pending.timer !== undefined) window.clearTimeout(pending.timer);
       pending.timer = window.setTimeout(() => {
@@ -780,7 +937,9 @@ function sendAgentRequest<T>(
             socket.send(JSON.stringify({ type: "cancel", requestID }));
           } catch {}
         }
-        pending.reject(new Error(kind === "chat"
+        pending.reject(new Error(kind === "run"
+          ? "Agent 连接失去响应，任务已中断。请先核查远端命令状态。"
+          : kind === "chat"
           ? "Agent 超过 3 分钟未返回数据，请重试"
           : "命令超过 10 分钟未返回数据，请重试"));
       }, timeout);
@@ -788,6 +947,7 @@ function sendAgentRequest<T>(
     pending = {
       kind,
       onDelta,
+      onTaskEvent,
       resolve: (value) => resolve(value as T),
       reject,
       touch: armTimeout,
@@ -825,9 +985,13 @@ function ensureAgentSocket(): Promise<WebSocket> {
     socket.onmessage = (event) => {
       let message: {
         type?: string;
+        taskLoop?: boolean;
+        task?: AgentTaskEvent;
+        run?: AgentTaskResult;
         requestID?: string;
         delta?: string;
         message?: string;
+        code?: string;
         response?: unknown;
         output?: string;
         success?: boolean;
@@ -840,23 +1004,30 @@ function ensureAgentSocket(): Promise<WebSocket> {
         return;
       }
       if (message.type === "ready") {
+        taskLoopSupported = message.taskLoop === true;
         ready = true;
         if (agentSocket === socket) rejectAgentSocketReady = undefined;
         resolve(socket);
         return;
       }
-      if (message.type === "heartbeat" || message.type === "pong") return;
+      if (message.type === "heartbeat" || message.type === "pong") {
+        for (const pending of agentPendingRequests.values()) if (pending.kind === "run") pending.touch();
+        return;
+      }
       const requestID = message.requestID || "";
       const pending = agentPendingRequests.get(requestID);
       if (!pending) return;
-      if (message.type === "delta" && message.delta) {
+      if (message.type === "task" && message.task) {
+        pending.touch();
+        pending.onTaskEvent?.(message.task);
+      } else if (message.type === "delta" && message.delta) {
         pending.touch();
         pending.onDelta(message.delta);
       } else if (message.type === "done") {
         clearAgentPendingTimer(pending);
         agentPendingRequests.delete(requestID);
         pending.resolve(
-          pending.kind === "chat"
+          pending.kind === "run" ? message.run : pending.kind === "chat"
             ? message.response
             : {
                 output: message.output || "",
@@ -867,7 +1038,7 @@ function ensureAgentSocket(): Promise<WebSocket> {
       } else if (message.type === "error") {
         clearAgentPendingTimer(pending);
         agentPendingRequests.delete(requestID);
-        pending.reject(new Error(message.message || "Agent 请求失败"));
+        pending.reject(Object.assign(new Error(message.message || "Agent 请求失败"), { code: message.code || "agent_error" }));
       }
     };
     socket.onerror = () => {
@@ -919,6 +1090,7 @@ function closeAgentSocket(reason: unknown = new DOMException("Agent 请求已取
   activeCommandRequestIDs.clear();
   const socket = agentSocket;
   const rejectReady = rejectAgentSocketReady;
+  taskLoopSupported = false;
   agentSocket = undefined;
   agentSocketReady = undefined;
   agentSocketHostID = "";
@@ -953,6 +1125,7 @@ function isExecuting(proposalID: string) {
 function confirmApproval() {
   const proposal = approvalProposal.value;
   if (!proposal || !connected.value) return;
+  if (serverTaskActive.value) { sendTaskApproval(proposal, true); return; }
   commandProposals.value = commandProposals.value.filter(
     (item) => item.id !== proposal.id,
   );
@@ -961,6 +1134,7 @@ function confirmApproval() {
 }
 
 function cancelProposal(proposal: AgentCommandProposal) {
+  if (serverTaskActive.value) { sendTaskApproval(proposal, false); return; }
   commandProposals.value = commandProposals.value.filter(
     (item) => item.id !== proposal.id,
   );
@@ -1048,6 +1222,9 @@ function loadConversations() {
           .slice(0, 30)
           .map((item) => ({
             id: item.id,
+            taskGoal: typeof item.taskGoal === "string" ? truncateAgentMessage(item.taskGoal) : "",
+            taskState: typeof item.taskState === "string" ? item.taskState : "",
+            taskMessage: typeof item.taskMessage === "string" ? item.taskMessage : "",
             title: String(item.title || "新会话").slice(0, 80),
             updatedAt: String(item.updatedAt || new Date().toISOString()),
             messages: Array.isArray(item.messages) ? item.messages.slice(-200) : [],
@@ -1068,6 +1245,9 @@ function startConversation(closeHistory = true) {
   cancelAgentChat();
   cancelAgentCommands();
   persistCurrentConversation();
+  taskState.value = "";
+  taskMessage.value = "";
+  currentTaskGoal.value = "";
   const conversation: AgentConversation = {
     id: messageID(),
     title: "新会话",
@@ -1099,7 +1279,11 @@ function selectConversation(id: string, closeHistory = true) {
   activeConversationID.value = id;
   chatMessages.value = conversation.messages.map((item) => ({ ...item }));
   chatHistory.value = normalizeAgentHistory(conversation.history);
-  commandProposals.value = conversation.proposals.map((item) => ({ ...item }));
+  const interrupted = ["running", "executing", "retrying", "awaiting_approval"].includes(conversation.taskState || "");
+  currentTaskGoal.value = conversation.taskGoal || "";
+  taskState.value = interrupted ? "interrupted" : conversation.taskState || "";
+  taskMessage.value = interrupted ? "上次任务已中断。请先核查已执行的操作，再补充要求继续。" : conversation.taskMessage || "";
+  commandProposals.value = interrupted ? [] : conversation.proposals.map((item) => ({ ...item }));
   expandedResultIDs.value = new Set();
   lastUsage.value = undefined;
   if (closeHistory) historyOpen.value = false;
@@ -1140,7 +1324,10 @@ function persistCurrentConversation(firstMessage = "") {
   if (!conversation) return;
   conversation.messages = chatMessages.value.slice(-200).map((item) => ({ ...item }));
   conversation.history = normalizeAgentHistory(chatHistory.value);
-  conversation.proposals = commandProposals.value.slice(-20).map((item) => ({ ...item }));
+  conversation.taskGoal = currentTaskGoal.value;
+  conversation.taskState = taskState.value;
+  conversation.taskMessage = taskMessage.value;
+  conversation.proposals = serverTaskActive.value ? [] : commandProposals.value.slice(-20).map((item) => ({ ...item }));
   if (firstMessage && conversation.title === "新会话")
     conversation.title = firstMessage.replace(/\s+/g, " ").slice(0, 80);
   conversation.updatedAt = new Date().toISOString();
@@ -1348,9 +1535,13 @@ function resultCommand(content: string) {
                 <div v-else class="agent-markdown" v-html="renderMarkdown(message.content)"></div>
               </div>
             </article>
-            <div v-if="chatting" class="agent-thinking"><i></i><i></i><i></i></div>
+            <div v-if="chatting && taskState !== 'awaiting_approval'" class="agent-thinking"><i></i><i></i><i></i></div>
           </div>
           <div class="agent-composer-dock">
+            <div v-if="taskState" class="agent-task-status" role="status" :data-state="taskState">
+              <span :title="taskMessage">{{ taskStateLabel }}<template v-if="taskMessage"> · {{ taskMessage }}</template></span>
+              <el-button v-if="serverTaskActive" text size="small" aria-label="停止任务" @click="stopServerTask">停止</el-button>
+            </div>
             <section
               v-if="approvalProposal"
               class="agent-command-approval"
@@ -1579,6 +1770,10 @@ function resultCommand(content: string) {
 </template>
 
 <style scoped>
+.agent-task-status { display: flex; align-items: center; gap: 8px; padding: 4px 8px; color: var(--text-muted); font-size: 12px; }
+.agent-task-status > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-task-status[data-state="failed"], .agent-task-status[data-state="needs_check"], .agent-task-status[data-state="interrupted"] { color: var(--el-color-danger); }
+
 :global(.agent-delete-confirm-overlay) {
   z-index: 6000 !important;
 }

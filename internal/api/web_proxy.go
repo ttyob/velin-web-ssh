@@ -1820,7 +1820,7 @@ func serveWebProxySession(w http.ResponseWriter, r *http.Request, session *webPr
 	// The application shell's CSP would block assets legitimately loaded by the proxied application.
 	w.Header().Del("Content-Security-Policy")
 	w.Header().Del("X-Frame-Options")
-	w.Header().Set("Content-Security-Policy", webProxyCSP(r.Host, session.prefix(), session.stable, session.viteModeEnabled()))
+	w.Header().Set("Content-Security-Policy", webProxyCSP(r.Host, session.prefix(), session.stable, true))
 	w.Header().Set("Referrer-Policy", "same-origin")
 	session.proxy.ServeHTTP(w, r)
 }
@@ -1855,6 +1855,6 @@ func webProxyCSP(host, prefix string, allowSameOrigin, allowBaseURI bool) string
 		"script-src " + web + scriptExtra + "; " +
 		"style-src " + web + " 'unsafe-inline'; img-src " + web + " data: blob:; manifest-src " + web + "; " +
 		"font-src " + web + " data:; media-src " + web + " blob:; " +
-		"connect-src " + connect + "; form-action " + web + "; frame-src " + web + "; " +
+			"connect-src " + connect + "; form-action " + web + "; frame-src " + web + " blob: data:; " +
 		"worker-src " + web + " blob:; object-src 'none'; base-uri " + baseURI
 }

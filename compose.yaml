@@ -27,6 +27,9 @@ services:
     build:
       context: .
       network: host
+      args:
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+        VELIN_DATABASE: ${VELIN_DATABASE:-false}
     network_mode: host
     restart: unless-stopped
     depends_on:

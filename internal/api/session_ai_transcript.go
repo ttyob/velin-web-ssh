@@ -1404,7 +1404,7 @@ func injectedUserContext(value string) bool {
 		case "environment_context", "user_instructions", "developer_instructions",
 			"turn_aborted", "command-name", "command-message", "command-args",
 			"ide_opened_file", "ide_selection", "task-notification",
-			"subagent_notification", "system-reminder":
+			"subagent_notification", "system-reminder", "codex_internal_context":
 		default:
 			if !strings.HasPrefix(tag, "local-command-") {
 				return false

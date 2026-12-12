@@ -47,7 +47,16 @@ export async function apiResponse(path: string, init: RequestInit = {}): Promise
     }
   }
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => ({})) as ApiErrorBody
+    const raw = await response.json().catch(() => ({})) as ApiErrorBody & { error?: ApiErrorBody }
+    const errorBody: ApiErrorBody = raw.error ? {
+      ...raw.error,
+      code: raw.error.code || `http_${response.status}`,
+      message: raw.error.message || `请求失败 (${response.status})`,
+    } : {
+      ...raw,
+      code: raw.code || `http_${response.status}`,
+      message: raw.message || `请求失败 (${response.status})`,
+    }
     if (errorBody.code === 'session_locked' && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('velin:session-locked'))
     }

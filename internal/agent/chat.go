@@ -47,7 +47,14 @@ type CommandProposal struct {
 	RequiresApproval bool   `json:"requiresApproval"`
 }
 
+type TaskDecision struct {
+	State        string `json:"state"`
+	Message      string `json:"message"`
+	Verification string `json:"verification,omitempty"`
+}
+
 type ChatResponse struct {
+	Task             *TaskDecision     `json:"task,omitempty"`
 	Message          string            `json:"message"`
 	Commands         []CommandProposal `json:"commands"`
 	Model            string            `json:"model"`
@@ -59,6 +66,7 @@ type ChatResponse struct {
 }
 
 type ChatOptions struct {
+	TaskGoal        string
 	Model           string
 	ReasoningEffort string
 	Backend         string
@@ -212,6 +220,10 @@ func chatRequest(ctx context.Context, config AIConfig, history []ChatMessage, ho
 		}},
 		"tool_choice": "auto",
 	}
+	if selected.TaskGoal != "" {
+		messages[0]["content"] += "\nYou are executing one user task. Keep working across tool results until the goal is fulfilled and verified. A reply describing your next step does not finish the task. Use run_ssh_command to inspect and verify actual results. When finished, call finish_task with a final answer and concrete verification evidence; never claim checks that were not performed. Do not ask whether to continue an already authorized task. If a fact, credential, decision or action outside the granted permissions is essential, call ask_user with a specific question. Respect denied commands; do not bypass approval with alternative commands. The original user goal remains: \n" + selected.TaskGoal
+		body["tools"] = append(body["tools"].([]any), taskControlTools()...)
+	}
 	if reasoningEffort != "" {
 		body["reasoning_effort"] = reasoningEffort
 	}
@@ -333,14 +345,16 @@ func decodeChatStream(body io.Reader, model string, onDelta func(string) error) 
 	var content strings.Builder
 	toolCalls := make(map[int]*modelToolCall)
 	usage := chatUsage{}
+	finished := false
 	process := func(data string) (bool, error) {
 		if data == "[DONE]" {
 			return true, nil
 		}
 		var chunk struct {
 			Choices []struct {
-				Delta   streamMessage `json:"delta"`
-				Message streamMessage `json:"message"`
+				FinishReason string        `json:"finish_reason"`
+				Delta        streamMessage `json:"delta"`
+				Message      streamMessage `json:"message"`
 			} `json:"choices"`
 			Usage chatUsage `json:"usage"`
 		}
@@ -351,6 +365,9 @@ func decodeChatStream(body io.Reader, model string, onDelta func(string) error) 
 			usage = chunk.Usage
 		}
 		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				finished = true
+			}
 			delta := choice.Delta
 			if delta.Content == "" && len(delta.ToolCalls) == 0 {
 				delta = choice.Message
@@ -418,6 +435,9 @@ func decodeChatStream(body io.Reader, model string, onDelta func(string) error) 
 			return ChatResponse{}, err
 		}
 	}
+	if !done && !finished {
+		return ChatResponse{}, io.ErrUnexpectedEOF
+	}
 	indexes := make([]int, 0, len(toolCalls))
 	for index := range toolCalls {
 		indexes = append(indexes, index)
@@ -436,6 +456,26 @@ func finishChatResponse(message string, calls []modelToolCall, model string, usa
 		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens,
 	}
 	for _, call := range calls {
+		if call.Name == "finish_task" || call.Name == "ask_user" {
+			var decision TaskDecision
+			if json.Unmarshal([]byte(call.Arguments), &decision) != nil || strings.TrimSpace(decision.Message) == "" {
+				return ChatResponse{}, errors.New("AI model returned an invalid task decision")
+			}
+			if result.Task != nil {
+				return ChatResponse{}, errors.New("AI model returned conflicting task decisions")
+			}
+			decision.Message = truncateAgentMessage(strings.TrimSpace(decision.Message), maxAgentMessageBytes)
+			decision.Verification = truncateAgentMessage(strings.TrimSpace(decision.Verification), maxAgentMessageBytes)
+			decision.State = "waiting_input"
+			if call.Name == "finish_task" {
+				decision.State = "completed"
+				if strings.TrimSpace(decision.Verification) == "" {
+					return ChatResponse{}, errors.New("AI model finished without verification evidence")
+				}
+			}
+			result.Task = &decision
+			continue
+		}
 		if call.Name != "run_ssh_command" {
 			continue
 		}
@@ -455,10 +495,22 @@ func finishChatResponse(message string, calls []modelToolCall, model string, usa
 			RequiresApproval: commandRequiresApproval(arguments.Command),
 		})
 	}
-	if result.Message == "" && len(result.Commands) == 0 {
+	if result.Task != nil && len(result.Commands) > 0 {
+		return ChatResponse{}, errors.New("AI model finished while commands are still pending")
+	}
+	if result.Task == nil && result.Message == "" && len(result.Commands) == 0 {
 		return ChatResponse{}, errors.New("AI model returned an empty response")
 	}
 	return result, nil
+}
+
+type modelRequestError struct {
+	Status  int
+	Message string
+}
+
+func (e *modelRequestError) Error() string {
+	return fmt.Sprintf("AI model returned HTTP %d: %s", e.Status, e.Message)
 }
 
 func modelHTTPError(status int, responseRaw []byte) error {
@@ -466,7 +518,7 @@ func modelHTTPError(status int, responseRaw []byte) error {
 	if len(message) > 4096 {
 		message = message[:4096]
 	}
-	return fmt.Errorf("AI model returned HTTP %d: %s", status, message)
+	return &modelRequestError{Status: status, Message: message}
 }
 
 func (m *Manager) Models(ctx context.Context) ([]ModelInfo, error) {

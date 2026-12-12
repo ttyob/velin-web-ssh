@@ -180,3 +180,45 @@ func TestChatNormalizesReusableHistory(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
+
+func TestTaskControlToolsAndPinnedGoal(t *testing.T) {
+	request, _, err := chatRequest(context.Background(), AIConfig{BaseURL: "https://example.invalid", Model: "model"}, []ChatMessage{{Role: "user", Content: "recent result"}}, "host", false, ChatOptions{TaskGoal: "original goal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Messages []ChatMessage `json:"messages"`
+		Tools    []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err = json.NewDecoder(request.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body.Messages[0].Content, "original goal") || len(body.Tools) != 3 || body.Tools[1].Function.Name != "finish_task" || body.Tools[2].Function.Name != "ask_user" {
+		t.Fatalf("request=%+v", body)
+	}
+	result, err := finishChatResponse("", []modelToolCall{{Name: "finish_task", Arguments: `{"message":"已完成","verification":"检查服务返回 healthy"}`}}, "model", chatUsage{})
+	if err != nil || result.Task == nil || result.Task.State != "completed" {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if _, err = finishChatResponse("", []modelToolCall{{Name: "finish_task", Arguments: `{"message":"完成"}`}}, "model", chatUsage{}); err == nil {
+		t.Fatal("accepted finish without verification")
+	}
+	if _, err = finishChatResponse("", []modelToolCall{{Name: "finish_task", Arguments: `{"message":"完成","verification":"checked"}`}, {Name: "run_ssh_command", Arguments: `{"command":"pwd"}`}}, "model", chatUsage{}); err == nil {
+		t.Fatal("accepted finish with outstanding commands")
+	}
+}
+
+func TestInterruptedStreamDoesNotFinishTaskOrExecutePartialCommands(t *testing.T) {
+	input := `data: {"choices":[{"delta":{"content":"接下来检查"}}]}` + "\n\n"
+	if _, err := decodeChatStream(strings.NewReader(input), "model", nil); err == nil {
+		t.Fatal("accepted a stream without a completion marker")
+	}
+	input += `data: {"choices":[{"finish_reason":"stop","delta":{}}]}` + "\n\n"
+	if _, err := decodeChatStream(strings.NewReader(input), "model", nil); err != nil {
+		t.Fatalf("provider finish_reason should terminate stream: %v", err)
+	}
+}

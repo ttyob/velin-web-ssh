@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CloudDownload, CodeXml, Columns2, Copy, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Hammer, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ChevronsDownUp, CircleAlert, CirclePlus, CloudDownload, CodeXml, Columns2, Copy, Database, ExternalLink, Eye, EyeOff, File, FileDiff, Files, FolderOpen, FolderTree, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, Hammer, History, ListTree, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Save, Search, Settings2, Sparkles, TerminalSquare, Trash2, Upload, WandSparkles, X } from "@lucide/vue";
 import FloatingTerminalPanel from "./FloatingTerminalPanel.vue";
 import type { FloatingPanelBounds } from "../floatingPanel";
 import OperationFeedback from "./OperationFeedback.vue";
@@ -60,9 +60,9 @@ import { hostHasSavedAuth } from "../hostAuth";
 
 const GitDialog = defineAsyncComponent(() => import("./GitDialog.vue"));
 const CodeFileAnalysis = defineAsyncComponent(() => import("./CodeFileAnalysis.vue"));
-const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string; focusMode?: boolean }>();
+const props = defineProps<{ host: Host; sessionId: string; rootPath: string; visible: boolean; locked?: boolean; initialPath?: string; focusMode?: boolean; databaseEnabled?: boolean }>();
 const { host, sessionId } = props;
-const emit = defineEmits<{ 'editor-state': [value: { status: string; dirty: boolean; saving: boolean; path: string }]; dirty: [value: boolean]; terminal: []; files: [path: string]; dock: [target: HTMLElement | undefined, resizing: boolean]; "focus-mode": [value: boolean] }>();
+const emit = defineEmits<{ 'editor-state': [value: { status: string; dirty: boolean; saving: boolean; path: string }]; dirty: [value: boolean]; terminal: []; files: [path: string]; database: [hostID: string]; dock: [target: HTMLElement | undefined, resizing: boolean]; "focus-mode": [value: boolean] }>();
 const stateKey = workspaceStateKey(useAuthStore().user?.id || "local", props.host.id, props.rootPath);
 const remembered = loadWorkspaceState(stateKey);
 const restoring = ref(true), storageError = ref("");
@@ -1030,7 +1030,7 @@ async function commit(action: CommitAction = "commit") {
   const success = action === "push" ? "提交已创建并推送" : action === "sync" ? "提交已创建并同步" : "提交已创建";
   let pulledLatest = false;
   await gitOperation(`commit-${action}`, async () => {
-    if (action === "sync" && gitStatus.value?.tracking) {
+    if (gitStatus.value?.tracking) {
       gitProgress.value = "正在检查远程是否有更新…";
       const remote = gitStatus.value.tracking.split("/", 1)[0];
       await runGitTask("fetch", remote ? { remote } : {}, "正在检查远程是否有更新…");
@@ -2198,10 +2198,11 @@ onBeforeUnmount(() => { persistWorkspace(); persistEditorFontZoom(); window.clea
       <div class="code-project-identity"><CodeXml :size="16" /><strong>{{ rootName }}</strong><span>{{ host.name }}</span><small :title="rootPath">{{ rootPath }}</small></div>
       <div class="code-project-actions">
         <button title="SFTP 文件管理" aria-label="SFTP 文件管理" @click="emit('files', rootPath)"><FolderOpen :size="16" /></button>
+        <button v-if="databaseEnabled" title="数据库管理" aria-label="数据库管理" @click="emit('database', host.id)"><Database :size="16" /></button>
         <button title="快速打开文件 (Ctrl+Shift+N)" aria-label="快速打开文件" @click="showQuickOpen()"><Search :size="15" /><kbd>Ctrl Shift N</kbd></button>
-        <button title="最近打开的文件 (Ctrl+E)" aria-label="最近打开的文件" @click="showQuickOpen(true)"><History :size="15" /></button>
+        <button class="code-action-compact-hide" title="最近打开的文件 (Ctrl+E)" aria-label="最近打开的文件" @click="showQuickOpen(true)"><History :size="15" /></button>
         <button title="命令面板 (Ctrl+Shift+A)" aria-label="命令面板" @click="commandPaletteOpen = true"><Settings2 :size="15" /></button>
-        <button title="保存全部 (Ctrl+Shift+S)" aria-label="保存全部" :disabled="!dirtyDocuments.length && !fullGitDirty" @click="saveAll"><Save :size="15" /></button>
+        <button class="code-action-compact-hide" title="保存全部 (Ctrl+Shift+S)" aria-label="保存全部" :disabled="!dirtyDocuments.length && !fullGitDirty" @click="saveAll"><Save :size="15" /></button>
         <button title="切换悬浮终端 (Ctrl+`)" aria-label="切换悬浮终端" :aria-pressed="terminalOpen" @click="toggleTerminal"><TerminalSquare :size="16" /></button>
         <button title="返回终端" aria-label="返回终端" @click="emit('terminal')"><TerminalSquare :size="16" /></button>
       </div>

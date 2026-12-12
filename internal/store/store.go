@@ -135,6 +135,30 @@ type WebService struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
+type DatabaseConnection struct {
+	ID                string     `json:"id"`
+	UserID            string     `json:"userID"`
+	Name              string     `json:"name"`
+	JumpHostID        string     `json:"jumpHostID"`
+	Driver            string     `json:"driver"`
+	Host              string     `json:"host"`
+	Port              int        `json:"port"`
+	Database          string     `json:"database"`
+	Username          string     `json:"username"`
+	PasswordEnc       string     `json:"-"`
+	HasPassword       bool       `json:"hasPassword"`
+	TLSMode           string     `json:"tlsMode"`
+	ReadWrite         bool       `json:"readWrite"`
+	GroupName         string     `json:"groupName"`
+	Favorite          bool       `json:"favorite"`
+	SortOrder         int        `json:"sortOrder"`
+	DriverOptionsJSON string     `json:"driverOptionsJSON"`
+	LastConnectedAt   *time.Time `json:"lastConnectedAt,omitempty"`
+	LastError         string     `json:"lastError"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+}
+
 type CommandTask struct {
 	ID         string     `json:"id"`
 	UserID     string     `json:"userID"`
@@ -271,6 +295,8 @@ INSERT OR IGNORE INTO system_settings(key,value_json) VALUES('quick_chat_multi_m
 	CREATE TABLE IF NOT EXISTS user_totp (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, secret_enc TEXT NOT NULL, recovery_hashes TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
 	CREATE TABLE IF NOT EXISTS web_services (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, name TEXT NOT NULL, proxy_mode TEXT NOT NULL DEFAULT 'path', page_mode TEXT NOT NULL DEFAULT 'html', listen_port INTEGER NOT NULL DEFAULT 0, target_url TEXT NOT NULL, upstream_host TEXT NOT NULL DEFAULT '', skip_tls_verify INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
 	CREATE INDEX IF NOT EXISTS idx_web_services_user ON web_services(user_id,name);
+		CREATE TABLE IF NOT EXISTS database_connections (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, name TEXT NOT NULL, driver TEXT NOT NULL, db_host TEXT NOT NULL, db_port INTEGER NOT NULL, database_name TEXT NOT NULL, username TEXT NOT NULL, password_enc TEXT NOT NULL DEFAULT '', tls_mode TEXT NOT NULL DEFAULT 'disable', read_write INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+		CREATE INDEX IF NOT EXISTS idx_database_connections_user ON database_connections(user_id,name COLLATE NOCASE);
 	CREATE TABLE IF NOT EXISTS host_monitor_policies (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE, enabled INTEGER NOT NULL DEFAULT 0, interval_seconds INTEGER NOT NULL DEFAULT 30, cpu_threshold REAL NOT NULL DEFAULT 90, memory_threshold REAL NOT NULL DEFAULT 90, disk_threshold REAL NOT NULL DEFAULT 90, cooldown_seconds INTEGER NOT NULL DEFAULT 900, last_alert_at DATETIME, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id,host_id));
 	CREATE INDEX IF NOT EXISTS idx_monitor_policy_user ON host_monitor_policies(user_id,host_id);
 	CREATE TABLE IF NOT EXISTS command_tasks (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, command TEXT NOT NULL, session_ids TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'queued', output TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, started_at DATETIME, finished_at DATETIME);
@@ -366,8 +392,27 @@ INSERT OR IGNORE INTO system_settings(key,value_json) VALUES('quick_chat_multi_m
 	if err = s.ensureColumn("file_shares", "download_count", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	for _, column := range []struct{ name, definition string }{
+		{"group_name", "TEXT NOT NULL DEFAULT ''"},
+		{"favorite", "INTEGER NOT NULL DEFAULT 0"},
+		{"sort_order", "INTEGER NOT NULL DEFAULT 0"},
+		{"driver_options_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"last_connected_at", "DATETIME"},
+		{"last_error", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err = s.ensureColumn("database_connections", column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	if _, err = s.DB.Exec(`CREATE INDEX IF NOT EXISTS idx_database_connections_user_sort ON database_connections(user_id,favorite DESC,group_name,sort_order,name COLLATE NOCASE)`); err != nil {
+		return err
+	}
 	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16); PRAGMA user_version=16;`)
 	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(17),(18),(19); PRAGMA user_version=19;`)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`INSERT OR IGNORE INTO schema_migrations(version) VALUES(20); PRAGMA user_version=20;`)
 	return err
 }
 
@@ -1219,6 +1264,73 @@ func (s *Store) CreateCommandTask(value CommandTask) error {
 	return err
 }
 
+const databaseConnectionCols = `id,user_id,host_id,name,driver,db_host,db_port,database_name,username,password_enc,tls_mode,read_write,group_name,favorite,sort_order,driver_options_json,last_connected_at,last_error,created_at,updated_at`
+
+func scanDatabaseConnection(row interface{ Scan(...any) error }) (DatabaseConnection, error) {
+	var value DatabaseConnection
+	var lastConnected sql.NullTime
+	err := row.Scan(&value.ID, &value.UserID, &value.JumpHostID, &value.Name, &value.Driver, &value.Host, &value.Port, &value.Database, &value.Username, &value.PasswordEnc, &value.TLSMode, &value.ReadWrite, &value.GroupName, &value.Favorite, &value.SortOrder, &value.DriverOptionsJSON, &lastConnected, &value.LastError, &value.CreatedAt, &value.UpdatedAt)
+	if lastConnected.Valid {
+		value.LastConnectedAt = &lastConnected.Time
+	}
+	value.HasPassword = value.PasswordEnc != ""
+	return value, err
+}
+
+func (s *Store) DatabaseConnections(userID string) ([]DatabaseConnection, error) {
+	rows, err := s.DB.Query(`SELECT `+databaseConnectionCols+` FROM database_connections WHERE user_id=? ORDER BY favorite DESC,group_name COLLATE NOCASE,sort_order,name COLLATE NOCASE,updated_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DatabaseConnection
+	for rows.Next() {
+		value, scanErr := scanDatabaseConnection(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, value)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) DatabaseConnection(userID, id string) (DatabaseConnection, error) {
+	return scanDatabaseConnection(s.DB.QueryRow(`SELECT `+databaseConnectionCols+` FROM database_connections WHERE user_id=? AND id=?`, userID, id))
+}
+
+func (s *Store) SaveDatabaseConnection(value DatabaseConnection) error {
+	if value.TLSMode == "" {
+		value.TLSMode = "disable"
+	}
+	if value.DriverOptionsJSON == "" {
+		value.DriverOptionsJSON = "{}"
+	}
+	_, err := s.DB.Exec(`INSERT INTO database_connections(id,user_id,host_id,name,driver,db_host,db_port,database_name,username,password_enc,tls_mode,read_write,group_name,favorite,sort_order,driver_options_json,last_connected_at,last_error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET host_id=excluded.host_id,name=excluded.name,driver=excluded.driver,db_host=excluded.db_host,db_port=excluded.db_port,database_name=excluded.database_name,username=excluded.username,password_enc=excluded.password_enc,tls_mode=excluded.tls_mode,read_write=excluded.read_write,group_name=excluded.group_name,favorite=excluded.favorite,sort_order=excluded.sort_order,driver_options_json=excluded.driver_options_json,last_connected_at=excluded.last_connected_at,last_error=excluded.last_error,updated_at=CURRENT_TIMESTAMP WHERE user_id=excluded.user_id`, value.ID, value.UserID, value.JumpHostID, value.Name, value.Driver, value.Host, value.Port, value.Database, value.Username, value.PasswordEnc, value.TLSMode, value.ReadWrite, value.GroupName, value.Favorite, value.SortOrder, value.DriverOptionsJSON, value.LastConnectedAt, value.LastError)
+	return err
+}
+
+func (s *Store) DeleteDatabaseConnection(userID, id string) error {
+	result, err := s.DB.Exec(`DELETE FROM database_connections WHERE user_id=? AND id=?`, userID, id)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Store) UpdateDatabaseConnectionProbe(userID, id string, connectedAt *time.Time, lastError string) error {
+	result, err := s.DB.Exec(`UPDATE database_connections SET last_connected_at=COALESCE(?,last_connected_at),last_error=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND id=?`, connectedAt, lastError, userID, id)
+	if err != nil {
+		return err
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 func (s *Store) UpdateCommandTask(userID, id, status, output, message string, started, finished *time.Time) error {
 	_, err := s.DB.Exec(`UPDATE command_tasks SET status=?,output=?,error=?,started_at=?,finished_at=? WHERE user_id=? AND id=?`, status, output, message, started, finished, userID, id)
 	return err
@@ -1827,7 +1939,7 @@ func VerifyBackup(path string) error {
 	if err = db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 19 {
+	if version < 1 || version > 20 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	requiredTables := []string{"users", "hosts", "workspaces", "terminal_sessions"}

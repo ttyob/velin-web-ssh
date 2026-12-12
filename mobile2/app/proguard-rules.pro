@@ -27,6 +27,11 @@
 }
 -keep class io.github.rosemoe.sora.langs.textmate.** { *; }
 -keep class org.eclipse.tm4e.** { *; }
+# TextMate's Oniguruma backend needs its regex tables and encoding classes at
+# runtime. R8 can otherwise replace QuantifierNode's enum-table initializer
+# with a throw, causing ExceptionInInitializerError when the editor opens.
+-keep class org.joni.** { *; }
+-keep class org.jcodings.** { *; }
 -keep class io.github.rosemoe.sora.event.** { *; }
 -dontwarn org.eclipse.tm4e.**
 -dontwarn org.jcodings.**

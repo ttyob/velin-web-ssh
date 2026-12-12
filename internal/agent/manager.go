@@ -493,11 +493,19 @@ func (w *commandStreamWriter) result() (string, error) {
 }
 
 func runSSHCommandStream(ctx context.Context, client *ssh.Client, command string, onDelta func(string) error) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	session, err := client.NewSession()
 	if err != nil {
 		return "", err
 	}
 	defer session.Close()
+	stopCancellation := context.AfterFunc(ctx, func() { _ = session.Close() })
+	defer stopCancellation()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	writer := &commandStreamWriter{onDelta: onDelta}
 	session.Stdout = writer
 	session.Stderr = writer

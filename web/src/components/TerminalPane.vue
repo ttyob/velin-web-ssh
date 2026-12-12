@@ -33,7 +33,7 @@ import { detectTuiScrollMetrics, type DetectedTuiScroll } from "../terminalAppSc
 import { terminalClipboardFiles, terminalFileReference, terminalUploadName } from "../terminalClipboard";
 import { handleTerminalKeyEvent, terminalNewlineInput } from "../terminalKeyboard";
 import { normalizeTerminalSelection, attachScrollingSelection } from "../terminalSelection";
-import { activateTerminalLinkAt, createTerminalLinkProvider } from "../terminalLinks";
+import { activateTerminalLinkAt, createTerminalLinkProvider, createTerminalHyperlinkHandler, type TerminalLinkKind } from "../terminalLinks";
 import { detectTerminalImagePanel } from "../terminalImagePreview";
 import ImagePreviewDialog from "./ImagePreviewDialog.vue";
 import TerminalResourceStrip from "./TerminalResourceStrip.vue";
@@ -81,6 +81,7 @@ const linkPreviewOpen = ref(false);
 const linkPreviewURL = ref("");
 const imagePreviewOpen = ref(false);
 const imagePreviewSource = ref("");
+const imagePreviewDownloadSource = ref<string>();
 const imagePreviewFile = ref<{ name: string; path: string }>();
 const inlineImagePreview = ref<{
   path: string;
@@ -98,6 +99,7 @@ const linkPreviewHost = computed(() => {
 });
 const helloReceived = ref(false);
 let terminal: Terminal | undefined;
+let terminalHyperlinks: ReturnType<typeof createTerminalHyperlinkHandler> | undefined;
 let fit: FitAddon | undefined;
 let search: SearchAddon | undefined;
 let socket: WebSocket | undefined;
@@ -2201,6 +2203,17 @@ function handleInlineImageError() {
 }
 async function previewTerminalImage(event: MouseEvent, value: string) {
   event.preventDefault();
+  imagePreviewDownloadSource.value = undefined;
+  if (/^https?:\/\//i.test(value)) {
+    const url = new URL(value);
+    let name = url.pathname.split("/").pop() || "图片";
+    try { name = decodeURIComponent(name); } catch {}
+    imagePreviewSource.value = url.href;
+    imagePreviewDownloadSource.value = url.href;
+    imagePreviewFile.value = { name, path: "" };
+    imagePreviewOpen.value = true;
+    return;
+  }
   if (!currentDirectory && props.session.sessionMode === "tmux") {
     try {
       const result = await api<{ path: string }>(
@@ -2215,8 +2228,49 @@ async function previewTerminalImage(event: MouseEvent, value: string) {
   imagePreviewSource.value = `/api/sftp/${encodeURIComponent(props.session.hostID)}/preview-image?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
   imagePreviewOpen.value = true;
 }
-function activateTerminalLink(event: MouseEvent, value: string, kind: "url" | "image") {
+async function downloadTerminalLink(event: MouseEvent, value: string) {
+  event.preventDefault();
+  if (!currentDirectory && !value.startsWith("/") && !value.startsWith("~/")) {
+    try {
+      const result = await api<{ path: string }>(`/api/sessions/${encodeURIComponent(props.session.id)}/directory`);
+      currentDirectory = result.path;
+    } catch { return ElMessage.warning("无法确认当前目录"); }
+  }
+  const path = remoteImagePath(value);
+  if (path) {
+    const link = document.createElement("a");
+    link.href = `/api/sftp/${encodeURIComponent(props.session.hostID)}/download?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
+    link.click();
+  }
+}
+async function openTerminalFileName(event: MouseEvent, name: string) {
+  event.preventDefault();
+  try {
+    const result = await ElMessageBox.prompt(
+      `终端只提供了文件名 ${name}，请填写它在当前 SSH 主机上的完整路径。`,
+      "打开远程文件",
+      {
+        inputValue: "",
+        inputPlaceholder: `例如 /tmp/${name}`,
+        inputValidator: (value: string) => /^(?:\/|~\/)/.test((value || "").trim()) || "请输入远程主机上的完整路径",
+        confirmButtonText: "下载文件",
+        cancelButtonText: "取消",
+      },
+    );
+    await downloadTerminalLink(event, result.value.trim());
+  } catch {} finally { restoreTerminalFocus(); }
+}
+function fallbackTerminalImageLink() {
+  const url = imagePreviewDownloadSource.value;
+  if (!url) return;
+  imagePreviewOpen.value = false;
+  linkPreviewURL.value = url;
+  linkPreviewOpen.value = true;
+}
+function activateTerminalLink(event: MouseEvent, value: string, kind: TerminalLinkKind) {
   if (kind === "image") void previewTerminalImage(event, value);
+  else if (kind === "file") void downloadTerminalLink(event, value);
+  else if (kind === "file-name") void openTerminalFileName(event, value);
   else previewTerminalLink(event, value);
 }
 async function copyTerminalLink() {
@@ -2645,7 +2699,10 @@ function notifyOscAttention() {
 }
 onMounted(() => {
   window.addEventListener("offline", networkLost); window.addEventListener("online", networkRestored);
+  terminalHyperlinks = createTerminalHyperlinkHandler(() => terminal, activateTerminalLink,
+    () => ElMessage.warning("不支持此链接类型"));
   terminal = new Terminal({
+    linkHandler: terminalHyperlinks.linkHandler,
     cols: initialTerminalDimensions.cols,
     rows: initialTerminalDimensions.rows,
     cursorBlink: props.preferences.cursorBlink,
@@ -2692,6 +2749,7 @@ onMounted(() => {
     ),
     onInterceptedClick: (cell, event) => {
       if (!terminal) return;
+      if (terminalHyperlinks?.activateAt(cell.column, cell.row, event)) return;
       if (activateTerminalLinkAt(terminal, cell.column, cell.row, event, activateTerminalLink)) {
         return;
       }
@@ -2948,6 +3006,7 @@ onBeforeUnmount(() => {
 	terminalTextarea?.removeEventListener("paste", handleTerminalPaste, true);
   terminalLinkProvider?.dispose();
   terminalLinkProvider = undefined;
+  terminalHyperlinks = undefined;
 	socket?.close();
   terminal?.dispose();
 });
@@ -3146,9 +3205,11 @@ defineExpose({
     <ImagePreviewDialog
       v-model="imagePreviewOpen"
       :source="imagePreviewSource"
+      :download-source="imagePreviewDownloadSource"
       :host-id="session.hostID"
       :session-id="session.id"
       :file="imagePreviewFile"
+      @error="fallbackTerminalImageLink"
     />
   </section>
 </template>

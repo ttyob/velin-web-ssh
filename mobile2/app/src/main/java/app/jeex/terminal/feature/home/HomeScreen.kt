@@ -200,6 +200,7 @@ fun HomeScreen(
                             onSignedOut = onSignedOut,
                             onCreateAiSession = { creating = true },
                             refreshKey = sessionRefresh,
+                            active = visible && active,
                         )
 
                         HomeTab.Ai -> AiScreen(
@@ -224,6 +225,7 @@ fun HomeScreen(
 
                         HomeTab.Hosts -> HostsScreen(
                             api = api,
+                            active = visible && active,
                             onOpenSession = onOpenSession,
                             onOpenFiles = { hostId, hostName, sessionId ->
                                 onOpenFiles(hostId, hostName, sessionId, "")

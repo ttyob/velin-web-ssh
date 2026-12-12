@@ -16,6 +16,31 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: orders
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: orders
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d orders"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -56,6 +81,13 @@ jobs:
           retention-days: 7
       - name: Vet backend
         run: go vet ./...
+      - name: Test optional database backend
+        run: go test -tags database -count=1 ./internal/database ./internal/api
+      - name: Test real database adapters
+        env:
+          VELIN_TEST_MYSQL_DSN: root:root@tcp(127.0.0.1:3306)/orders?parseTime=true
+          VELIN_TEST_POSTGRES_DSN: postgres://postgres:root@127.0.0.1:5432/orders?sslmode=disable
+        run: go test -tags "database databaseintegration" -count=1 -v ./internal/database
       - name: Test fnOS configuration
         run: packaging/fnos/test-config.sh
       - name: Test and build frontend
@@ -74,6 +106,11 @@ jobs:
         env:
           CHROMIUM_PATH: /usr/bin/google-chrome
         run: npm run test:telegram
+      - name: Test database workspace UI
+        working-directory: web
+        env:
+          CHROMIUM_PATH: /usr/bin/google-chrome
+        run: npm run test:database-workspace
 
   publish:
     needs: test

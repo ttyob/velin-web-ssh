@@ -10,9 +10,10 @@ const props = defineProps<{
   hostId?: string;
   sessionId?: string;
   source?: string;
+  downloadSource?: string;
   file?: { name: string; path: string; size?: number };
 }>();
-const emit = defineEmits<{ "update:modelValue": [boolean] }>();
+const emit = defineEmits<{ "update:modelValue": [boolean]; error: [] }>();
 const loaded = ref(false);
 const failed = ref(false);
 const dimensions = ref<{ width: number; height: number }>();
@@ -38,6 +39,15 @@ watch(
 );
 
 function download() {
+  if (props.downloadSource) {
+    const link = document.createElement("a");
+    link.href = props.downloadSource;
+    link.download = props.file?.name || "image";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.click();
+    return;
+  }
   if (!hostID.value || !props.file) return;
   const session = props.sessionId
     ? `&session=${encodeURIComponent(props.sessionId)}`
@@ -49,6 +59,11 @@ function handleLoad(event: Event) {
   const image = event.currentTarget as HTMLImageElement;
   loaded.value = true;
   dimensions.value = { width: image.naturalWidth, height: image.naturalHeight };
+}
+
+function handleError() {
+  failed.value = true;
+  emit("error");
 }
 
 function formatType() {
@@ -90,7 +105,7 @@ function formatBytes(size?: number) {
         :src="source"
         :alt="file?.name || '图片预览'"
         @load="handleLoad"
-        @error="failed = true"
+        @error="handleError"
       />
     </div>
     <template #footer>

@@ -1,13 +1,34 @@
 package app.jeex.terminal.feature.ai
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.jeex.terminal.core.model.AiMessage
 import app.jeex.terminal.core.model.AiRecordCandidate
 import app.jeex.terminal.core.net.ApiException
@@ -77,80 +98,137 @@ internal fun AiRecordPicker(
         } finally { previewLoading = false }
     }
 
+    val sheetMaxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.52f).coerceAtMost(440.dp)
+
+    fun select(item: AiRecordCandidate) {
+        if (busy.isNotBlank() || loading) return
+        if (selected == item.id) { onDismiss(); return }
+        busy = item.id
+        error = null
+        scope.launch {
+            try {
+                api.selectAiRecord(sessionId, item.id, process)
+                onSelected()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                error = e.message ?: "保存选择失败"
+                if (e is ApiException && e.code == "ai_process_changed") refresh++
+            } finally { busy = "" }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = { if (busy.isBlank()) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(28.dp, 3.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)))
+            }
+        },
     ) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 20.dp)) {
-            Text("选择 Codex 对话", style = MaterialTheme.typography.titleLarge)
-            Text(terminalName, style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
-            Text("请选择当前终端正在使用的对话。仅关联显示记录，消息仍发送到当前终端。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp, bottom = 12.dp))
-            OutlinedTextField(
-                value = query, onValueChange = { query = it.take(256) },
-                placeholder = { Text("搜索标题或会话 ID") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth(), enabled = busy.isBlank(),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = { refresh++ }, enabled = busy.isBlank() && !loading) { Text("刷新列表") }
-                TextButton(onClick = onDismiss, enabled = busy.isBlank()) { Text("暂不选择") }
+        Column(Modifier.fillMaxWidth().heightIn(max = sheetMaxHeight).padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("对话记录", style = MaterialTheme.typography.titleMedium)
+                    Text(terminalName, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                IconButton(onClick = { refresh++ }, enabled = busy.isBlank() && !loading, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "刷新对话记录", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onDismiss, enabled = busy.isBlank(), modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭对话记录", modifier = Modifier.size(18.dp))
+                }
+            }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(12.dp)) {
+                BasicTextField(
+                    value = query, onValueChange = { query = it.take(256) }, singleLine = true,
+                    enabled = busy.isBlank(), textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    decorationBox = { field ->
+                        Row(Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp))
+                            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                if (query.isEmpty()) Text("搜索对话", style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                                field()
+                            }
+                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }, enabled = busy.isBlank(), modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清空搜索", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    },
+                )
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp)) }
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)) {
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp)) }
+            Box(Modifier.fillMaxWidth().height(8.dp), contentAlignment = Alignment.Center) {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            }
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(min = 72.dp), contentPadding = PaddingValues(bottom = 4.dp)) {
                 if (!loading && rows.isEmpty()) item {
-                    Text(if (query.isBlank()) "还没有对话记录，可先回到页面发送第一条消息。" else "没有匹配的对话",
-                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 24.dp))
+                    Box(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
+                        Text(if (query.isBlank()) "暂无记录，可先发送第一条消息" else "没有匹配的对话",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 items(rows, key = { it.id }) { item ->
-                    OutlinedCard(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(item.title.ifBlank { "未命名对话" }, style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(dateFormat.format(Date(item.updatedAt * 1000)) + " · " + item.id.takeLast(12),
-                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(onClick = { expanded = if (expanded == item.id) "" else item.id }) {
-                                    Text(if (expanded == item.id) "收起消息" else "查看最近消息")
-                                }
-                                TextButton(enabled = busy.isBlank() && !loading, onClick = {
-                                    busy = item.id
-                                    error = null
-                                    scope.launch {
-                                        try {
-                                            api.selectAiRecord(sessionId, item.id, process)
-                                            onSelected()
-                                        } catch (e: Exception) {
-                                            if (e is CancellationException) throw e
-                                            error = e.message ?: "保存选择失败"
-                                            if (e is ApiException && e.code == "ai_process_changed") refresh++
-                                        } finally { busy = "" }
-                                    }
-                                }) { Text(if (busy == item.id) "正在关联…" else if (selected == item.id) "当前选择" else "选择") }
+                    val isSelected = selected == item.id
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.07f) else Color.Transparent)) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = busy.isBlank() && !loading, role = Role.RadioButton) { select(item) }
+                                .semantics { this.selected = isSelected }.padding(start = 10.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
+                                if (busy == item.id) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.5.dp)
+                                else if (isSelected) Icon(Icons.Rounded.Check, contentDescription = "当前选择",
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
                             }
-                            if (expanded == item.id) {
-                                if (previewLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                previewError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                            Column(Modifier.weight(1f)) {
+                                Text(item.title.ifBlank { "未命名对话" }, style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(dateFormat.format(Date(item.updatedAt * 1000)) + " · " + item.id.takeLast(8),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp))
+                            }
+                            IconButton(onClick = { expanded = if (expanded == item.id) "" else item.id },
+                                enabled = busy.isBlank(), modifier = Modifier.size(36.dp)) {
+                                Icon(if (expanded == item.id) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (expanded == item.id) "收起最近消息" else "查看最近消息",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (expanded == item.id) {
+                            Column(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, bottom = 12.dp)) {
+                                if (previewLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp))
+                                previewError?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
                                 previews[item.id]?.let { messages ->
-                                    if (messages.isEmpty()) Text("还没有可显示的消息", style = MaterialTheme.typography.bodySmall)
-                                    messages.forEach { message ->
+                                    if (messages.isEmpty()) Text("还没有可显示的消息", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                                    messages.takeLast(2).forEach { message ->
                                         Text(if (message.role == "user") "你" else "Codex", style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp))
-                                        Text(message.content, style = MaterialTheme.typography.bodySmall, maxLines = 5,
+                                        Text(message.content, style = MaterialTheme.typography.bodySmall, maxLines = 3,
                                             overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
                         }
                     }
+                    HorizontalDivider(Modifier.padding(start = 32.dp, end = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 }
                 if (next.isNotBlank()) item {
-                    TextButton(enabled = !loading && !paging && busy.isBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
+                    TextButton(enabled = !loading && !paging && busy.isBlank(), modifier = Modifier.fillMaxWidth().height(36.dp), onClick = {
                         val expectedQuery = query
                         val expectedProcess = process
                         val cursor = next
@@ -173,9 +251,12 @@ internal fun AiRecordPicker(
                                 error = e.message ?: "加载更多失败"
                             } finally { paging = false }
                         }
-                    }) { Text(if (paging) "正在加载…" else "加载更多对话") }
+                    }) { Text(if (paging) "正在加载…" else "更多对话", style = MaterialTheme.typography.labelMedium) }
                 }
             }
+            Text("仅切换显示记录，消息仍发送到当前终端", fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 12.dp))
         }
     }
 }

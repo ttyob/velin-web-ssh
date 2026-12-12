@@ -81,6 +81,35 @@ class AiConversationPresentationTest {
         ))
     }
 
+    @Test
+    fun activityWindowKeepsLatestAnswerAndOnlyTheRunningTurn() {
+        val messages = listOf(
+            AiMessage(id = "old-answer", role = "assistant"),
+            AiMessage(id = "latest-answer", role = "assistant"),
+        )
+        val activities = listOf(
+            AiActivity(id = "old", turnID = "turn-old", messageIDs = listOf("old-answer")),
+            AiActivity(id = "latest", turnID = "turn-latest", messageIDs = listOf("latest-answer")),
+            AiActivity(id = "live", turnID = "turn-live"),
+        )
+        assertEquals(listOf("latest", "live"), recentAiActivityWindow(messages, activities).map { it.id })
+        assertEquals(listOf("latest"), recentAiActivityWindow(messages, activities.dropLast(1)).map { it.id })
+    }
+
+    @Test
+    fun retryUsesThePromptBeforeTheSelectedAnswerRatherThanTheLatestTask() {
+        val messages = listOf(
+            AiMessage(id = "u1", role = "user", content = "first task"),
+            AiMessage(id = "a1", role = "assistant", content = "first answer"),
+            AiMessage(id = "u2", role = "user", content = "second task"),
+            AiMessage(id = "a2", role = "assistant", content = "second answer"),
+        )
+        assertEquals("first task", aiPreviousUserPrompt(messages, "a1"))
+        assertEquals("second task", aiPreviousUserPrompt(messages, "a2"))
+        assertEquals("", aiPreviousUserPrompt(messages, "missing"))
+        assertEquals("", aiPreviousUserPrompt(messages, "u1"))
+    }
+
     private fun frame(vararg ids: String, generation: String = "source", catchingUp: Boolean = false) = AiStream(
         changed = true, generation = generation, messages = rows(*ids), catchingUp = catchingUp,
         record = "record", signature = ids.joinToString(),

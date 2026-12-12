@@ -29,6 +29,11 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,12 +49,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import app.jeex.terminal.core.model.RemoteTextFile
 import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 
@@ -68,8 +77,13 @@ fun RemoteEditorScreen(
     path: String,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val draftStore = remember(context) { EditorDraftStore(context) }
+    val draftScope = remember(api.auth.serverUrl, api.auth.lastUsername, hostId, path) {
+        api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + hostId + "\u0000" + path
+    }
 
     var file by remember(path) { mutableStateOf<RemoteTextFile?>(null) }
     var text by remember(path) { mutableStateOf("") }
@@ -95,7 +109,10 @@ fun RemoteEditorScreen(
     val line = editorRevision.let { (editor?.cursor?.leftLine ?: 0) + 1 }
     val column = editorRevision.let { (editor?.cursor?.leftColumn ?: 0) + 1 }
     val lineCount = editorRevision.let { editor?.text?.lineCount ?: 1 }
-    val matches = editorRevision.let { editor?.searcher?.matchedPositionCount ?: 0 }
+    val matches = editorRevision.let {
+        editor?.searcher?.takeIf { searchOpen && searchQuery.isNotEmpty() && it.hasQuery() }
+            ?.matchedPositionCount ?: 0
+    }
 
     LaunchedEffect(editor, searchOpen, searchQuery, matchCase) {
         val searcher = editor?.searcher ?: return@LaunchedEffect
@@ -111,10 +128,12 @@ fun RemoteEditorScreen(
             loading = true
             try {
                 val loaded = api.sftpReadText(hostId, path, sessionId)
+                val draft = withContext(Dispatchers.IO) { draftStore.load(draftScope) }
                 file = loaded
-                text = loaded.content
-                dirty = false
+                text = draft ?: loaded.content
+                dirty = text != loaded.content
                 error = null
+                if (dirty) snackbar.showSnackbar("已恢复上次未保存的本地草稿")
             } catch (failure: Exception) {
                 error = when (failure) {
                     is ApiException -> failure.message
@@ -140,12 +159,40 @@ fun RemoteEditorScreen(
                 // Edits made while uploading remain in the buffer for the next save.
                 if (text == submitted) text = updated.content
                 dirty = text != updated.content
+                if (!dirty) withContext(Dispatchers.IO) { draftStore.clear(draftScope) }
                 snackbar.showSnackbar("已保存")
             } catch (failure: Exception) {
                 snackbar.showSnackbar(failure.message ?: "保存失败")
             } finally {
                 saving = false
             }
+        }
+    }
+
+    LaunchedEffect(text, dirty, loading, error, readOnly, file?.version) {
+        if (loading || error != null || file == null || readOnly) return@LaunchedEffect
+        delay(450L)
+        withContext(Dispatchers.IO) {
+            if (dirty) draftStore.save(draftScope, text) else draftStore.clear(draftScope)
+        }
+    }
+
+    // Flush the last debounced edit before activity recreation or leaving the
+    // editor; the composition's coroutine scope is cancelled on disposal.
+    val flushDraft = rememberUpdatedState {
+        if (!loading && error == null && file != null && !readOnly) {
+            if (dirty) draftStore.save(draftScope, text) else draftStore.clear(draftScope)
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, draftScope) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) flushDraft.value()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            flushDraft.value()
         }
     }
 
@@ -347,9 +394,12 @@ fun RemoteEditorScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        confirmDiscard = false
-                        dirty = false
-                        onBack()
+                        scope.launch {
+                            withContext(Dispatchers.IO) { draftStore.clear(draftScope) }
+                            confirmDiscard = false
+                            dirty = false
+                            onBack()
+                        }
                     },
                 ) { Text("放弃") }
             },

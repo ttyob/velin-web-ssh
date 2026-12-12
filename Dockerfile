@@ -16,7 +16,11 @@ COPY internal/ internal/
 ARG TARGETOS
 ARG TARGETARCH
 ARG VELIN_VERSION=dev
-RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w -X github.com/ttyob/velin-web-ssh/internal/version.Current=${VELIN_VERSION}" -o /velin ./cmd/velin
+ARG VELIN_DATABASE=false
+RUN build_tags=""; \
+    if [ "${VELIN_DATABASE}" = "true" ]; then build_tags="database"; fi; \
+    build_args=""; if [ -n "${build_tags}" ]; then build_args="-tags ${build_tags}"; fi; \
+    CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath ${build_args} -ldflags="-s -w -X github.com/ttyob/velin-web-ssh/internal/version.Current=${VELIN_VERSION}" -o /velin ./cmd/velin
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates fontconfig font-dejavu font-wqy-zenhei && addgroup -S velin && adduser -S -G velin velin

@@ -205,6 +205,10 @@ type agentChatInput struct {
 }
 
 type agentWSRequest struct {
+	Goal            string              `json:"goal"`
+	Permission      string              `json:"permission"`
+	CommandID       string              `json:"commandID"`
+	Approved        bool                `json:"approved"`
 	Type            string              `json:"type"`
 	RequestID       string              `json:"requestID"`
 	Command         string              `json:"command"`
@@ -217,6 +221,9 @@ type agentWSRequest struct {
 }
 
 type agentWSEvent struct {
+	TaskLoop  bool                `json:"taskLoop,omitempty"`
+	Task      *agent.RunEvent     `json:"task,omitempty"`
+	Run       *agent.RunResult    `json:"run,omitempty"`
 	Type      string              `json:"type"`
 	RequestID string              `json:"requestID,omitempty"`
 	Kind      string              `json:"kind,omitempty"`
@@ -281,6 +288,7 @@ func (a *API) agentWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	var jobsMu sync.Mutex
 	jobs := make(map[string]context.CancelFunc)
+	approvals := make(map[string]*agentRunApproval)
 	var jobsWG sync.WaitGroup
 	defer func() {
 		cancel()
@@ -292,7 +300,7 @@ func (a *API) agentWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		jobsWG.Wait()
 	}()
-	if err = writeEvent(agentWSEvent{Type: "ready"}); err != nil {
+	if err = writeEvent(agentWSEvent{Type: "ready", TaskLoop: true}); err != nil {
 		return
 	}
 
@@ -330,6 +338,15 @@ func (a *API) agentWS(w http.ResponseWriter, r *http.Request) {
 			_ = writeEvent(agentWSEvent{Type: "error", RequestID: requestID, Code: "invalid_request", Message: "Agent 请求标识无效"})
 			continue
 		}
+		if input.Type == "approve" {
+			jobsMu.Lock()
+			approval := approvals[requestID]
+			jobsMu.Unlock()
+			if approval != nil {
+				approval.decide(input.CommandID, input.Approved)
+			}
+			continue
+		}
 		if input.Type == "cancel" {
 			jobsMu.Lock()
 			stop := jobs[requestID]
@@ -339,7 +356,7 @@ func (a *API) agentWS(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if input.Type != "chat" && input.Type != "command" {
+		if input.Type != "chat" && input.Type != "command" && input.Type != "run" {
 			_ = writeEvent(agentWSEvent{Type: "error", RequestID: requestID, Code: "invalid_request", Message: "不支持的 Agent 请求"})
 			continue
 		}
@@ -350,23 +367,33 @@ func (a *API) agentWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		jobCtx, jobCancel := context.WithTimeout(ctx, 30*time.Minute)
+		var approval *agentRunApproval
+		if input.Type == "run" {
+			jobCancel()
+			jobCtx, jobCancel = context.WithCancel(ctx)
+			approval = &agentRunApproval{}
+			approvals[requestID] = approval
+		}
 		jobs[requestID] = jobCancel
 		jobsWG.Add(1)
 		jobsMu.Unlock()
-		go func(input agentWSRequest, jobCtx context.Context, jobCancel context.CancelFunc) {
+		go func(input agentWSRequest, jobCtx context.Context, jobCancel context.CancelFunc, approval *agentRunApproval) {
 			defer jobsWG.Done()
 			defer jobCancel()
 			defer func() {
 				jobsMu.Lock()
 				delete(jobs, input.RequestID)
+				delete(approvals, input.RequestID)
 				jobsMu.Unlock()
 			}()
-			if input.Type == "chat" {
+			if input.Type == "run" {
+				a.runAgentWSRun(jobCtx, user.ID, hostID, input, approval, writeEvent)
+			} else if input.Type == "chat" {
 				a.runAgentWSChat(jobCtx, user.ID, hostID, input, writeEvent)
 			} else {
 				a.runAgentWSCommand(jobCtx, user.ID, hostID, input, writeEvent)
 			}
-		}(input, jobCtx, jobCancel)
+		}(input, jobCtx, jobCancel, approval)
 	}
 }
 

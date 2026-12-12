@@ -408,6 +408,7 @@
   .code-project-identity span { display: none; }
   .code-project-identity strong { max-width: 135px; overflow: hidden; text-overflow: ellipsis; }
   .code-project-actions kbd { display: none; }
+  .code-project-actions .code-action-compact-hide { display: none; }
   .code-activity-bar { flex-basis: 36px; }
   .code-activity-bar button { width: 36px; }
   .code-workbench-body { position: relative; }

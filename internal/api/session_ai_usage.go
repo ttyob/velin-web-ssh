@@ -255,15 +255,15 @@ func parseClaudeSessionUsage(reader io.Reader) aiSessionUsage {
 	scanner.Buffer(make([]byte, 32<<10), 4<<20)
 
 	type msgUsage struct {
-		model       string
-		input       int64
-		cacheWrite  int64
-		cacheRead   int64
-		output      int64
-		reasoning   int64
-		directCost  float64
-		currency    string
-		hasDirect   bool
+		model      string
+		input      int64
+		cacheWrite int64
+		cacheRead  int64
+		output     int64
+		reasoning  int64
+		directCost float64
+		currency   string
+		hasDirect  bool
 	}
 	byID := map[string]msgUsage{}
 	order := make([]string, 0, 64)

@@ -511,7 +511,7 @@ func TestStableOrdinaryResponseKeepsPathsAndNASAuthorization(t *testing.T) {
 	serveWebProxySession(recorder, request, session)
 
 	policies := recorder.Result().Header.Values("Content-Security-Policy")
-	if len(policies) != 1 || !strings.Contains(policies[0], "base-uri 'none'") || !strings.Contains(policies[0], "allow-same-origin") || !strings.Contains(policies[0], "'unsafe-eval'") {
+	if len(policies) != 1 || !strings.Contains(policies[0], "base-uri http://velin.example/web-service-proxy/openwrt/ https://velin.example/web-service-proxy/openwrt/") || !strings.Contains(policies[0], "allow-same-origin") || !strings.Contains(policies[0], "'unsafe-eval'") {
 		t.Fatalf("ordinary stable response CSP=%q", policies)
 	}
 	if strings.Contains(recorder.Body.String(), `data-velin-web-proxy="base"`) {
@@ -550,6 +550,31 @@ func TestProxyResponseStripsUpstreamFrameRestrictions(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), `src="/web-service-proxy/service-id/nested"`) {
 		t.Fatalf("nested iframe URL was not rewritten: %s", recorder.Body.String())
+	}
+}
+
+func TestNestedFrameKeepsRewrittenBaseURIAllowed(t *testing.T) {
+	target, _ := url.Parse("http://router.internal")
+	prefix := "/web-service-proxy/service-id"
+	body := string(rewriteHTMLAtPath(
+		[]byte(`<html><head><base href="/"></head><body><iframe src="nested"></iframe></body></html>`),
+		prefix, target, "/apps/dashboard/",
+	))
+	if !strings.Contains(body, `<base href="/web-service-proxy/service-id/" data-velin-web-proxy="base"`) {
+		// Ordinary HTML does not inject a base, but an upstream base must still be proxied.
+		if !strings.Contains(body, `<base href="/web-service-proxy/service-id/"`) {
+			t.Fatalf("upstream base URI was not rewritten: %s", body)
+		}
+	}
+	if !strings.Contains(body, `<iframe src="nested"></iframe>`) {
+		t.Fatalf("relative nested frame was changed: %s", body)
+	}
+	policy := webProxyCSP("velin.example", prefix, true, true)
+	if !strings.Contains(policy, "base-uri http://velin.example/web-service-proxy/service-id/ https://velin.example/web-service-proxy/service-id/") {
+		t.Fatalf("CSP blocks the rewritten base URI: %q", policy)
+	}
+	if !strings.Contains(policy, "frame-src http://velin.example/web-service-proxy/service-id/ https://velin.example/web-service-proxy/service-id/ blob: data:") {
+		t.Fatalf("CSP blocks generated nested frames: %q", policy)
 	}
 }
 

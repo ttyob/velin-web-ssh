@@ -1,5 +1,8 @@
 package app.jeex.terminal.feature.ai
 
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.combinedClickable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -28,6 +31,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -117,6 +121,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -126,6 +131,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.jeex.terminal.core.net.ObserveNetworkRecovery
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -213,6 +224,7 @@ fun AiScreen(
     val snapshotStore = remember(api) {
         AiConversationStore(context.cacheDir, api.json, api.auth.serverUrl + "\u0000" + api.auth.lastUsername)
     }
+    val conversationSavedState = rememberSaveableStateHolder()
     val screenScope = rememberCoroutineScope()
     var preferences by remember { mutableStateOf(store.load()) }
     var sessions by remember { mutableStateOf<List<SessionRecord>>(emptyList()) }
@@ -337,6 +349,10 @@ fun AiScreen(
                 waitForScrollIdle()
                 sessions = freshSessions
                 error = null
+                if (restorePending && freshSessions.any { it.id == currentId && it.status != "attached" }) {
+                    restorePending = false
+                    showSessions = false
+                }
                 if (restorePending) {
                     val checked = mutableMapOf<String, AiInfo>()
                     var retryCurrent = false
@@ -422,6 +438,7 @@ fun AiScreen(
 
     fun forget(sessionId: String) {
         preferences = store.remove(sessionId)
+        conversationSavedState.removeState(api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + sessionId)
         screenScope.launch(Dispatchers.IO) { snapshotStore.remove(sessionId) }
         if (currentId == sessionId) { currentId = ""; showSessions = true }
     }
@@ -546,7 +563,7 @@ fun AiScreen(
                             }
                         }
                     }
-                    key(selected.id) {
+                    conversationSavedState.SaveableStateProvider(api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + selected.id) {
                         AiConversation(
                             api = api,
                             session = selected,
@@ -784,6 +801,13 @@ private fun UnavailableSessionNotice(
     }
 }
 
+private data class AiComposerInsert(val id: Int, val text: String)
+
+internal data class AiMessageMenuTarget(
+    val message: AiMessage,
+    val previousPrompt: String = "",
+)
+
 /** Session state lives in one holder to keep Compose bytecode within Android 10 verifier limits. */
 private class AiConversationState(initialInfo: AiInfo) {
     var info by mutableStateOf<AiInfo?>(initialInfo.copy(
@@ -852,6 +876,15 @@ private class AiConversationState(initialInfo: AiInfo) {
     var appliedAt by mutableStateOf(0L)
     var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
     var showSynced by mutableStateOf(false)
+    var composerInsert by mutableStateOf<AiComposerInsert?>(null)
+    private var composerInsertSeq by mutableIntStateOf(0)
+
+    fun queueComposerText(text: String) {
+        if (text.isBlank()) return
+        composerInsertSeq += 1
+        composerInsert = AiComposerInsert(composerInsertSeq, text)
+    }
+
     var recordPickerOpen by mutableStateOf(false)
     var recordChoiceNeeded by mutableStateOf(false)
     var recordChoicePrompted by mutableStateOf(false)
@@ -922,6 +955,8 @@ private fun AiConversationState.ConversationContent(
         sessionId = sessionId,
         directory = info?.directory.orEmpty(),
     )
+    var messageMenuTarget by remember(sessionId) { mutableStateOf<AiMessageMenuTarget?>(null) }
+    var rawMessage by remember(sessionId) { mutableStateOf<AiMessage?>(null) }
     val typedMessageIds = remember(sessionId) { HashSet<String>() }
     val chromeScrollIntent = remember(sessionId, density) { AiChromeScrollIntent(with(density) { 28.dp.toPx() }) }
     val transcriptScrollConnection = remember(sessionId, chromeScrollIntent) {
@@ -1149,7 +1184,7 @@ private fun AiConversationState.ConversationContent(
                 turnState = "idle"
             }
             pendingTranscript = stream.pending
-            stream.activity?.let { activities = it }
+            stream.activity?.let { activities = recentAiActivityWindow(batch.transcript?.messages ?: messages, it) }
             stream.usage?.let { sessionUsage = it }
             if (stream.turnState == "running" && runningSince == 0L) {
                 runningSince = stream.messages.lastOrNull { it.role.equals("user", ignoreCase = true) }
@@ -1818,7 +1853,8 @@ private fun AiConversationState.ConversationContent(
                 { usageDetailOpen = true }
             } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
-            onSelectRecord = if (cli == "codex") { { recordPickerOpen = true } } else null,
+            onSelectRecord = if (cli == "codex") { { recordPickerOpen = !recordPickerOpen } } else null,
+            recordPickerExpanded = recordPickerOpen,
             recordChoiceNeeded = recordChoiceNeeded,
         )
         // Reserve this line so connecting/retrying never shifts the transcript.
@@ -1929,6 +1965,9 @@ private fun AiConversationState.ConversationContent(
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
+                                onMessageMenu = {
+                                    messageMenuTarget = AiMessageMenuTarget(message, aiPreviousUserPrompt(messages, message.id))
+                                },
                                 animateTyping = shouldType && followOutput,
                                 onTypingTick = { typingScrollTick++ },
                                 onTypingFinished = {
@@ -2129,6 +2168,8 @@ private fun AiConversationState.ConversationContent(
                     },
                     controls = controls,
                     fallbackModel = fallbackModel,
+                    insert = composerInsert,
+                    onInsertConsumed = { composerInsert = null },
                     onOpenControls = { controlsOpen = true },
                     onStop = { interrupt() },
                     onEnqueue = { text, files ->
@@ -2173,6 +2214,18 @@ private fun AiConversationState.ConversationContent(
             )
         }
     }
+
+    if (active) AiMessageActionDialogs(
+        target = messageMenuTarget,
+        rawMessage = rawMessage,
+        canRetry = inputEnabled && !sending && !pendingSend && effectiveTurnState == "idle" && !confirmation.waiting,
+        onDismissMenu = { messageMenuTarget = null },
+        onDismissRaw = { rawMessage = null },
+        onCopy = { text -> copyToSystemClipboard(context, "ai-message", text, "已复制消息") },
+        onQuote = { text -> queueComposerText("> " + text.lineSequence().joinToString("\n> ")) },
+        onViewRaw = { rawMessage = it },
+        onRetry = { text -> send(text) { queueComposerText(it) } },
+    )
 
     if (usageDetailOpen) {
         sessionUsage?.let { usage ->
@@ -2227,6 +2280,7 @@ private fun ConversationHeader(
     onUsageClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
     onSelectRecord: (() -> Unit)? = null,
+    recordPickerExpanded: Boolean = false,
     recordChoiceNeeded: Boolean = false,
 ) {
     Row(
@@ -2246,12 +2300,34 @@ private fun ConversationHeader(
             }
         }
         Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-            Text(
-                text = info?.label?.takeIf { it.isNotBlank() } ?: "AI 对话",
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            val arrowRotation by animateFloatAsState(
+                targetValue = if (recordPickerExpanded) 180f else 0f,
+                animationSpec = tween(160), label = "recordPickerArrow",
             )
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).let { base ->
+                    if (onSelectRecord != null) base
+                        .clickable(role = Role.Button, onClick = onSelectRecord)
+                        .semantics {
+                            contentDescription = "选择对话记录"
+                            stateDescription = if (recordPickerExpanded) "已展开" else "已收起"
+                        }
+                    else base
+                }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = info?.label?.takeIf { it.isNotBlank() } ?: "AI 对话",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (onSelectRecord != null) {
+                    Icon(Icons.Rounded.ExpandMore, contentDescription = null,
+                        tint = if (recordChoiceNeeded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 2.dp).size(16.dp).rotate(arrowRotation))
+                }
+            }
             val directory = info?.directory?.takeIf { it.isNotBlank() }
             if (directory != null) {
                 Row(
@@ -2292,11 +2368,6 @@ private fun ConversationHeader(
                         )
                     }
                 }
-            }
-        }
-        if (onSelectRecord != null) {
-            TextButton(onClick = onSelectRecord, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text(if (recordChoiceNeeded) "选择对话" else "更换记录", style = MaterialTheme.typography.labelSmall)
             }
         }
         val isBusyTurn = turnState == "running" || turnState == "awaiting_input"
@@ -2505,6 +2576,8 @@ private fun Composer(
     placeholder: String,
     controls: AiControls?,
     fallbackModel: String,
+    insert: AiComposerInsert? = null,
+    onInsertConsumed: () -> Unit = {},
     onOpenControls: () -> Unit,
     onStop: () -> Unit,
     onEnqueue: (String, List<QueuedAttachment>) -> Boolean,
@@ -2513,11 +2586,18 @@ private fun Composer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    var value by remember(sessionId) { mutableStateOf("") }
+    var value by rememberSaveable(api.auth.serverUrl, api.auth.lastUsername, sessionId) { mutableStateOf("") }
     val attachments = remember(sessionId) { mutableStateListOf<UploadedAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
     var uploading by remember(sessionId) { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(insert?.id) {
+        val request = insert ?: return@LaunchedEffect
+        value = listOf(value.trimEnd(), request.text).filter { it.isNotBlank() }.joinToString("\n\n")
+        onInsertConsumed()
+        focusRequester.requestFocus()
+    }
 
     fun addAttachment(label: String, remotePath: String, isImage: Boolean) {
         attachments.add(
@@ -3109,6 +3189,7 @@ private fun copyToSystemClipboard(context: Context, label: String, text: String,
     Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: AiMessage,
@@ -3117,6 +3198,7 @@ private fun MessageBubble(
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
+    onMessageMenu: () -> Unit = {},
     animateTyping: Boolean = false,
     onTypingTick: () -> Unit = {},
     onTypingFinished: () -> Unit = {},
@@ -3134,7 +3216,9 @@ private fun MessageBubble(
                     bottomEnd = 4.dp,
                     bottomStart = 16.dp,
                 ),
-                modifier = Modifier.widthIn(max = 312.dp),
+                modifier = Modifier.widthIn(max = 312.dp).combinedClickable(
+                    onClick = {}, onLongClickLabel = "消息操作", onLongClick = onMessageMenu,
+                ),
             ) {
                 SelectionContainer {
                     AiMarkdown(
@@ -3240,6 +3324,9 @@ private fun MessageBubble(
                         modifier = Modifier.size(14.dp),
                     )
                 }
+                IconButton(onClick = onMessageMenu, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "消息操作", modifier = Modifier.size(18.dp))
+                }
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
@@ -3248,7 +3335,9 @@ private fun MessageBubble(
                     0.8.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
                 ),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().combinedClickable(
+                    onClick = {}, onLongClickLabel = "消息操作", onLongClick = onMessageMenu,
+                ),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (activities.isNotEmpty()) {

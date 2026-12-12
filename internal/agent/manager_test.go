@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -69,5 +70,13 @@ func TestCommandStreamWriterStopsWhenClientWriteFails(t *testing.T) {
 	}
 	if _, err := writer.result(); !errors.Is(err, expected) {
 		t.Fatalf("result error=%v", err)
+	}
+}
+
+func TestCommandStreamDoesNotOpenSessionAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := runSSHCommandStream(ctx, nil, "must not execute", nil); err != context.Canceled {
+		t.Fatalf("err=%v", err)
 	}
 }

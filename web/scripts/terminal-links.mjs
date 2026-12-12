@@ -69,9 +69,15 @@ try {
   })
   if (windows) await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'Win32' }))
   const errors = []
+  const nativeDialogs = []
+  page.on('dialog', async dialog => { nativeDialogs.push(dialog.message()); await dialog.dismiss() })
   page.on('pageerror', error => errors.push(error.message))
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-  await page.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/csrf') ? { token: 'test' } : {} }))
+  await page.route('**/api/**', route => route.fulfill({ json: route.request().url().endsWith('/csrf') ? { token: 'test' } : route.request().url().includes('/directory') ? { path: '/project' } : {} }))
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jlp0AAAAASUVORK5CYII=', 'base64')
+  await page.route('**/api/sftp/**/preview-image?*', route => route.fulfill({ body: pixel, contentType: 'image/png' }))
+  await page.route('https://images.example.test/**', route => route.fulfill({ body: pixel, contentType: 'image/png' }))
+  await page.route('**/api/sftp/**/download?*', route => route.fulfill({ body: 'fixture', contentType: 'application/octet-stream', headers: { 'Content-Disposition': 'attachment; filename=fixture.bin' } }))
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__terminal_links__.html`)
   await page.waitForFunction(() => window.terminal && window.messages.some(m => m.type === 'resize'))
   await page.waitForFunction(() => !document.querySelector('.terminal-resize-snapshot'))
@@ -190,6 +196,142 @@ try {
     await preview(basic, 10)
   }
   console.log('Wide cells, independent image links and mouse-aware tmux/SSH clicks passed')
+  const osc = (url, label) => `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`
+  const imagePreview = async (url, column, expectedSource) => {
+    await click(column)
+    await page.locator('.image-preview-dialog').waitFor({ state: 'visible', timeout: 5000 })
+    const image = page.locator('.image-preview-dialog img')
+    assert.equal(await image.getAttribute('src'), expectedSource)
+    await page.waitForFunction(() => {
+      const image = document.querySelector('.image-preview-dialog img')
+      return image?.complete && image.naturalWidth > 0
+    })
+    await page.locator('.image-preview-dialog .el-dialog__headerbtn').click()
+    await page.locator('.image-preview-dialog').waitFor({ state: 'hidden' })
+  }
+  for (const mode of ['plain', 'tmux', 'normal']) {
+    await page.evaluate(mode => { window.session.sessionMode = mode === 'plain' ? 'normal' : mode }, mode)
+    const capture = mode === 'plain' ? '' : '\x1b[?1049h\x1b[?1003h\x1b[?1006h'
+    await paint(capture + osc(basic, '打开网页'))
+    await preview(basic, 3)
+    const path = '/project/截图 with spaces.png'
+    await paint(capture + osc('file:///project/%E6%88%AA%E5%9B%BE%20with%20spaces.png', '效果截图'))
+    await imagePreview(path, 3, `/api/sftp/link-host/preview-image?path=${encodeURIComponent(path)}&session=link-test`)
+    const sandboxPath = '/project/clipboard/preview.png'
+    await paint(capture + osc('sandbox:' + sandboxPath, '效果截图'))
+    await imagePreview(sandboxPath, 3, `/api/sftp/link-host/preview-image?path=${encodeURIComponent(sandboxPath)}&session=link-test`)
+    const online = 'https://images.example.test/preview.png?token=fixture'
+    await paint(capture + osc(online, '在线图片'))
+    await imagePreview(online, 3, online)
+    // A URI hidden behind another visible URL must retain native OSC priority.
+    await paint(capture + osc(basic, 'https://label.example.test/incorrect'))
+    await preview(basic, 6)
+  }
+  console.log('OSC 8: hidden URLs, encoded file paths, sandbox paths and online images use app dialogs in plain/mouse-aware terminals')
+
+  await paint('./clipboard/photo.png')
+  await imagePreview('./clipboard/photo.png', 4, '/api/sftp/link-host/preview-image?path=%2Fproject%2F.%2Fclipboard%2Fphoto.png&session=link-test')
+  await paint(osc(basic, '打开网页的长标题跨行显示以验证实际点击范围'), 12)
+  await preview(basic, 2, 1)
+  for (const path of ['/project/client.apk', './client.apk', '/tmp/openluat_sim_switch.html', 'file:///tmp/openluat_sim_switch.html']) {
+    await paint(osc(path, 'openluat_sim_switch.html'))
+    const downloading = page.waitForEvent('download')
+    await click(3)
+    const file = await downloading
+    const url = new URL(file.url())
+    assert.equal(url.pathname, '/api/sftp/link-host/download')
+    assert.equal(url.searchParams.get('path'), path.startsWith('file:') ? new URL(path).pathname : path.startsWith('/') ? path : '/project/' + path)
+    assert.equal(url.searchParams.get('session'), 'link-test')
+    await file.delete()
+  }
+  console.log('Existing image paths, wrapped OSC labels and connected-host file downloads passed')
+
+
+  // Real Codex local-file buttons may be styled text with no OSC 8 URI.
+  // The Jeex HTTP server is local, but the file must stay on this SSH host.
+  await page.evaluate(() => { window.session.hostID = 'homecloud-111' })
+  for (const mode of ['plain', 'tmux', 'normal']) {
+    await page.evaluate(mode => { window.session.sessionMode = mode === 'plain' ? 'normal' : mode }, mode)
+    const capture = mode === 'plain' ? '' : '\x1b[?1049h\x1b[?1003h\x1b[?1006h'
+    const target = '/tmp/openluat_sim_switch.html'
+    for (const value of [target, 'file://' + target]) {
+      await paint(capture + value)
+      const downloading = page.waitForEvent('download')
+      await click(7)
+      const file = await downloading
+      const url = new URL(file.url())
+      assert.equal(url.pathname, '/api/sftp/homecloud-111/download')
+      assert.equal(url.searchParams.get('path'), target)
+      assert.equal(url.searchParams.get('session'), 'link-test')
+      await file.delete()
+    }
+    await paint(capture + '\x1b[4;34mopenluat_sim_switch.html\x1b[0m')
+    await click(7)
+    await page.locator('.el-message-box').waitFor({ state: 'visible' })
+    const pathInput = page.locator('.el-message-box input')
+    assert.equal(await pathInput.inputValue(), '', 'a basename must never silently guess the server or cwd')
+    await pathInput.fill(target)
+    const downloading = page.waitForEvent('download')
+    await page.getByRole('button', { name: '下载文件', exact: true }).click()
+    const file = await downloading
+    const url = new URL(file.url())
+    assert.equal(url.pathname, '/api/sftp/homecloud-111/download')
+    assert.equal(url.searchParams.get('path'), target)
+    await file.delete()
+    await page.locator('.el-message-box').waitFor({ state: 'hidden' })
+    const forwarded = await page.evaluate(() => window.messages.filter(m => m.type === 'click_application' || m.type === 'input' && atob(m.data).includes('\x1b[<0;')))
+    assert.deepEqual(forwarded, [], 'a file click must not also reach the Codex file viewer')
+  }
+  await page.evaluate(() => { window.session.hostID = 'link-host' })
+  console.log('Codex HTML text links stay on SSH host 111; bare filenames prompt for the full path without forwarding clicks')
+
+  // A TUI can repaint a title in place while the mouse stays stationary.
+  // Native hover invalidation must refresh the hidden target, not reuse the old URI.
+  const changedTarget = 'https://example.com/changed-target'
+  await paint('\x1b[?1049h\x1b[?1003h\x1b[?1006h' + osc(basic, '打开网页'))
+  const stationary = await page.locator('.terminal-canvas > .xterm .xterm-screen').evaluate(element => {
+    const box = element.getBoundingClientRect()
+    return { x: box.left + 3.5 * box.width / window.terminal.cols, y: box.top + .5 * box.height / window.terminal.rows }
+  })
+  await page.mouse.move(stationary.x, stationary.y + 25)
+  await page.mouse.move(stationary.x, stationary.y)
+  await page.evaluate(text => new Promise(resolve => window.terminal.write(text,
+    () => requestAnimationFrame(() => requestAnimationFrame(resolve)))), '\r' + osc(changedTarget, '打开网页'))
+  await page.mouse.click(stationary.x, stationary.y)
+  await page.locator('.terminal-link-dialog').waitFor({ state: 'visible' })
+  assert.equal(await page.locator('.terminal-link-preview code').textContent(), changedTarget)
+  await page.locator('.terminal-link-dialog .el-dialog__headerbtn').click()
+  await page.locator('.terminal-link-dialog').waitFor({ state: 'hidden' })
+  console.log('OSC target repaint invalidates the hovered URI without moving the pointer')
+
+  await paint(osc(basic, '打开网页'))
+  const oscPoint = await click(3, 0, 'right')
+  assert.equal(await page.locator('.terminal-link-dialog:visible').count(), 0)
+  await page.mouse.move(oscPoint.x, oscPoint.y)
+  await page.mouse.down()
+  await page.mouse.move(oscPoint.x + 22, oscPoint.y, { steps: 8 })
+  await page.mouse.up()
+  assert.ok(await page.evaluate(() => window.terminal.hasSelection()))
+  assert.equal(await page.locator('.terminal-link-dialog:visible').count(), 0, 'dragging an OSC label must not activate it')
+
+  for (const uri of ['javascript:window.__oscInjected=1', 'data:text/html,unsafe', 'vscode://file/project/image.png']) {
+    await paint(osc(uri, '不支持的链接'))
+    await click(3)
+    assert.equal(await page.locator('.terminal-link-dialog:visible, .image-preview-dialog:visible').count(), 0)
+    assert.equal(await page.evaluate(() => window.__oscInjected), undefined)
+  }
+  // Match the deployed app's image policy without broadening its CSP.
+  await page.evaluate(() => {
+    const policy = document.createElement('meta')
+    policy.httpEquiv = 'Content-Security-Policy'
+    policy.content = "img-src 'self' data:"
+    document.head.appendChild(policy)
+  })
+  const restrictedImage = 'https://images.example.test/restricted.png'
+  await paint(osc(restrictedImage, '外部截图'))
+  await preview(restrictedImage, 3)
+  console.log('External images blocked by the existing CSP fall back to the app QR dialog')
+  assert.deepEqual(nativeDialogs, [], 'OSC links must not fall through to the native navigation dialog')
   assert.deepEqual(errors, [])
   console.log(`Terminal link browser regressions passed (${windows ? 'Windows DOM' : 'Canvas'})`)
 } finally {

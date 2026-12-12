@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -92,6 +93,9 @@ class RemoteCodeEditorTest {
                 native != null
             }
             compose.runOnIdle {
+                // Opening a file must not ask Sora for match counts before a
+                // query exists (EditorSearcher throws "pattern not set").
+                assertFalse(native!!.searcher.hasQuery())
                 assertTrue(native!!.isLineNumberEnabled)
                 assertEquals(6, native!!.text.lineCount)
                 native!!.setSelection(1, 0)
@@ -105,11 +109,28 @@ class RemoteCodeEditorTest {
             compose.onNodeWithText("查找").performTextInput("message")
             compose.waitUntil(10_000) {
                 var count = 0
-                compose.runOnIdle { count = native!!.searcher.matchedPositionCount }
+                compose.runOnIdle { count = if (native!!.searcher.hasQuery()) native!!.searcher.matchedPositionCount else 0 }
                 count == 2
             }
             compose.onNodeWithContentDescription("下一个匹配").performClick()
+            compose.onNodeWithText("message").performTextClearance()
+            compose.waitUntil(10_000) {
+                var hasQuery = true
+                compose.runOnIdle { hasQuery = native!!.searcher.hasQuery() }
+                !hasQuery
+            }
+            compose.onNodeWithText("查找").performTextInput("message")
+            compose.waitUntil(10_000) {
+                var count = 0
+                compose.runOnIdle { count = if (native!!.searcher.hasQuery()) native!!.searcher.matchedPositionCount else 0 }
+                count == 2
+            }
             compose.onNodeWithContentDescription("关闭查找").performClick()
+            compose.waitUntil(10_000) {
+                var hasQuery = true
+                compose.runOnIdle { hasQuery = native!!.searcher.hasQuery() }
+                !hasQuery
+            }
             compose.onNodeWithContentDescription("保存").performClick()
             compose.waitUntil(10_000) { savedVersion != null }
             assertEquals("v1", savedVersion)

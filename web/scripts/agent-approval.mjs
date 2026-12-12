@@ -201,7 +201,7 @@ try {
       await option.click()
       await permissionSelect.getByText(label, { exact: true }).waitFor()
     }
-    const waitForCommandResult = command => page.waitForFunction(value => [...document.querySelectorAll('.agent-result-command')].some(element => element.textContent?.includes(value)), command)
+    const waitForCommandResult = command => page.waitForFunction(value => [...document.querySelectorAll('.agent-result-command')].some(element => element.textContent?.includes(value)), command).catch(error => { console.error(JSON.stringify({ viewport: name, command, executions, chats }, null, 2)); throw error })
 
     await selectPermission('每次询问')
     await input.fill('权限测试：每次询问')

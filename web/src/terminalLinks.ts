@@ -1,13 +1,78 @@
-import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
+import type { IBufferRange, ILink, ILinkHandler, ILinkProvider, Terminal } from "@xterm/xterm";
 
 const imageExtension = /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
+const htmlExtension = /\.html?$/i;
 const urlPrefix = /^https?:\/\//i;
 const tokenPattern = /[^\s"'`<>]+/g;
 const visualLinkSearchRows = 32;
 const marginToken = /^[│┃║┆┊]+$/;
 
-type LinkKind = "url" | "image";
+export type TerminalLinkKind = "url" | "image" | "file" | "file-name";
+type LinkKind = TerminalLinkKind;
 type TerminalLinkHandler = (event: MouseEvent, value: string, kind: LinkKind) => void;
+
+// OSC 8 carries its destination separately from the visible label. Only route
+// web URLs and files on the connected host; never navigate arbitrary schemes.
+export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
+  const value = raw.trim();
+  if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return;
+  if (urlPrefix.test(value)) {
+    try {
+      const url = new URL(value);
+      return { value: url.href, kind: imageExtension.test(url.pathname) ? "image" : "url" };
+    } catch { return; }
+  }
+  let path = value;
+  if (/^(?:file|sandbox):/i.test(value)) {
+    try {
+      const url = new URL(value);
+      if (url.host && url.host !== "localhost") return;
+      path = decodeURIComponent(url.pathname);
+      if (!path.startsWith("/")) return;
+    } catch { return; }
+  } else if (/^[a-z][a-z\d+.-]*:/i.test(value)) return;
+  else if (!/^(?:\/|~\/|\.{1,2}\/)/.test(value) && !/^[^/\\:]+\.[a-z\d]{1,12}$/i.test(value)) return;
+  if (/[\x00-\x1f\x7f]/.test(path)) return;
+  return { value: path, kind: imageExtension.test(path) ? "image" : "file" };
+}
+
+export function createTerminalHyperlinkHandler(
+  getTerminal: () => Terminal | undefined,
+  handler: TerminalLinkHandler,
+  unsupported: () => void,
+) {
+  let hovered: { value: string; range: IBufferRange } | undefined;
+  const linkHandler: ILinkHandler = {
+    allowNonHttpProtocols: true,
+    activate(event, value) {
+      const terminal = getTerminal();
+      if (!terminal || event.button !== 0 || terminal.hasSelection()) return;
+      event.preventDefault();
+      const target = terminalHyperlinkTarget(value);
+      if (target) handler(event, target.value, target.kind);
+      else unsupported();
+    },
+    hover(_event, value, range) { hovered = { value, range }; },
+    leave() { hovered = undefined; },
+  };
+  return {
+    linkHandler,
+    // Mouse-aware TUIs intercept simple clicks before xterm's mouseup handler.
+    // Reuse the native hover range/URI instead of guessing from label text.
+    // xterm clears/re-evaluates this hover when its buffer is repainted.
+    activateAt(column: number, viewportRow: number, event: MouseEvent): boolean {
+      const terminal = getTerminal();
+      if (!terminal || !hovered || event.button !== 0 || terminal.hasSelection()) return false;
+      const row = terminal.buffer.active.viewportY + viewportRow + 1;
+      const point = (row - 1) * terminal.cols + column;
+      const start = (hovered.range.start.y - 1) * terminal.cols + hovered.range.start.x - 1;
+      const end = (hovered.range.end.y - 1) * terminal.cols + hovered.range.end.x - 1;
+      if (point < start || point > end) return false;
+      linkHandler.activate(event, hovered.value, hovered.range);
+      return true;
+    },
+  };
+}
 
 type RowText = {
   text: string;
@@ -175,6 +240,14 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
     let kind: LinkKind | undefined;
     if (urlPrefix.test(token.value)) kind = "url";
     else if (imageExtension.test(token.value.split(/[?#]/, 1)[0] || "")) kind = "image";
+    else if (htmlExtension.test(token.value)) {
+      // Codex's internal file buttons can emit only styled text, not OSC 8.
+      // A basename alone carries no trustworthy directory information.
+      if (/^file:\/\//i.test(token.value)) {
+        if (terminalHyperlinkTarget(token.value)?.kind !== "file") continue;
+        kind = "file";
+      } else kind = /^(?:\/|~\/|\.{1,2}\/)/.test(token.value) ? "file" : "file-name";
+    }
     if (!kind || !token.value) continue;
     const start = pointAt(rows, token.start);
     const end = pointAt(rows, Math.max(token.start, token.end - 1));

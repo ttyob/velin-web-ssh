@@ -107,6 +107,22 @@ export interface WebService {
   createdAt?: string;
   updatedAt?: string;
 }
+export interface DatabaseConnection {
+  id: string;
+  userID?: string;
+  name: string;
+  jumpHostID: string;
+  driver: "mysql" | "postgres";
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  hasPassword: boolean;
+  tlsMode: "disable" | "skip-verify" | "verify";
+  readWrite: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
 export interface Host {
   id: string;
   userID?: string;
@@ -332,6 +348,14 @@ export interface WorkspaceLayout {
 export interface ApiErrorBody {
   code: string;
   message: string;
+  retryable?: boolean;
+  details?: {
+    field?: string;
+    stage?: string;
+    request_id?: string;
+    reason?: string;
+    [key: string]: unknown;
+  };
   captchaRequired?: boolean;
   fingerprint?: string;
   hostName?: string;

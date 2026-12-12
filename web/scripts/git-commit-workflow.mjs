@@ -33,12 +33,14 @@ async function run(action, { fail, behind = 0 } = {}) {
   return { tasks, errors, text: env.commitMessage.value }
 }
 
-assert.deepEqual((await run('commit', { fail: 'fetch', behind: 2 })).tasks, ['commit'])
-assert.deepEqual((await run('push', { fail: 'fetch' })).tasks, ['commit', 'push'])
+assert.deepEqual((await run('commit')).tasks, ['fetch', 'commit'])
+assert.deepEqual((await run('push')).tasks, ['fetch', 'commit', 'push'])
+assert.deepEqual((await run('commit', { fail: 'fetch', behind: 2 })).tasks, ['fetch'])
+assert.deepEqual((await run('push', { fail: 'fetch' })).tasks, ['fetch'])
 assert.deepEqual((await run('sync')).tasks, ['fetch', 'commit', 'pull', 'push'])
 assert.deepEqual((await run('sync', { behind: 1 })).tasks, ['fetch', 'pull'])
 const failedPush = await run('push', { fail: 'push' })
-assert.deepEqual(failedPush.tasks, ['commit', 'push'])
+assert.deepEqual(failedPush.tasks, ['fetch', 'commit', 'push'])
 assert.equal(failedPush.text, '')
 assert.match(failedPush.errors[0], /提交已创建.*无需重复提交/)
 console.log('Git commit, push and sync workflow regression tests passed')

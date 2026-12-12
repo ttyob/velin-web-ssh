@@ -78,10 +78,10 @@ lc.close()
 		t.Fatalf("expected rolloutA via PID log match, got=%q err=%v raw=%s", gotA, err, outA)
 	}
 
-	// Case 2: PID 5353 has NULL thread_id, matched to tid-b by startup timestamp proximity.
+	// A NULL thread_id is not proof: never infer ownership from startup times.
 	outB := runQuery(codexSQLiteQueryInput{Home: home, CWD: "/proj", PIDs: []string{"5353"}, StartedUnix: 2000})
 	gotB, err := parseCodexSQLiteResult(outB, home)
-	if err != nil || gotB != rolloutB {
-		t.Fatalf("expected rolloutB via startup timestamp match, got=%q err=%v raw=%s", gotB, err, outB)
+	if err == nil || gotB != "" {
+		t.Fatalf("timestamp inference must not select a thread, got=%q err=%v raw=%s", gotB, err, outB)
 	}
 }

@@ -58,7 +58,7 @@ func supportedAICLIEffort(cli, level string) bool {
 
 // resolveLiveAITranscript finds the record owned by the CLI the terminal is
 // showing. It mirrors the stream handler so both endpoints agree on identity.
-func resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client *ssh.Client, sftpClient *sftp.Client, lines []string, cli, directory, record string) (string, string, error) {
+func (a *API) resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client *ssh.Client, sftpClient *sftp.Client, lines []string, cli, directory, record string) (string, string, error) {
 	if resumeSessionID(lines, cli) != "" {
 		return directory, "", nil
 	}
@@ -82,7 +82,7 @@ func resolveLiveAITranscript(ctx context.Context, live *terminal.Session, client
 	if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 		directory = cwd
 	}
-	processRecord, err := resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
+	processRecord, err := a.resolveAIRecord(ctx, sftpClient, home, meta, panePID, cli, directory, client)
 	if err != nil {
 		return directory, "", err
 	}
@@ -765,7 +765,7 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 	if current, dirErr := live.BridgeDirectory(ctx); dirErr == nil {
 		directory = strings.TrimSpace(current)
 	}
-	directory, processRecord, resolveErr := resolveLiveAITranscript(ctx, live, client, sftpClient, lines, cli, directory, "")
+	directory, processRecord, resolveErr := a.resolveLiveAITranscript(ctx, live, client, sftpClient, lines, cli, directory, "")
 	pending := errors.Is(resolveErr, errAITranscriptPending)
 	if resolveErr != nil && !pending {
 		writeError(w, http.StatusNotFound, "transcript_not_found", resolveErr.Error())
@@ -914,7 +914,7 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 	if current, dirErr := live.BridgeDirectory(ctx); dirErr == nil {
 		directory = strings.TrimSpace(current)
 	}
-	directory, processRecord, resolveErr := resolveLiveAITranscript(ctx, live, client, sftpClient, lines, cli, directory, "")
+	directory, processRecord, resolveErr := a.resolveLiveAITranscript(ctx, live, client, sftpClient, lines, cli, directory, "")
 	pending := errors.Is(resolveErr, errAITranscriptPending)
 	if resolveErr != nil && !pending {
 		writeError(w, http.StatusNotFound, "transcript_not_found", resolveErr.Error())

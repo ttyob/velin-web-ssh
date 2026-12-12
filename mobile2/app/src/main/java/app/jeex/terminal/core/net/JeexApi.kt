@@ -400,6 +400,16 @@ class JeexApi(val auth: AuthStore) {
     suspend fun aiInfo(sessionId: String, timeoutMillis: Long = 0): AiInfo =
         decode(raw("/api/sessions/$sessionId/ai-conversation", "GET", timeoutMillis = timeoutMillis))
 
+    suspend fun aiRecordCandidates(sessionId: String, cursor: String = "", query: String = ""): AiRecordCandidates =
+        decode(raw("/api/sessions/$sessionId/ai-conversation/records?cursor=" + encodeQuery(cursor) + "&q=" + encodeQuery(query), "GET"))
+
+    suspend fun aiRecordPreview(sessionId: String, id: String): AiRecordPreview =
+        decode(raw("/api/sessions/$sessionId/ai-conversation/records?preview=" + encodeQuery(id), "GET"))
+
+    suspend fun selectAiRecord(sessionId: String, id: String, process: String) {
+        raw("/api/sessions/$sessionId/ai-conversation/records", "POST", encode(mapOf("id" to id, "process" to process)))
+    }
+
     suspend fun aiInteraction(sessionId: String): app.jeex.terminal.core.model.AiTerminalInteraction =
         decode(raw("/api/sessions/$sessionId/ai-conversation/interaction", "GET"))
 

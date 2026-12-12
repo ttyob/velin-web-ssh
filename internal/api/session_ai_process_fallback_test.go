@@ -50,15 +50,15 @@ func TestAITranscriptFallbackRejectsStaleDuplicateSessions(t *testing.T) {
 }
 
 // A record that is still being appended is the one the running CLI owns.
-func TestAITranscriptFallbackPrefersLiveDuplicateSession(t *testing.T) {
+func TestAITranscriptFallbackRequiresChoiceForLiveDuplicates(t *testing.T) {
 	client, home := transcriptTestClient(t)
 	proc := filepath.Join(home, "proc")
 	writeTranscriptFixture(t, home, "codex", "older", time.Now().Add(-2*time.Hour))
-	live := writeTranscriptFixture(t, home, "codex", "live", time.Now())
+	writeTranscriptFixture(t, home, "codex", "live", time.Now())
 	writeProcFixture(t, proc, "101", "terminal", "101", "11", "101", "")
 	selected, err := resolveAIProcessTranscript(context.Background(), client, proc, home, "terminal", "", "codex", "/project")
-	if err != nil || selected != live {
-		t.Fatalf("selected=%q want=%q err=%v", selected, live, err)
+	if !errors.Is(err, errAIRecordChoiceRequired) || selected != "" {
+		t.Fatalf("live duplicates must require a choice: selected=%q err=%v", selected, err)
 	}
 }
 
@@ -122,14 +122,14 @@ func TestAITranscriptFallbackCountsProcessGroupsNotProcesses(t *testing.T) {
 
 // Two idle sessions share a directory. Only the record created after this CLI
 // process started can belong to it, so the start time resolves the ambiguity.
-func TestNewestDirectoryTranscriptUsesProcessStart(t *testing.T) {
+func TestNewestDirectoryTranscriptRejectsTimestampInference(t *testing.T) {
 	client, home := transcriptTestClient(t)
 	older := writeTranscriptFixture(t, home, "codex", "older", time.Now().Add(-2*time.Hour))
-	live := writeTranscriptFixture(t, home, "codex", "live", time.Now().Add(-20*time.Minute))
+	writeTranscriptFixture(t, home, "codex", "live", time.Now().Add(-20*time.Minute))
 	started := time.Now().Add(-30 * time.Minute)
 	selected, err := newestDirectoryTranscript(context.Background(), client, home, "codex", "/project", started)
-	if err != nil || selected != live {
-		t.Fatalf("selected=%q want=%q err=%v", selected, live, err)
+	if !errors.Is(err, errAIRecordChoiceRequired) || selected != "" {
+		t.Fatalf("process start cannot distinguish same-directory threads: selected=%q err=%v", selected, err)
 	}
 	if _, err := newestDirectoryTranscript(context.Background(), client, home, "codex", "/project", time.Time{}); err == nil {
 		t.Fatalf("ambiguous idle records accepted without a start time; older=%q", older)

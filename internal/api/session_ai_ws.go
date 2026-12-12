@@ -259,7 +259,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				directory = cwd
 			}
 			var resolveErr error
-			processRecord, resolveErr = resolveAIProcessTranscript(opCtx, sc, "/proc", home, meta.ID, panePID, cli, directory, client)
+			processRecord, resolveErr = a.resolveAIRecord(opCtx, sc, home, meta, panePID, cli, directory, client)
 			if resolveErr != nil {
 				return cli, label, directory, lines, "", resolveErr
 			}
@@ -267,7 +267,8 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		return cli, label, directory, lines, processRecord, nil
 	}
 
-	sendStatus := func(cli, label, reason string) error {
+	sendStatus := func(cli, label, reason string, choiceRequired ...bool) error {
+		needsChoice := len(choiceRequired) > 0 && choiceRequired[0]
 		key := cli + "\x00" + label + "\x00" + reason
 		if key == lastStatusKey && sentInitial {
 			return nil
@@ -275,13 +276,14 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		lastStatusKey = key
 		sentInitial = true
 		return writeJSON(map[string]any{
-			"type":           "status",
-			"available":      false,
-			"cli":            cli,
-			"label":          label,
-			"reason":         reason,
-			"inputAvailable": cli != "",
-			"supportsFiles":  false,
+			"type":                    "status",
+			"available":               false,
+			"cli":                     cli,
+			"label":                   label,
+			"reason":                  reason,
+			"inputAvailable":          cli != "",
+			"supportsFiles":           false,
+			"recordSelectionRequired": needsChoice,
 		})
 	}
 
@@ -366,7 +368,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if metaErr != nil {
 				cachedCLI, cachedProcRecord, cachedTranscript = "", "", ""
 				lastStatSize, lastStatMod = -1, -1
-				if err := sendStatus(cli, label, metaErr.Error()); err != nil {
+				if err := sendStatus(cli, label, metaErr.Error(), errors.Is(metaErr, errAIRecordChoiceRequired)); err != nil {
 					return 0, err
 				}
 				return aiWSMissingPollInterval, nil

@@ -852,6 +852,10 @@ private class AiConversationState(initialInfo: AiInfo) {
     var appliedAt by mutableStateOf(0L)
     var editingQueuedTask by mutableStateOf<QueuedAiTask?>(null)
     var showSynced by mutableStateOf(false)
+    var recordPickerOpen by mutableStateOf(false)
+    var recordChoiceNeeded by mutableStateOf(false)
+    var recordChoicePrompted by mutableStateOf(false)
+    var recordRefreshKey by mutableStateOf(0)
 }
 
 @Composable
@@ -1078,6 +1082,7 @@ private fun AiConversationState.ConversationContent(
             Triple(prepared, replied, echoed)
         }
         val stream = batch.stream
+        recordChoiceNeeded = false
         if (batch.awaitingTranscript) {
             // Keep the displayed cache, pagination and scroll anchor intact
             // until the server can identify an authoritative transcript.
@@ -1253,11 +1258,12 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    DisposableEffect(sessionId, active, wsFallback, restoreReady) {
+    DisposableEffect(sessionId, active, wsFallback, restoreReady, recordRefreshKey) {
         if (!active || wsFallback || !restoreReady) {
             wsSocket = null
             return@DisposableEffect onDispose {}
         }
+        val selectionEpoch = recordRefreshKey
         // The socket is recreated when the user returns to this conversation.
         // Treat its first completed stream as restored history.
         skipTypingOnRestore = true
@@ -1282,7 +1288,7 @@ private fun AiConversationState.ConversationContent(
                 } finally {
                     deadline.cancel()
                 }
-                streamMutex.withLock { applyStreams(frames) }
+                streamMutex.withLock { if (selectionEpoch == recordRefreshKey) applyStreams(frames) }
             }
         }
         val socket = AiConversationSocket(
@@ -1290,12 +1296,42 @@ private fun AiConversationState.ConversationContent(
             sessionId = sessionId,
             listener = object : AiConversationSocket.Listener {
                 override fun onStream(stream: AiStream) {
-                    streamFrames.trySend(stream)
+                    if (selectionEpoch == recordRefreshKey) streamFrames.trySend(stream)
                 }
 
                 override fun onStatus(nextInfo: AiInfo) {
                     scope.launch {
+                        if (selectionEpoch != recordRefreshKey) return@launch
                         info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
+                        if (nextInfo.recordSelectionRequired) {
+                            if (!recordChoiceNeeded) {
+                                messages = emptyList()
+                                activities = emptyList()
+                                sessionUsage = null
+                                cachedPosition = null
+                                controls = null; controlsAt = 0L
+                                signature = ""
+                                after = ""
+                                record = ""
+                                history = AiConversationHistory()
+                                turnState = "idle"
+                                pendingSend = false
+                                pendingSendIsSlash = false
+                                initialScrollDone = false
+                                initialSnapshotSeen = false
+                            }
+                            recordChoiceNeeded = true
+                            if (!recordChoicePrompted) {
+                                recordChoicePrompted = true
+                                recordPickerOpen = true
+                            }
+                            // Input belongs to the terminal even before a history record exists.
+                            connectionVerified = nextInfo.inputAvailable
+                            error = null
+                            loading = false
+                            return@launch
+                        }
+                        recordChoiceNeeded = false
                         // A status probe does not acknowledge the restored
                         // transcript. Keep cached input disabled until its stream.
                         if (!nextInfo.inputAvailable) connectionVerified = false
@@ -1379,6 +1415,17 @@ private fun AiConversationState.ConversationContent(
                 }
             } catch (failure: ApiException) {
                 error = failure.message
+                if (failure.code == "ai_record_choice_required") {
+                    if (!recordChoiceNeeded) {
+                        messages = emptyList(); activities = emptyList(); sessionUsage = null
+                        signature = ""; after = ""; record = ""; history = AiConversationHistory()
+                        initialScrollDone = false; turnState = "idle"; pendingSend = false
+                    }
+                    recordChoiceNeeded = true
+                    connectionVerified = info?.inputAvailable == true
+                    error = null
+                    if (!recordChoicePrompted) { recordChoicePrompted = true; recordPickerOpen = true }
+                }
                 if (failure.code == "session_not_attached" &&
                     System.currentTimeMillis() - lastRestoreAt > 5_000
                 ) {
@@ -1713,6 +1760,26 @@ private fun AiConversationState.ConversationContent(
         return true
     }
 
+    if (recordPickerOpen) {
+        AiRecordPicker(api, sessionId, session.name,
+            onDismiss = { recordPickerOpen = false },
+            onSelected = {
+                wsSocket?.stop()
+                recordPickerOpen = false
+                recordChoiceNeeded = false
+                recordChoicePrompted = false
+                messages = emptyList(); activities = emptyList(); sessionUsage = null
+                cachedPosition = null; signature = ""; after = ""; record = ""
+                history = AiConversationHistory(); historyError = null; catchingUp = false
+                turnState = "idle"; pendingSend = false; pendingSendIsSlash = false
+                interruptedGuardSig = null; initialSnapshotSeen = false; initialScrollDone = false
+                connectionVerified = false; pendingTranscript = false; error = null; loading = true
+                controls = null; controlsAt = 0L
+                recordRefreshKey++; pollTick++
+            },
+        )
+    }
+
     val cli = info?.cli.orEmpty()
     val senderFallback = remember(controls?.model, controls?.models, cli) {
         aiModelDisplayName(
@@ -1751,6 +1818,8 @@ private fun AiConversationState.ConversationContent(
                 { usageDetailOpen = true }
             } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
+            onSelectRecord = if (cli == "codex") { { recordPickerOpen = true } } else null,
+            recordChoiceNeeded = recordChoiceNeeded,
         )
         // Reserve this line so connecting/retrying never shifts the transcript.
         Row(Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 16.dp),
@@ -2157,6 +2226,8 @@ private fun ConversationHeader(
     onDirectoryClick: (() -> Unit)? = null,
     onUsageClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
+    onSelectRecord: (() -> Unit)? = null,
+    recordChoiceNeeded: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -2221,6 +2292,11 @@ private fun ConversationHeader(
                         )
                     }
                 }
+            }
+        }
+        if (onSelectRecord != null) {
+            TextButton(onClick = onSelectRecord, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(if (recordChoiceNeeded) "选择对话" else "更换记录", style = MaterialTheme.typography.labelSmall)
             }
         }
         val isBusyTurn = turnState == "running" || turnState == "awaiting_input"

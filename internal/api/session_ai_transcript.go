@@ -468,7 +468,7 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 			matched = append(matched, item)
 			// Once we already have the newest live record updated after process
 			// start, no older archive can beat it.
-			if !started.IsZero() && !time.Unix(0, item.modified).Before(started.Add(-2*time.Minute)) {
+			if cli != "codex" && !started.IsZero() && !time.Unix(0, item.modified).Before(started.Add(-2*time.Minute)) {
 				break
 			}
 		}
@@ -484,6 +484,9 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 	}
 	if len(matched) == 1 {
 		return matched[0].path, nil
+	}
+	if cli == "codex" {
+		return "", errAIRecordChoiceRequired
 	}
 	// Several sessions share one directory. A record updated after this CLI
 	// process started belongs to it; pick the newest one even if the session
@@ -508,6 +511,10 @@ func newestDirectoryTranscript(ctx context.Context, client *sftp.Client, home, c
 // cwd is only a consistency check. If the CLI closes its JSONL fd between
 // writes, or several records are open, callers must report unknown identity.
 func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, sshClients ...*ssh.Client) (string, error) {
+	return resolveAIProcessTranscriptChoosing(ctx, client, procRoot, home, sessionID, panePID, cli, directory, nil, sshClients...)
+}
+
+func resolveAIProcessTranscriptChoosing(ctx context.Context, client *sftp.Client, procRoot, home, sessionID, panePID, cli, directory string, choose func(string) (string, error), sshClients ...*ssh.Client) (string, error) {
 	read := func(name string, limit int64) (string, error) {
 		file, err := client.Open(name)
 		if err != nil {
@@ -552,6 +559,7 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 	foregroundGroups := map[string]bool{}
 	foreground := 0
 	foregroundPIDs := []string{}
+	processIDs := []string{}
 	// /proc/<pid> carries the process start time in its inode timestamps.
 	// The newest start in the foreground group is when the CLI was launched.
 	var started time.Time
@@ -603,6 +611,7 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 			foreground++
 		}
 		foregroundPIDs = append(foregroundPIDs, entry.Name())
+		processIDs = append(processIDs, entry.Name()+":"+fields[19])
 		if info, statErr := client.Stat(root); statErr == nil && info.ModTime().After(started) {
 			started = info.ModTime()
 		}
@@ -649,11 +658,17 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 			records[name] = true
 		}
 	}
+	var chosenPath string
+	var chosenErr error = errAIRecordChoiceAbsent
+	if cli == "codex" && choose != nil && foreground == 1 {
+		sort.Strings(processIDs)
+		boot, _ := read(path.Join(procRoot, "sys/kernel/random/boot_id"), 128)
+		chosenPath, chosenErr = choose(strings.TrimSpace(boot) + "|" + strings.Join(processIDs, ","))
+	}
 	// Codex 0.174 appends resume records with short-lived descriptors, so a
-	// running turn can own no open .jsonl at all. When this pane holds exactly
-	// one foreground CLI in the given directory, the newest record matching
-	// that directory is the one it is writing; no other process in this pane
-	// can be appending there.
+	// running turn can own no open .jsonl at all. One CLI in this pane does
+	// not rule out another CLI in a different pane using the same directory.
+	// Codex therefore needs exact PID evidence or a per-process user choice.
 	if len(records) == 0 && foreground == 1 && described == 0 {
 		if cli == "agy" {
 			// A fresh Antigravity TUI holds no presence lock until its first
@@ -668,13 +683,16 @@ func resolveAIProcessTranscript(ctx context.Context, client *sftp.Client, procRo
 				return "", errAITranscriptPending
 			}
 		}
+		if cli == "codex" && choose != nil && !errors.Is(chosenErr, errAIRecordChoiceAbsent) {
+			return chosenPath, chosenErr
+		}
 		name, pickErr := newestDirectoryTranscript(ctx, client, home, cli, directory, started)
 		if pickErr == nil {
 			return name, nil
 		}
 		// No record in this directory is a pending first prompt, not ambiguity.
-		if errors.Is(pickErr, errAITranscriptPending) {
-			return "", errAITranscriptPending
+		if errors.Is(pickErr, errAITranscriptPending) || errors.Is(pickErr, errAIRecordChoiceRequired) {
+			return "", pickErr
 		}
 	}
 	if len(records) != 1 {

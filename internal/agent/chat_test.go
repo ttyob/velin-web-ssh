@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestChatReturnsCommandProposal(t *testing.T) {
@@ -41,7 +42,7 @@ func TestChatReturnsCommandProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Model != "test-model" || result.TotalTokens != 168 || result.Message != "" || len(result.Commands) != 1 || result.Commands[0].Command != "df -h" || result.Commands[0].RequiresApproval {
+	if result.Model != "test-model" || result.TotalTokens != 168 || result.Message != "我需要先查看磁盘。" || len(result.Commands) != 1 || result.Commands[0].Command != "df -h" || result.Commands[0].RequiresApproval {
 		t.Fatalf("unexpected chat result: %#v", result)
 	}
 }
@@ -87,7 +88,7 @@ func TestChatStreamReturnsDeltasAndReassemblesToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if deltas.String() != "正在检查" || result.Message != "" || result.TotalTokens != 15 || len(result.Commands) != 1 || result.Commands[0].Command != "df -h" || result.Commands[0].RequiresApproval {
+	if deltas.String() != "正在检查" || result.Message != "正在检查" || result.TotalTokens != 15 || len(result.Commands) != 1 || result.Commands[0].Command != "df -h" || result.Commands[0].RequiresApproval {
 		t.Fatalf("deltas=%q result=%+v", deltas.String(), result)
 	}
 }
@@ -132,5 +133,50 @@ func TestChatRequiresConfiguration(t *testing.T) {
 	manager := NewManager(nil, AIConfig{})
 	if _, err := manager.Chat(context.Background(), []ChatMessage{{Role: "user", Content: "hello"}}, "test host"); err == nil {
 		t.Fatal("expected missing model configuration error")
+	}
+}
+
+func TestChatNormalizesReusableHistory(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Messages []ChatMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		if len(request.Messages) != 4 {
+			t.Fatalf("normalized messages=%#v", request.Messages)
+		}
+		for index, message := range request.Messages {
+			if index > 0 && (message.Role != "user" && message.Role != "assistant") {
+				t.Fatalf("invalid role at %d: %#v", index, message)
+			}
+			if !utf8.ValidString(message.Content) || len(message.Content) > maxAgentMessageBytes {
+				t.Fatalf("invalid content at %d: bytes=%d", index, len(message.Content))
+			}
+		}
+		if request.Messages[1].Role != "user" || request.Messages[2].Role != "assistant" || request.Messages[3].Role != "user" {
+			t.Fatalf("roles=%#v", request.Messages)
+		}
+		if !strings.Contains(request.Messages[1].Content, "最新任务") || !strings.Contains(request.Messages[1].Content, "已截断") {
+			t.Fatalf("oversized message lost its trailing instruction: %q", request.Messages[1].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer server.Close()
+
+	manager := NewManager(nil, AIConfig{BaseURL: server.URL, Model: "test-model"})
+	history := []ChatMessage{
+		{Role: "assistant", Content: "stale leading response"},
+		{Role: "user", Content: "   "},
+		{Role: "system", Content: "unsupported nested system message"},
+		{Role: "user", Content: "检查旧配置。\n" + strings.Repeat("日志内容", 9000) + "\n最新任务"},
+		{Role: "assistant", Content: "旧回答"},
+		{Role: "user", Content: "继续处理"},
+	}
+	result, err := manager.Chat(context.Background(), history, "test host")
+	if err != nil || result.Message != "ok" {
+		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }

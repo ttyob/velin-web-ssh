@@ -13,6 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxAgentHistoryMessages = 40
+	maxAgentMessageBytes    = 32000
+	agentTruncationMarker   = "\n\n[内容过长，已截断]"
 )
 
 type AIConfig struct {
@@ -162,7 +169,8 @@ func chatRequest(ctx context.Context, config AIConfig, history []ChatMessage, ho
 	if !config.Configured() {
 		return nil, "", errors.New("AI model service is not configured")
 	}
-	if len(history) == 0 || len(history) > 40 {
+	normalizedHistory, err := normalizeAgentHistory(history)
+	if err != nil {
 		return nil, "", errors.New("invalid agent conversation")
 	}
 	model := strings.TrimSpace(selected.Model)
@@ -178,15 +186,10 @@ func chatRequest(ctx context.Context, config AIConfig, history []ChatMessage, ho
 	}
 	messages := []map[string]string{{
 		"role":    "system",
-		"content": "You are Jeex Terminal Agent. Help the user operate a remote host. Reply in the user's language. Use run_ssh_command when host inspection or an operation is needed. The application automatically executes ordinary non-sensitive read-only commands and displays an approval dialog for writes, sensitive reads, dangerous commands, and commands it cannot classify. Call run_ssh_command directly without first asking the user to approve or narrating that approval is needed. Never claim an unexecuted command has run. Prefer small, auditable commands and avoid destructive operations unless the user explicitly requested them. Connected host: " + hostContext,
+		"content": "You are Jeex Terminal Agent. Help the user operate a remote host. Reply in the user's language. Use run_ssh_command when host inspection or an operation is needed. The application applies the user's selected command permission policy before execution. Call run_ssh_command directly without first asking the user to approve or narrating that approval is needed. Never claim an unexecuted command has run. Prefer small, auditable commands and avoid destructive operations unless the user explicitly requested them. Connected host: " + hostContext,
 	}}
-	for _, item := range history {
-		role := strings.TrimSpace(item.Role)
-		content := strings.TrimSpace(item.Content)
-		if (role != "user" && role != "assistant") || content == "" || len(content) > 32000 {
-			return nil, "", errors.New("invalid agent message")
-		}
-		messages = append(messages, map[string]string{"role": role, "content": content})
+	for _, item := range normalizedHistory {
+		messages = append(messages, map[string]string{"role": item.Role, "content": item.Content})
 	}
 	body := map[string]any{
 		"model":    model,
@@ -195,7 +198,7 @@ func chatRequest(ctx context.Context, config AIConfig, history []ChatMessage, ho
 			"type": "function",
 			"function": map[string]any{
 				"name":        "run_ssh_command",
-				"description": "Submit a shell command for the connected SSH host. The application automatically executes safe inspection commands and requests approval for sensitive or state-changing commands.",
+				"description": "Submit a shell command for the connected SSH host. The application applies the user's command permission policy before execution.",
 				"parameters": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -232,6 +235,60 @@ func chatRequest(ctx context.Context, config AIConfig, history []ChatMessage, ho
 		request.Header.Set("Authorization", "Bearer "+config.APIKey)
 	}
 	return request, model, nil
+}
+
+func normalizeAgentHistory(history []ChatMessage) ([]ChatMessage, error) {
+	normalized := make([]ChatMessage, 0, min(len(history), maxAgentHistoryMessages))
+	for _, item := range history {
+		role := strings.TrimSpace(item.Role)
+		content := strings.TrimSpace(item.Content)
+		if (role != "user" && role != "assistant") || content == "" {
+			continue
+		}
+		content = truncateAgentMessage(content, maxAgentMessageBytes)
+		if len(normalized) > 0 && normalized[len(normalized)-1].Role == role {
+			normalized[len(normalized)-1].Content = truncateAgentMessage(
+				normalized[len(normalized)-1].Content+"\n\n"+content,
+				maxAgentMessageBytes,
+			)
+			continue
+		}
+		normalized = append(normalized, ChatMessage{Role: role, Content: content})
+	}
+	if len(normalized) > maxAgentHistoryMessages {
+		normalized = normalized[len(normalized)-maxAgentHistoryMessages:]
+	}
+	for len(normalized) > 0 && normalized[0].Role != "user" {
+		normalized = normalized[1:]
+	}
+	for len(normalized) > 0 && normalized[len(normalized)-1].Role != "user" {
+		normalized = normalized[:len(normalized)-1]
+	}
+	if len(normalized) == 0 {
+		return nil, errors.New("agent history requires a user message")
+	}
+	return normalized, nil
+}
+
+func truncateAgentMessage(content string, limit int) string {
+	if len(content) <= limit {
+		return content
+	}
+	budget := limit - len(agentTruncationMarker)
+	if budget <= 0 {
+		return agentTruncationMarker[:limit]
+	}
+	headBudget := budget * 3 / 4
+	tailBudget := budget - headBudget
+	headEnd := headBudget
+	for headEnd > 0 && !utf8.RuneStart(content[headEnd]) {
+		headEnd--
+	}
+	tailStart := len(content) - tailBudget
+	for tailStart < len(content) && !utf8.RuneStart(content[tailStart]) {
+		tailStart++
+	}
+	return content[:headEnd] + agentTruncationMarker + content[tailStart:]
 }
 
 func decodeChatResponse(responseRaw []byte, model string) (ChatResponse, error) {
@@ -397,11 +454,6 @@ func finishChatResponse(message string, calls []modelToolCall, model string, usa
 			ID: call.ID, Command: arguments.Command, Reason: strings.TrimSpace(arguments.Reason),
 			RequiresApproval: commandRequiresApproval(arguments.Command),
 		})
-	}
-	if len(result.Commands) > 0 {
-		// The command card provides its reason and approval controls. Suppress the
-		// model's duplicate preamble so users see only one approval request.
-		result.Message = ""
 	}
 	if result.Message == "" && len(result.Commands) == 0 {
 		return ChatResponse{}, errors.New("AI model returned an empty response")

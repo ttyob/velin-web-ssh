@@ -84,7 +84,22 @@ data class AiInfo(
     val inputAvailable: Boolean = false,
     val supportsFiles: Boolean = false,
     val sessionDetected: Boolean = false,
+    val recordSelectionRequired: Boolean = false,
 )
+
+@Serializable
+data class AiRecordCandidate(val id: String = "", val title: String = "", val updatedAt: Long = 0)
+
+@Serializable
+data class AiRecordCandidates(
+    val items: List<AiRecordCandidate> = emptyList(),
+    val next: String = "",
+    val process: String = "",
+    val selected: String = "",
+)
+
+@Serializable
+data class AiRecordPreview(val messages: List<AiMessage> = emptyList())
 
 @Serializable
 data class AiLaunchTool(

@@ -336,13 +336,17 @@ func (a *API) sessionAIConversationStream(w http.ResponseWriter, r *http.Request
 		if cwd, cwdErr := foregroundCLIDirectory(ctx, sftpClient, "/proc", panePID, cli); cwdErr == nil && cwd != "" {
 			directory = cwd
 		}
-		processRecord, err = resolveAIProcessTranscript(ctx, sftpClient, "/proc", home, meta.ID, panePID, cli, directory, client)
+		processRecord, err = a.resolveAIRecord(ctx, sftpClient, home, meta, panePID, cli, directory, client)
 		if errors.Is(err, errAITranscriptPending) {
 			writeAIPendingStreamOrHistoryReset(w, r, cli, label, directory)
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
+			if errors.Is(err, errAIRecordChoiceRequired) {
+				writeError(w, http.StatusConflict, "ai_record_choice_required", err.Error())
+			} else {
+				writeError(w, http.StatusNotFound, "transcript_not_found", err.Error())
+			}
 			return
 		}
 	}

@@ -97,48 +97,7 @@ def main():
                 print(json.dumps({"path": row[0], "source": "logs_pid"}))
                 return
 
-        if not cwd:
-            print("{}")
-            return
-
-        rows = sc.execute(
-            "SELECT id, rollout_path, created_at, updated_at FROM threads WHERE archived = 0 AND cwd = ? ORDER BY updated_at DESC LIMIT 20",
-            (cwd,),
-        ).fetchall()
-        if not rows:
-            print(json.dumps({"pending": True, "source": "state_empty"}))
-            return
-
-        if len(rows) == 1:
-            print(json.dumps({"path": rows[0][1], "source": "state_single"}))
-            return
-
-        # If we have a precise TUI startup timestamp from logs_db, match the thread created around that instant.
-        if log_start_ts > 0:
-            best = None
-            best_diff = 121
-            for r in rows:
-                diff = abs(int(r[2] or 0) - log_start_ts)
-                if diff < best_diff:
-                    best_diff = diff
-                    best = r
-            if best is not None:
-                print(json.dumps({"path": best[1], "source": "state_created_near_log"}))
-                return
-
-        # Otherwise prefer the newest thread updated after this process started.
-        ref_start = log_start_ts if log_start_ts > 0 else started
-        if ref_start > 0:
-            for r in rows:
-                if int(r[3] or 0) >= ref_start - 120:
-                    print(json.dumps({"path": r[1], "source": "state_updated_after_start"}))
-                    return
-
-        # Fallback: active within last 15 minutes.
-        if time.time() - int(rows[0][3] or 0) < 900:
-            print(json.dumps({"path": rows[0][1], "source": "state_recent"}))
-            return
-
+        # Directory and timestamps are not proof of terminal ownership.
         print("{}")
     finally:
         sc.close()

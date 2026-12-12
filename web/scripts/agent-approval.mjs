@@ -18,6 +18,8 @@ import { applyAccent, applyInterfaceTheme } from '/src/themePresets.ts'
 ${styles}
 applyAccent('#5b8cff')
 applyInterfaceTheme('dark')
+const nativeSetTimeout = window.setTimeout.bind(window)
+window.setTimeout = (handler, timeout = 0, ...args) => nativeSetTimeout(handler, timeout >= 60000 ? 300 : timeout, ...args)
 const open = ref(false), suspended = ref(false)
 window.agentHarness = {
   open() { open.value = true },
@@ -55,7 +57,14 @@ const commands = [
   { id: 'first', command: "printf '%s\\n' ready > /tmp/agent-approval-example", reason: '写入示例文件，需要确认后执行', requiresApproval: true },
   { id: 'second', command: Array.from({ length: 24 }, (_, i) => `printf '%s\\n' '${i}: ${'long command content '.repeat(10)}'`).join('\n'), reason: '检查较长命令的换行与滚动', requiresApproval: true },
 ]
-const artifacts = new URL('../../artifacts/agent-approval/', import.meta.url)
+const permissionCommands = {
+  always: { id: 'permission-always', command: "printf '%s\\n' permission-always-safe", reason: '安全命令也应遵循每次询问', requiresApproval: false },
+  dangerous: { id: 'permission-dangerous', command: "printf '%s\\n' permission-dangerous-safe", reason: '危险询问模式应自动执行安全命令', requiresApproval: false },
+  all: { id: 'permission-all', command: "printf '%s\\n' permission-all-risky", reason: '全部允许模式应自动执行全部命令', requiresApproval: true },
+}
+const pendingAnalysisLead = '我会先检查当前状态。'
+const pendingAnalysis = pendingAnalysisLead + '\n\n' + '任务说明\n\n'.repeat(40)
+const artifacts = new URL('../../.tmp/agent-approval/', import.meta.url)
 await mkdir(artifacts, { recursive: true })
 let browser
 try {
@@ -64,7 +73,7 @@ try {
   for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['mobile', { width: 390, height: 780 }]]) {
     const context = await browser.newContext({ viewport })
     const page = await context.newPage()
-    const errors = [], chats = [], executions = []
+    const errors = [], protocolErrors = [], chats = [], executions = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', route => {
       const path = new URL(route.request().url()).pathname
@@ -80,9 +89,32 @@ try {
         const request = JSON.parse(String(raw))
         if (request.type === 'chat') {
           chats.push(request)
+          const history = Array.isArray(request.messages) ? request.messages : []
+          if (history[0]?.role !== 'user' || history.at(-1)?.role !== 'user' || history.some((message, index) => index > 0 && message.role === history[index - 1].role)) protocolErrors.push('history roles are not normalized')
+          if (history.some(message => typeof message.content !== 'string' || !message.content.trim() || Buffer.byteLength(message.content) > 32000)) protocolErrors.push('history contains invalid content')
+          const latestUser = [...(request.messages || [])].reverse().find(message => message.role === 'user')?.content || ''
+          let response = { message: '已收到补充说明。', commands: [], model: 'fixture-model' }
+          if (latestUser.includes('部署示例任务')) {
+            response = { message: '', commands, model: 'fixture-model' }
+            socket.send(JSON.stringify({ type: 'delta', requestID: request.requestID, delta: pendingAnalysis }))
+          } else if (latestUser.includes('权限测试：每次询问')) {
+            response = { message: '安全命令等待确认。', commands: [permissionCommands.always], model: 'fixture-model' }
+          } else if (latestUser.includes('权限测试：危险询问')) {
+            response = { message: '安全命令直接执行。', commands: [permissionCommands.dangerous], model: 'fixture-model' }
+          } else if (latestUser.includes('权限测试：全部允许')) {
+            response = { message: '危险命令直接执行。', commands: [permissionCommands.all], model: 'fixture-model' }
+          } else if (latestUser.trim().endsWith('错误后重试')) {
+            response = { message: '错误后重试成功。', commands: [], model: 'fixture-model' }
+          } else if (latestUser.trim().endsWith('超时后重试')) {
+            response = { message: '超时后重试成功。', commands: [], model: 'fixture-model' }
+          } else if (latestUser.trim().endsWith('模拟无响应')) {
+            return
+          } else if (latestUser.trim().endsWith('触发错误')) {
+            socket.send(JSON.stringify({ type: 'error', requestID: request.requestID, code: 'invalid_request', message: '参数错误' }))
+            return
+          }
           socket.send(JSON.stringify({ type: 'done', requestID: request.requestID, response: {
-            message: chats.length === 1 ? '请检查下方命令。\n\n' + '任务说明\n\n'.repeat(40) : '已收到补充说明。',
-            commands: chats.length === 1 ? commands : [], model: 'fixture-model',
+            ...response,
           } }))
         } else if (request.type === 'command') {
           executions.push(request.command)
@@ -91,13 +123,25 @@ try {
       })
     })
     await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__agent_approval__.html`)
+    await page.evaluate(() => localStorage.setItem('velin-agent-conversations:approval-host', JSON.stringify([{
+      id: 'seeded-corrupt-history', title: '损坏历史恢复', updatedAt: new Date().toISOString(), messages: [], proposals: [],
+      history: [
+        { role: 'assistant', content: 'leading response' },
+        { role: 'user', content: '' },
+        { role: 'user', content: `${'x'.repeat(40000)}\n保留的任务尾部` },
+        { role: 'invalid', content: 'skip me' },
+      ],
+    }])))
     await page.evaluate(() => window.agentHarness.open())
     const agent = page.getByRole('dialog', { name: '后台 Agent · 测试主机', exact: true })
     const input = agent.getByPlaceholder('输入要在主机上完成的任务')
     const approval = agent.getByRole('region', { name: '需要确认执行', exact: true })
+    const permissionSelect = agent.locator('.agent-permission-control .el-select')
+    await permissionSelect.getByText('危险询问', { exact: true }).waitFor()
     await input.fill('部署示例任务')
     await input.press('Enter')
     await approval.waitFor()
+    await page.waitForFunction(text => document.querySelector('.agent-chat-log')?.textContent.includes(text), pendingAnalysisLead)
     assert(await approval.evaluate(element => !element.contains(document.activeElement)), 'a proposal must not move focus to an approval button')
     assert.equal(await page.locator('.agent-command-approval-layer').count(), 0)
 
@@ -148,9 +192,58 @@ try {
     await approval.getByRole('button', { name: '取消', exact: true }).click()
     await approval.waitFor({ state: 'hidden' })
     assert.deepEqual(executions, [commands[0].command], 'cancelling the next command must not execute it')
+
+    const selectPermission = async label => {
+      await page.waitForFunction(() => !document.querySelector('.agent-permission-control .el-select__wrapper')?.classList.contains('is-disabled'))
+      await permissionSelect.click()
+      const option = page.locator('.agent-permission-select-popper .el-select-dropdown__item').filter({ hasText: label })
+      await option.waitFor()
+      await option.click()
+      await permissionSelect.getByText(label, { exact: true }).waitFor()
+    }
+    const waitForCommandResult = command => page.waitForFunction(value => [...document.querySelectorAll('.agent-result-command')].some(element => element.textContent?.includes(value)), command)
+
+    await selectPermission('每次询问')
+    await input.fill('权限测试：每次询问')
+    await input.press('Enter')
+    await approval.waitFor()
+    assert.equal(await approval.locator('pre').innerText(), permissionCommands.always.command)
+    assert(!executions.includes(permissionCommands.always.command), 'every-command mode must not auto-execute safe commands')
+    await selectPermission('危险询问')
+    await waitForCommandResult(permissionCommands.always.command)
+    await approval.waitFor({ state: 'hidden' })
+    assert(executions.includes(permissionCommands.always.command), 'danger-only mode must release pending safe commands')
+    await input.fill('权限测试：危险询问')
+    await input.press('Enter')
+    await waitForCommandResult(permissionCommands.dangerous.command)
+    assert(executions.includes(permissionCommands.dangerous.command), 'danger-only mode must auto-execute new safe commands')
+
+    await selectPermission('全部允许')
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('velin-agent-preferences:approval-host') || '{}').permissionLevel === 'all')
+    await input.fill('权限测试：全部允许')
+    await input.press('Enter')
+    await waitForCommandResult(permissionCommands.all.command)
+    assert.equal(await approval.count(), 0, 'allow-all mode must auto-execute dangerous commands')
+    assert(executions.includes(permissionCommands.all.command))
+    assert.deepEqual(executions, [commands[0].command, permissionCommands.always.command, permissionCommands.dangerous.command, permissionCommands.all.command])
+
+    await input.fill('触发错误')
+    await input.press('Enter')
+    await page.waitForFunction(() => document.body.textContent?.includes('参数错误'))
+    await input.fill('错误后重试')
+    await input.press('Enter')
+    await page.waitForFunction(() => document.querySelector('.agent-chat-log')?.textContent.includes('错误后重试成功'))
+
+    await input.fill('模拟无响应')
+    await input.press('Enter')
+    await page.waitForFunction(() => document.body.textContent?.includes('超过 3 分钟未返回数据'))
+    await input.fill('超时后重试')
+    await input.press('Enter')
+    await page.waitForFunction(() => document.querySelector('.agent-chat-log')?.textContent.includes('超时后重试成功'))
+    assert.deepEqual(protocolErrors, [], 'chat history must stay normalized after failures')
     assert.deepEqual(errors, [])
     await context.close()
-    console.log(`${name}: inline approval, outside clicks, draft Enter, suspension, queue, long commands and cancellation passed`)
+    console.log(`${name}: inline approval, permission levels, history recovery, request timeout, retries, outside clicks, draft Enter, suspension, queue, long commands and cancellation passed`)
   }
 } finally {
   await browser?.close()

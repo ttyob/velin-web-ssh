@@ -11,6 +11,7 @@ import {
   RefreshCw,
   SendHorizontal,
   ShieldAlert,
+  ShieldCheck,
   SquareTerminal,
   Trash2,
   Unplug,
@@ -45,6 +46,17 @@ const models = ref<AgentModel[]>([]);
 const defaultContextWindow = ref(0);
 const selectedModel = ref("");
 const reasoningEffort = ref<"" | "low" | "medium" | "high">("");
+type AgentPermissionLevel = "always" | "dangerous" | "all";
+const permissionLevel = ref<AgentPermissionLevel>("dangerous");
+const permissionOptions: Array<{
+  value: AgentPermissionLevel;
+  label: string;
+  description: string;
+}> = [
+  { value: "always", label: "每次询问", description: "所有命令执行前都需要确认" },
+  { value: "dangerous", label: "危险询问", description: "仅敏感、写入或危险命令需要确认" },
+  { value: "all", label: "全部允许", description: "所有命令自动执行，不再显示确认" },
+];
 const modelsLoading = ref(false);
 const modelsError = ref("");
 const modelServiceAvailable = ref(false);
@@ -83,8 +95,11 @@ type AgentPendingRequest = {
   onDelta: (delta: string) => void;
   resolve: (value: any) => void;
   reject: (reason: unknown) => void;
+  timer?: number;
+  touch: () => void;
 };
 const agentPendingRequests = new Map<string, AgentPendingRequest>();
+type AgentHistoryMessage = { role: "user" | "assistant"; content: string };
 type AgentChatMessage = {
   id: string;
   role: "user" | "assistant" | "result";
@@ -103,11 +118,15 @@ type AgentConversation = {
   title: string;
   updatedAt: string;
   messages: AgentChatMessage[];
-  history: Array<{ role: "user" | "assistant"; content: string }>;
+  history: AgentHistoryMessage[];
   proposals: AgentCommandProposal[];
 };
+const maxAgentHistoryMessages = 40;
+const maxAgentMessageBytes = 32000;
+const agentTruncationMarker = "\n\n[内容过长，已截断]";
+const agentTextEncoder = new TextEncoder();
 const chatMessages = ref<AgentChatMessage[]>([]);
-const chatHistory = ref<Array<{ role: "user" | "assistant"; content: string }>>([]);
+const chatHistory = ref<AgentHistoryMessage[]>([]);
 const commandProposals = ref<AgentCommandProposal[]>([]);
 const expandedResultIDs = ref<Set<string>>(new Set());
 const chatLog = ref<HTMLElement>();
@@ -175,6 +194,9 @@ const contextSummary = computed(() => {
   return modelsLoading.value ? "正在同步上下文" : "上下文用量 0 · 上限未提供";
 });
 const approvalProposal = computed(() => commandProposals.value[0]);
+const selectedPermission = computed(
+  () => permissionOptions.find((item) => item.value === permissionLevel.value) || permissionOptions[1],
+);
 
 watch(
   [() => props.modelValue, () => props.host?.id],
@@ -201,7 +223,7 @@ watch(
     modelServiceAvailable.value = false;
     status.value = undefined;
     lastUsage.value = undefined;
-    loadModelPreferences();
+    loadAgentPreferences();
     loadConversations();
     await loadStatus();
     const loadedStatus = status.value as AgentStatus | undefined;
@@ -280,7 +302,8 @@ watch(
 
 watch(historyOpen, () => scheduleChatScroll());
 
-watch([selectedModel, reasoningEffort], persistModelPreferences);
+watch([selectedModel, reasoningEffort, permissionLevel], persistAgentPreferences);
+watch(permissionLevel, applyPermissionLevelToPendingCommands);
 
 onBeforeUnmount(() => {
   stopPointerInteraction();
@@ -407,25 +430,28 @@ async function loadStatus() {
   }
 }
 
-function modelPreferencesStorageKey() {
+function agentPreferencesStorageKey() {
   return props.host ? `velin-agent-preferences:${props.host.id}` : "";
 }
 
-function loadModelPreferences() {
+function loadAgentPreferences() {
   selectedModel.value = "";
   reasoningEffort.value = "";
-  const key = modelPreferencesStorageKey();
+  permissionLevel.value = "dangerous";
+  const key = agentPreferencesStorageKey();
   if (!key) return;
   try {
     const parsed = JSON.parse(localStorage.getItem(key) || "{}");
     if (parsed && typeof parsed.model === "string") selectedModel.value = parsed.model;
     if (["", "low", "medium", "high"].includes(parsed?.reasoningEffort))
       reasoningEffort.value = parsed.reasoningEffort;
+    if (["always", "dangerous", "all"].includes(parsed?.permissionLevel))
+      permissionLevel.value = parsed.permissionLevel;
   } catch {}
 }
 
-function persistModelPreferences() {
-  const key = modelPreferencesStorageKey();
+function persistAgentPreferences() {
+  const key = agentPreferencesStorageKey();
   if (!key) return;
   try {
     localStorage.setItem(
@@ -433,6 +459,7 @@ function persistModelPreferences() {
       JSON.stringify({
         model: selectedModel.value,
         reasoningEffort: reasoningEffort.value,
+        permissionLevel: permissionLevel.value,
       }),
     );
   } catch {}
@@ -521,6 +548,10 @@ async function sendChat() {
   const content = quotedBlock && prompt
     ? `${quotedBlock}\n\n${prompt}`
     : quotedBlock || prompt;
+  if (agentMessageByteLength(content) > maxAgentMessageBytes) {
+    ElMessage.error("消息内容过长，请缩短输入或减少引用内容");
+    return;
+  }
   chatInput.value = "";
   quotedSelection.value = "";
   chatMessages.value.push({ id: messageID(), role: "user", content });
@@ -542,6 +573,8 @@ async function requestAIOnce(conversationID: string) {
   chatting.value = true;
   let streamedMessage: AgentChatMessage | undefined;
   try {
+    const history = normalizeAgentHistory(chatHistory.value);
+    chatHistory.value = history;
     const response = await streamAgentChat<{
       message: string;
       commands: Array<{
@@ -555,7 +588,7 @@ async function requestAIOnce(conversationID: string) {
       completionTokens?: number;
       totalTokens?: number;
     }>({
-      messages: chatHistory.value.slice(-40),
+      messages: history,
       model: selectedModel.value || undefined,
       reasoningEffort: reasoningEffort.value || undefined,
       backend: "native",
@@ -581,17 +614,16 @@ async function requestAIOnce(conversationID: string) {
       completionTokens: response.completionTokens || 0,
       totalTokens: response.totalTokens || 0,
     };
+    const streamedContent = streamedMessage?.content.trim() || "";
     const assistantContent =
       response.message ||
+      streamedContent ||
       (response.commands.length
         ? `建议执行：${response.commands.map((item) => item.command).join("；")}`
         : "");
-    if (response.commands.length && !response.message && streamedMessage) {
-      chatMessages.value = chatMessages.value.filter(
-        (item) => item.id !== streamedMessage?.id,
-      );
-      streamedMessage = undefined;
-    } else if (response.message && !streamedMessage)
+    if (response.message && streamedMessage)
+      streamedMessage.content = response.message;
+    else if (response.message)
       chatMessages.value.push({
         id: messageID(),
         role: "assistant",
@@ -604,12 +636,12 @@ async function requestAIOnce(conversationID: string) {
       requiresApproval: item.requiresApproval !== false,
     }));
     commandProposals.value.push(
-      ...proposals.filter((item) => item.requiresApproval),
+      ...proposals.filter(commandNeedsApproval),
     );
     persistCurrentConversation();
     await Promise.all(
       proposals
-        .filter((item) => !item.requiresApproval)
+        .filter((item) => !commandNeedsApproval(item))
         .map((item) => executeProposal(item)),
     );
   } catch (error) {
@@ -627,6 +659,25 @@ function streamAgentChat<T>(input: object, onDelta: (delta: string) => void): Pr
   return sendAgentRequest<T>("chat", requestID, input, onDelta).finally(() => {
     if (activeChatRequestID === requestID) activeChatRequestID = "";
   });
+}
+
+function commandNeedsApproval(proposal: AgentCommandProposal) {
+  if (permissionLevel.value === "always") return true;
+  if (permissionLevel.value === "all") return false;
+  return proposal.requiresApproval;
+}
+
+function applyPermissionLevelToPendingCommands() {
+  const automatic = commandProposals.value.filter(
+    (proposal) => !commandNeedsApproval(proposal),
+  );
+  if (!automatic.length) return;
+  const automaticIDs = new Set(automatic.map((proposal) => proposal.id));
+  commandProposals.value = commandProposals.value.filter(
+    (proposal) => !automaticIDs.has(proposal.id),
+  );
+  persistCurrentConversation();
+  void Promise.all(automatic.map((proposal) => executeProposal(proposal)));
 }
 
 function cancelAgentChat() {
@@ -704,6 +755,12 @@ function cancelAgentCommands() {
   activeCommandRequestIDs.clear();
 }
 
+function clearAgentPendingTimer(pending: AgentPendingRequest) {
+  if (pending.timer === undefined) return;
+  window.clearTimeout(pending.timer);
+  pending.timer = undefined;
+}
+
 function sendAgentRequest<T>(
   kind: "chat" | "command",
   requestID: string,
@@ -711,15 +768,36 @@ function sendAgentRequest<T>(
   onDelta: (delta: string) => void,
 ): Promise<T> {
   return ensureAgentSocket().then((socket) => new Promise<T>((resolve, reject) => {
-    agentPendingRequests.set(requestID, {
+    let pending: AgentPendingRequest;
+    const timeout = kind === "chat" ? 3 * 60 * 1000 : 10 * 60 * 1000;
+    const armTimeout = () => {
+      if (pending.timer !== undefined) window.clearTimeout(pending.timer);
+      pending.timer = window.setTimeout(() => {
+        if (agentPendingRequests.get(requestID) !== pending) return;
+        agentPendingRequests.delete(requestID);
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send(JSON.stringify({ type: "cancel", requestID }));
+          } catch {}
+        }
+        pending.reject(new Error(kind === "chat"
+          ? "Agent 超过 3 分钟未返回数据，请重试"
+          : "命令超过 10 分钟未返回数据，请重试"));
+      }, timeout);
+    };
+    pending = {
       kind,
       onDelta,
       resolve: (value) => resolve(value as T),
       reject,
-    });
+      touch: armTimeout,
+    };
+    agentPendingRequests.set(requestID, pending);
+    armTimeout();
     try {
       socket.send(JSON.stringify({ type: kind, requestID, ...payload }));
     } catch (error) {
+      clearAgentPendingTimer(pending);
       agentPendingRequests.delete(requestID);
       reject(error);
     }
@@ -772,8 +850,10 @@ function ensureAgentSocket(): Promise<WebSocket> {
       const pending = agentPendingRequests.get(requestID);
       if (!pending) return;
       if (message.type === "delta" && message.delta) {
+        pending.touch();
         pending.onDelta(message.delta);
       } else if (message.type === "done") {
+        clearAgentPendingTimer(pending);
         agentPendingRequests.delete(requestID);
         pending.resolve(
           pending.kind === "chat"
@@ -785,6 +865,7 @@ function ensureAgentSocket(): Promise<WebSocket> {
               },
         );
       } else if (message.type === "error") {
+        clearAgentPendingTimer(pending);
         agentPendingRequests.delete(requestID);
         pending.reject(new Error(message.message || "Agent 请求失败"));
       }
@@ -817,6 +898,7 @@ function maintainAgentSocket() {
 function cancelAgentRequest(requestID: string) {
   const pending = agentPendingRequests.get(requestID);
   if (!pending) return;
+  clearAgentPendingTimer(pending);
   agentPendingRequests.delete(requestID);
   if (agentSocket?.readyState === WebSocket.OPEN)
     agentSocket.send(JSON.stringify({ type: "cancel", requestID }));
@@ -824,7 +906,10 @@ function cancelAgentRequest(requestID: string) {
 }
 
 function rejectAgentRequests(error: unknown) {
-  for (const pending of agentPendingRequests.values()) pending.reject(error);
+  for (const pending of agentPendingRequests.values()) {
+    clearAgentPendingTimer(pending);
+    pending.reject(error);
+  }
   agentPendingRequests.clear();
 }
 
@@ -894,6 +979,59 @@ function renderMarkdown(content: string) {
   return DOMPurify.sanitize(String(html));
 }
 
+function agentMessageByteLength(content: string) {
+  return agentTextEncoder.encode(content).length;
+}
+
+function truncateAgentMessage(content: string) {
+  const trimmed = content.trim();
+  if (agentMessageByteLength(trimmed) <= maxAgentMessageBytes) return trimmed;
+  const budget = maxAgentMessageBytes - agentMessageByteLength(agentTruncationMarker);
+  const headBudget = Math.floor(budget * 0.75);
+  const tailBudget = budget - headBudget;
+  let head = "";
+  let headBytes = 0;
+  for (const character of trimmed) {
+    const bytes = agentMessageByteLength(character);
+    if (headBytes + bytes > headBudget) break;
+    head += character;
+    headBytes += bytes;
+  }
+  const characters = Array.from(trimmed);
+  const tail: string[] = [];
+  let tailBytes = 0;
+  for (let index = characters.length - 1; index >= 0; index--) {
+    const character = characters[index];
+    const bytes = agentMessageByteLength(character);
+    if (tailBytes + bytes > tailBudget) break;
+    tail.unshift(character);
+    tailBytes += bytes;
+  }
+  return head + agentTruncationMarker + tail.join("");
+}
+
+function normalizeAgentHistory(value: unknown): AgentHistoryMessage[] {
+  if (!Array.isArray(value)) return [];
+  const normalized: AgentHistoryMessage[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const role = String((item as { role?: unknown }).role || "").trim();
+    const content = String((item as { content?: unknown }).content || "").trim();
+    if ((role !== "user" && role !== "assistant") || !content) continue;
+    const limited = truncateAgentMessage(content);
+    if (normalized.at(-1)?.role === role) {
+      normalized[normalized.length - 1].content = truncateAgentMessage(
+        `${normalized[normalized.length - 1].content}\n\n${limited}`,
+      );
+    } else {
+      normalized.push({ role, content: limited });
+    }
+  }
+  while (normalized.length > maxAgentHistoryMessages) normalized.shift();
+  while (normalized[0]?.role === "assistant") normalized.shift();
+  return normalized;
+}
+
 function conversationStorageKey() {
   return props.host ? `velin-agent-conversations:${props.host.id}` : "";
 }
@@ -913,7 +1051,7 @@ function loadConversations() {
             title: String(item.title || "新会话").slice(0, 80),
             updatedAt: String(item.updatedAt || new Date().toISOString()),
             messages: Array.isArray(item.messages) ? item.messages.slice(-200) : [],
-            history: Array.isArray(item.history) ? item.history.slice(-40) : [],
+            history: normalizeAgentHistory(item.history),
             proposals: Array.isArray(item.proposals) ? item.proposals.slice(-20) : [],
           }));
       }
@@ -960,7 +1098,7 @@ function selectConversation(id: string, closeHistory = true) {
   if (activeConversationID.value !== id) persistCurrentConversation();
   activeConversationID.value = id;
   chatMessages.value = conversation.messages.map((item) => ({ ...item }));
-  chatHistory.value = conversation.history.map((item) => ({ ...item }));
+  chatHistory.value = normalizeAgentHistory(conversation.history);
   commandProposals.value = conversation.proposals.map((item) => ({ ...item }));
   expandedResultIDs.value = new Set();
   lastUsage.value = undefined;
@@ -1001,7 +1139,7 @@ function persistCurrentConversation(firstMessage = "") {
   );
   if (!conversation) return;
   conversation.messages = chatMessages.value.slice(-200).map((item) => ({ ...item }));
-  conversation.history = chatHistory.value.slice(-40).map((item) => ({ ...item }));
+  conversation.history = normalizeAgentHistory(chatHistory.value);
   conversation.proposals = commandProposals.value.slice(-20).map((item) => ({ ...item }));
   if (firstMessage && conversation.title === "新会话")
     conversation.title = firstMessage.replace(/\s+/g, " ").slice(0, 80);
@@ -1286,6 +1424,32 @@ function resultCommand(content: string) {
               <span class="agent-context-size" :title="modelsError || contextSummary">
                 {{ contextSummary }}
               </span>
+              <div
+                class="agent-ai-control agent-permission-control"
+                :class="`is-${permissionLevel}`"
+                :title="selectedPermission.description"
+              >
+                <ShieldCheck :size="13" aria-hidden="true" />
+                <el-select
+                  v-model="permissionLevel"
+                  size="small"
+                  popper-class="agent-select-popper agent-permission-select-popper"
+                  :disabled="chatting"
+                  aria-label="命令权限等级"
+                >
+                  <el-option
+                    v-for="option in permissionOptions"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  >
+                    <span class="agent-permission-option">
+                      <span>{{ option.label }}</span>
+                      <small>{{ option.description }}</small>
+                    </span>
+                  </el-option>
+                </el-select>
+              </div>
               <div class="agent-ai-control agent-model-control">
                 <el-select
                   v-model="selectedModel"
@@ -1581,6 +1745,18 @@ function resultCommand(content: string) {
   align-items: center;
   min-width: 0;
 }
+.agent-permission-control {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+.agent-permission-control > svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+.agent-permission-control.is-always > svg { color: var(--accent, #5b8cff); }
+.agent-permission-control.is-dangerous > svg { color: var(--warning, #dfb864); }
+.agent-permission-control.is-all > svg { color: var(--danger, #df6a6a); }
+.agent-permission-control :deep(.el-select) { width: 90px; }
 .agent-model-control { flex: 0 1 auto; }
 .agent-reasoning-control { flex: 0 0 auto; }
 .agent-ai-controls :deep(.el-select) { min-width: 0; }
@@ -1608,6 +1784,16 @@ function resultCommand(content: string) {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
+}
+.agent-permission-option {
+  display: grid;
+  gap: 2px;
+  padding: 2px 0;
+}
+.agent-permission-option span { font-size: 12px; }
+.agent-permission-option small {
+  color: var(--text-muted);
+  font-size: 10px;
 }
 .agent-model-option span {
   overflow: hidden;

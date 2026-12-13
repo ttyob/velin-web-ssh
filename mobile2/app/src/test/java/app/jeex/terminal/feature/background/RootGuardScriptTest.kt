@@ -175,7 +175,8 @@ class RootGuardScriptTest {
         fixture.run(fixture.script.install(source.absolutePath, boot.absolutePath))
         assertEquals("allow", File(state, "RUN_IN_BACKGROUND.op").readText().trim())
         assertEquals("10", File(state, "bucket").readText().trim())
-        assertEquals("0", File(state, "restrict-background-whitelist").readText().trim())
+        val controlUid = Files.getAttribute(fixture.control.toPath(), "unix:uid").toString()
+        assertEquals(controlUid, File(state, "restrict-background-whitelist").readText().trim())
         assertEquals("deny", File(fixture.base, "appops-RUN_IN_BACKGROUND.before").readText().trim())
         assertEquals("30", File(fixture.base, "appstandby.before").readText().trim())
 

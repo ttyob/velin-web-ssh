@@ -14,11 +14,107 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
     val bootFile = "/data/adb/service.d/jeex-terminal-$userId-$packageName.sh"
     private val component = "$packageName/app.jeex.terminal.feature.ai.AiTaskMonitorService"
 
+    private fun applyPolicy(): String = """
+        APP_UID=${'$'}(cat "${'$'}BASE/app-uid" 2>/dev/null)
+        case "${'$'}APP_UID" in ''|*[!0-9]*) APP_UID=${'$'}(stat -c %u "${'$'}CONTROL" 2>/dev/null) ;; esac
+        case "${'$'}APP_UID" in ''|*[!0-9]*) ;; *) echo "${'$'}APP_UID" > "${'$'}BASE/app-uid" ;; esac
+        apply_appop() {
+            OP=${'$'}1
+            MARKER="${'$'}BASE/appops-${'$'}OP.before"
+            if [ ! -f "${'$'}MARKER" ]; then
+                CURRENT=${'$'}(cmd appops get "${'$'}PACKAGE" "${'$'}OP" 2>/dev/null | tail -n 1 | awk '{print ${'$'}NF}')
+                case "${'$'}CURRENT" in
+                    allow*) CURRENT=allow ;;
+                    deny*) CURRENT=deny ;;
+                    ignore*) CURRENT=ignore ;;
+                    foreground*) CURRENT=foreground ;;
+                    default*) CURRENT=default ;;
+                esac
+                case "${'$'}CURRENT" in allow|ignore) return 0 ;; esac
+                [ -n "${'$'}CURRENT" ] && echo "${'$'}CURRENT" > "${'$'}MARKER"
+            fi
+            cmd appops set "${'$'}PACKAGE" "${'$'}OP" allow >/dev/null 2>&1 || rm -f "${'$'}MARKER"
+        }
+        for OP in RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND WAKE_LOCK START_FOREGROUND BOOT_COMPLETED; do
+            apply_appop "${'$'}OP"
+        done
+        STANDBY_MARKER="${'$'}BASE/appstandby.before"
+        CURRENT_BUCKET=${'$'}(am get-standby-bucket "${'$'}PACKAGE" 2>/dev/null | tr -d '\r\n ')
+        case "${'$'}CURRENT_BUCKET" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ ! -f "${'$'}STANDBY_MARKER" ] && [ "${'$'}CURRENT_BUCKET" != 10 ]; then
+                    echo "${'$'}CURRENT_BUCKET" > "${'$'}STANDBY_MARKER"
+                fi
+                ;;
+        esac
+        am set-standby-bucket --user "${'$'}USER_ID" "${'$'}PACKAGE" active >/dev/null 2>&1 || true
+        case "${'$'}APP_UID" in
+            ''|*[!0-9]*) ;;
+            *)
+                if ! cmd netpolicy list restrict-background-whitelist 2>/dev/null | grep -Eq "(^|[^0-9])${'$'}{APP_UID}([^0-9]|${'$'})"; then
+                    if cmd netpolicy add restrict-background-whitelist "${'$'}APP_UID" >/dev/null 2>&1; then
+                        touch "${'$'}BASE/netpolicy-whitelist-added"
+                    fi
+                fi
+                if cmd netpolicy list restrict-background-blacklist 2>/dev/null | grep -Eq "(^|[^0-9])${'$'}{APP_UID}([^0-9]|${'$'})"; then
+                    touch "${'$'}BASE/netpolicy-blacklist-removed"
+                    cmd netpolicy remove restrict-background-blacklist "${'$'}APP_UID" >/dev/null 2>&1 || true
+                fi
+                ;;
+        esac
+        if ! dumpsys deviceidle whitelist | grep -Fq ${residentShellQuote(",$packageName,")}; then
+            if dumpsys deviceidle whitelist ${residentShellQuote("+$packageName")} >/dev/null 2>&1; then
+                touch "${'$'}BASE/whitelist-added"
+            fi
+        fi
+    """.trimIndent()
+
+    private fun removePolicy(): String = """
+        APP_UID=${'$'}(cat "${'$'}BASE/app-uid" 2>/dev/null)
+        case "${'$'}APP_UID" in ''|*[!0-9]*) APP_UID=${'$'}(dumpsys package "${'$'}PACKAGE" 2>/dev/null | sed -n 's/.*userId=\([0-9][0-9]*\).*/\1/p' | head -n 1) ;; esac
+        for OP in RUN_IN_BACKGROUND RUN_ANY_IN_BACKGROUND WAKE_LOCK START_FOREGROUND BOOT_COMPLETED; do
+            MARKER="${'$'}BASE/appops-${'$'}OP.before"
+            if [ -f "${'$'}MARKER" ]; then
+                PREVIOUS=${'$'}(cat "${'$'}MARKER")
+                case "${'$'}PREVIOUS" in allow|deny|default|ignore|foreground|foreground_or_anything)
+                    cmd appops set "${'$'}PACKAGE" "${'$'}OP" "${'$'}PREVIOUS" >/dev/null 2>&1 || true ;;
+                esac
+                rm -f "${'$'}MARKER"
+            fi
+        done
+        if [ -f "${'$'}BASE/appstandby.before" ]; then
+            PREVIOUS_BUCKET=${'$'}(cat "${'$'}BASE/appstandby.before")
+            case "${'$'}PREVIOUS_BUCKET" in
+                ''|*[!0-9]*) ;;
+                *) am set-standby-bucket --user "${'$'}USER_ID" "${'$'}PACKAGE" "${'$'}PREVIOUS_BUCKET" >/dev/null 2>&1 || true ;;
+            esac
+            rm -f "${'$'}BASE/appstandby.before"
+        fi
+        case "${'$'}APP_UID" in
+            ''|*[!0-9]*) ;;
+            *)
+                [ -f "${'$'}BASE/netpolicy-whitelist-added" ] &&
+                    cmd netpolicy remove restrict-background-whitelist "${'$'}APP_UID" >/dev/null 2>&1 || true
+                [ -f "${'$'}BASE/netpolicy-blacklist-removed" ] &&
+                    cmd netpolicy add restrict-background-blacklist "${'$'}APP_UID" >/dev/null 2>&1 || true
+                ;;
+        esac
+        rm -f "${'$'}BASE/netpolicy-whitelist-added" "${'$'}BASE/netpolicy-blacklist-removed"
+        if [ -f "${'$'}BASE/whitelist-added" ]; then
+            dumpsys deviceidle whitelist ${residentShellQuote("-$packageName")} >/dev/null 2>&1 || true
+            rm -f "${'$'}BASE/whitelist-added"
+        fi
+        rm -f "${'$'}BASE/app-uid"
+    """.trimIndent()
+
     fun guard(): String = """
         #!/system/bin/sh
         BASE=${residentShellQuote(base)}
         CONTROL=${residentShellQuote("$filesDirectory/enabled")}
         HEARTBEAT=${residentShellQuote("$filesDirectory/heartbeat")}
+        NET_HEARTBEAT=${residentShellQuote("$filesDirectory/network-heartbeat")}
+        NET_RECONNECT=${residentShellQuote("$base/network-reconnect")}
         PACKAGE=${residentShellQuote(packageName)}
         COMPONENT=${residentShellQuote(component)}
         USER_ID=$userId
@@ -49,8 +145,17 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
         echo ${'$'}${'$'} > "${'$'}BASE/lock/pid"
         trap 'rm -f "${'$'}BASE/lock/pid"; rmdir "${'$'}BASE/lock" 2>/dev/null' EXIT
         trap 'exit 0' TERM INT
+        apply_policy() {
+${applyPolicy().prependIndent("            ")}
+        }
+        apply_policy
+        LAST_POLICY=${'$'}(date +%s)
         while [ -f "${'$'}CONTROL" ]; do
             NOW=${'$'}(date +%s)
+            if [ ${'$'}((NOW - LAST_POLICY)) -ge 300 ]; then
+                apply_policy
+                LAST_POLICY=${'$'}NOW
+            fi
             LAST=${'$'}(cat "${'$'}HEARTBEAT" 2>/dev/null)
             case "${'$'}LAST" in ''|*[!0-9]*) LAST=0 ;; esac
             AGE=${'$'}((NOW - LAST))
@@ -59,6 +164,25 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
                 [ -f "${'$'}CONTROL" ] || break
                 /system/bin/am start-foreground-service --user "${'$'}USER_ID" -n "${'$'}COMPONENT" \
                     -a app.jeex.terminal.action.AI_MONITOR_START >/dev/null 2>&1
+            else
+                NET_LAST=${'$'}(cat "${'$'}NET_HEARTBEAT" 2>/dev/null)
+                case "${'$'}NET_LAST" in ''|*[!0-9]*) NET_LAST=0 ;; esac
+                NET_AGE=${'$'}((NOW - NET_LAST))
+                HAS_ROUTE=0
+                if /system/bin/ip route 2>/dev/null | grep -q '^default ' ||
+                    /system/bin/ip -6 route 2>/dev/null | grep -q '^default '; then
+                    HAS_ROUTE=1
+                fi
+                LAST_RECONNECT=${'$'}(cat "${'$'}NET_RECONNECT" 2>/dev/null)
+                case "${'$'}LAST_RECONNECT" in ''|*[!0-9]*) LAST_RECONNECT=0 ;; esac
+                if [ "${'$'}HAS_ROUTE" = 1 ] &&
+                    { [ "${'$'}NET_AGE" -gt 120 ] || [ "${'$'}NET_AGE" -lt -150 ]; } &&
+                    [ ${'$'}((NOW - LAST_RECONNECT)) -ge 300 ]; then
+                    [ -f "${'$'}CONTROL" ] || break
+                    echo "${'$'}NOW" > "${'$'}NET_RECONNECT"
+                    /system/bin/am start-foreground-service --user "${'$'}USER_ID" -n "${'$'}COMPONENT" \
+                        -a app.jeex.terminal.action.AI_MONITOR_RECONNECT >/dev/null 2>&1
+                fi
             fi
             sleep 20
         done
@@ -123,11 +247,9 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
             rm -f "${'$'}BASE/lock/pid"
             rmdir "${'$'}BASE/lock" 2>/dev/null
         fi
+${removePolicy().prependIndent("        ")}
         rm -f ${residentShellQuote(bootFile)} ${residentShellQuote("$bootFile.new")}
-        if [ -f "${'$'}BASE/whitelist-added" ]; then
-            dumpsys deviceidle whitelist ${residentShellQuote("-$packageName")} >/dev/null 2>&1
-            rm -f "${'$'}BASE/whitelist-added"
-        fi
+        rm -f "${'$'}BASE/network-reconnect"
         echo JEEX_ROOT_REMOVED
     """.trimIndent() + "\n"
 }

@@ -39,7 +39,13 @@ class RootGuardScriptTest {
             fixture.control.writeText("1")
             fixture.heartbeat.writeText(if (alive) "0" else (System.currentTimeMillis() / 1000).toString())
             fixture.command("pidof", if (alive) "exit 0" else "exit 1")
-            fixture.command("am", "echo \"\$*\" >> '${fixture.calls}'; rm -f '${fixture.control}'")
+            fixture.command("am", """
+                case "${'$'}1" in
+                  get-standby-bucket) echo 10 ;;
+                  set-standby-bucket) exit 0 ;;
+                  *) echo "${'$'}*" >> '${fixture.calls}'; rm -f '${fixture.control}' ;;
+                esac
+            """.trimIndent())
             val process = fixture.guard()
             assertTrue(process.waitFor(3, TimeUnit.SECONDS))
             assertEquals(0, process.exitValue())
@@ -68,6 +74,28 @@ class RootGuardScriptTest {
             fixture.control.delete()
             assertTrue(first.waitFor(3, TimeUnit.SECONDS))
         } finally { first.destroyForcibly() }
+    }
+
+    @Test fun staleNetworkHeartbeatRequestsReconnectWhenDefaultRouteExists() = fixture { fixture ->
+        fixture.control.writeText("1")
+        fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
+        fixture.networkHeartbeat.writeText("0")
+        fixture.command("pidof", "exit 0")
+        fixture.command("ip", "echo 'default via 10.0.0.1 dev wlan0'")
+        fixture.command("am", """
+            case "${'$'}1" in
+              get-standby-bucket) echo 10 ;;
+              set-standby-bucket) exit 0 ;;
+              *) echo "${'$'}*" >> '${fixture.calls}'; rm -f '${fixture.control}' ;;
+            esac
+        """.trimIndent())
+        fixture.command("sleep", "rm -f '${fixture.control}'")
+        val process = fixture.guard()
+        assertTrue(process.waitFor(3, TimeUnit.SECONDS))
+        assertEquals(0, process.exitValue())
+        val call = fixture.calls.readLines().single()
+        assertTrue(call.contains("app.jeex.terminal.action.AI_MONITOR_RECONNECT"))
+        assertFalse(File(fixture.base, "network-reconnect").readText().isBlank())
     }
 
     @Test fun installationAndRemovalRestoreOnlyOurWhitelistAndBootFile() = fixture { fixture ->
@@ -103,6 +131,59 @@ class RootGuardScriptTest {
         fixture.control.delete()
         fixture.run(fixture.script.remove())
         assertTrue(whitelist.exists())
+    }
+
+    @Test fun guardReappliesAndRestoresStandbyAppOpsAndNetworkPolicy() = fixture { fixture ->
+        fixture.control.writeText("1")
+        fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
+        fixture.command("pidof", "exit 0")
+        fixture.command("id", "echo 0")
+        val state = File(fixture.directory, "policy-state").apply { mkdirs() }
+        fixture.command("am", """
+            case "${'$'}1" in
+              get-standby-bucket) cat '${state}/bucket' 2>/dev/null || echo 30 ;;
+              set-standby-bucket) printf '%s' "${'$'}5" | sed 's/active/10/' > '${state}/bucket' ;;
+            esac
+            exit 0
+        """.trimIndent())
+        fixture.command("cmd", """
+            case "${'$'}1 ${'$'}2" in
+              'appops get')
+                VALUE=${'$'}(cat ${state}/${'$'}4.op 2>/dev/null || echo deny); echo "${'$'}4: ${'$'}VALUE" ;;
+              'appops set')
+                echo "${'$'}5" > ${state}/${'$'}4.op ;;
+              'netpolicy list')
+                [ -f ${state}/${'$'}3 ] && cat ${state}/${'$'}3 || true ;;
+              'netpolicy add')
+                echo "${'$'}4" > ${state}/${'$'}3 ;;
+              'netpolicy remove')
+                rm -f ${state}/${'$'}3 ;;
+            esac
+            exit 0
+        """.trimIndent())
+        val whitelist = File(fixture.directory, "whitelist")
+        fixture.command("dumpsys", """
+            case "${'$'}3" in
+              +*) touch '$whitelist' ;;
+              -*) rm -f '$whitelist' ;;
+              *) [ ! -f '$whitelist' ] || echo 'user,app.jeex.terminal,10123' ;;
+            esac
+            exit 0
+        """.trimIndent())
+        val source = File(fixture.directory, "source.sh").apply { writeText(fixture.adapt(fixture.script.guard())) }
+        val boot = File(fixture.directory, "boot.sh").apply { writeText(fixture.script.boot()) }
+        fixture.run(fixture.script.install(source.absolutePath, boot.absolutePath))
+        assertEquals("allow", File(state, "RUN_IN_BACKGROUND.op").readText().trim())
+        assertEquals("10", File(state, "bucket").readText().trim())
+        assertEquals("0", File(state, "restrict-background-whitelist").readText().trim())
+        assertEquals("deny", File(fixture.base, "appops-RUN_IN_BACKGROUND.before").readText().trim())
+        assertEquals("30", File(fixture.base, "appstandby.before").readText().trim())
+
+        fixture.control.delete()
+        fixture.run(fixture.script.remove())
+        assertEquals("deny", File(state, "RUN_IN_BACKGROUND.op").readText().trim())
+        assertEquals("30", File(state, "bucket").readText().trim())
+        assertFalse(File(state, "restrict-background-whitelist").exists())
     }
 
     @Test fun optInMonitorKeepsNetworkAwakeOnlyWhileBackgrounded() {
@@ -147,6 +228,7 @@ class RootGuardScriptTest {
         private val controlDirectory = File(directory, "private").apply { mkdirs() }
         val control = File(controlDirectory, "enabled")
         val heartbeat = File(controlDirectory, "heartbeat")
+        val networkHeartbeat = File(controlDirectory, "network-heartbeat")
         val calls = File(directory, "calls")
         val script = RootGuardScript("app.jeex.terminal", 0, controlDirectory.absolutePath)
         val base = File(directory, "adb/jeex-terminal/0-app.jeex.terminal").apply { mkdirs() }
@@ -158,6 +240,7 @@ class RootGuardScriptTest {
             .replace("/acct/", File(directory, "cgroups/acct").absolutePath + "/")
             .replace("/dev/memcg/", File(directory, "cgroups/memory").absolutePath + "/")
             .replace("/system/bin/am", File(bin, "am").absolutePath)
+            .replace("/system/bin/ip", File(bin, "ip").absolutePath)
             .replace("/system/bin/sh", "/bin/sh").replace("sleep 20", "sleep 0.05")
         fun guard(): Process {
             val file = File(base, "guard.sh").apply { writeText(adapt(script.guard())) }

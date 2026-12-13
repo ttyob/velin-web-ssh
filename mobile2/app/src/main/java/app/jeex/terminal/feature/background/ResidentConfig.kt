@@ -18,6 +18,7 @@ object ResidentConfig {
     fun directory(context: Context) = File(context.noBackupFilesDir, "resident")
     fun marker(context: Context) = File(directory(context), "enabled")
     fun heartbeat(context: Context) = File(directory(context), "heartbeat")
+    fun networkHeartbeat(context: Context) = File(directory(context), "network-heartbeat")
 }
 
 /** Process protection covers existing terminal sockets; it never opens or takes over a terminal. */

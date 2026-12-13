@@ -59,6 +59,7 @@ class AiTaskMonitorService : Service() {
         private const val ACTION_START = "app.jeex.terminal.action.AI_MONITOR_START"
         private const val ACTION_STOP = "app.jeex.terminal.action.AI_MONITOR_STOP"
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
+        private const val ACTION_RECONNECT = "app.jeex.terminal.action.AI_MONITOR_RECONNECT"
         private const val EXTRA_SESSION = "sessionID"
         private const val EXTRA_STATE = "state"
         private const val EXTRA_ALERT = "alert"
@@ -199,7 +200,12 @@ class AiTaskMonitorService : Service() {
         ))
     }
 
+    private fun markNetworkHealthy() {
+        RootResidentManager.networkHeartbeat(this)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val reconnectRequested = intent?.action == ACTION_RECONNECT
         when (intent?.action) {
             ACTION_STOP -> {
                 AuthStore(this).aiMonitorEnabled = false
@@ -219,10 +225,17 @@ class AiTaskMonitorService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
-        RootResidentManager.reconcile(this)
+        if (intent?.action == null || intent.action == ACTION_START) {
+            RootResidentManager.reconcile(this)
+        }
         RootResidentManager.heartbeat(this)
         refreshResidentPower()
-        connect()
+        if (reconnectRequested) {
+            reconnectSocket()
+            pollTaskCenter()
+        } else {
+            connect()
+        }
         return START_STICKY
     }
 
@@ -399,6 +412,7 @@ class AiTaskMonitorService : Service() {
                 val snapshot = withContext(Dispatchers.IO) { api.aiTasks().map { it.toMonitorTask() } }
                 if (stopping) return@launch
                 if (requestVersion == taskFrameVersion) handleTaskSnapshot(snapshot)
+                markNetworkHealthy()
                 AiMonitorState.connected.value = true
                 AiMonitorState.error.value = null
                 if (socket == null && !connecting) connect()
@@ -445,6 +459,7 @@ class AiTaskMonitorService : Service() {
                     socket = webSocket
                     connecting = false
                     attempt = 0
+                    markNetworkHealthy()
                     AiMonitorState.connected.value = true
                     AiMonitorState.error.value = null
                     updateServiceNotification("已连接，等待任务状态")
@@ -452,7 +467,12 @@ class AiTaskMonitorService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handler.post { if (socket === webSocket) handleFrame(text) }
+                handler.post {
+                    if (socket === webSocket) {
+                        markNetworkHealthy()
+                        handleFrame(text)
+                    }
+                }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

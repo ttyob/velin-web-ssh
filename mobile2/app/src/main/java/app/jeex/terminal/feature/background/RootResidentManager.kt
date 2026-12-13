@@ -80,6 +80,7 @@ object RootResidentManager {
     fun clearMarker(context: Context) {
         ResidentConfig.marker(context).delete()
         ResidentConfig.heartbeat(context).delete()
+        ResidentConfig.networkHeartbeat(context).delete()
     }
 
     fun reconcile(context: Context) {
@@ -131,7 +132,11 @@ object RootResidentManager {
                     if (!wanted(app)) return@withLock
                     val bootInstalled = result.output.contains("boot=1")
                     mutableState.value = ResidentRootStatus(hasSu = true, active = true, bootInstalled = bootInstalled,
-                        message = if (bootInstalled) "Root 守护运行中 · 已配置开机恢复" else "Root 守护运行中 · 开机由应用恢复")
+                        message = if (bootInstalled) {
+                            "Root 守护运行中 · 网络看护 · 已配置开机恢复"
+                        } else {
+                            "Root 守护运行中 · 网络看护 · 开机由应用恢复"
+                        })
                 } catch (failure: Exception) {
                     if (failure is kotlinx.coroutines.CancellationException) throw failure
                     clearMarker(app)
@@ -154,6 +159,16 @@ object RootResidentManager {
             val temporary = File(ResidentConfig.directory(context), "heartbeat.new")
             temporary.writeText((System.currentTimeMillis() / 1000).toString())
             temporary.renameTo(ResidentConfig.heartbeat(context))
+        }
+    }
+
+    /** Updated only after a real server frame or successful task snapshot. */
+    fun networkHeartbeat(context: Context) {
+        if (!ResidentConfig.marker(context).exists()) return
+        runCatching {
+            val temporary = File(ResidentConfig.directory(context), "network-heartbeat.new")
+            temporary.writeText((System.currentTimeMillis() / 1000).toString())
+            temporary.renameTo(ResidentConfig.networkHeartbeat(context))
         }
     }
 }

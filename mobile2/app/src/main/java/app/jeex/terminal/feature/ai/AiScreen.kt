@@ -959,6 +959,7 @@ private fun AiConversationState.ConversationContent(
     onOpenFiles: ((String) -> Unit)? = null,
 ) {
     val sessionId = session.id
+    val reasoningExpansion = remember(sessionId) { AiReasoningExpansionState() }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1696,6 +1697,10 @@ private fun AiConversationState.ConversationContent(
     val liveActivities = remember(activities) {
         activities.filter { it.messageIDs.isEmpty() }
     }
+    val reasoningExpansionKeys = remember(activities) {
+        activities.map(::activityExpansionKey).filter { it.isNotBlank() }.toSet()
+    }
+    val hasExpandedReasoning = reasoningExpansion.anyExpanded(reasoningExpansionKeys)
     val liveExtraCount = if (effectiveTurnState == "running" || confirmation.waiting) 1 else 0
     val historyTopVisible by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
@@ -2093,6 +2098,7 @@ private fun AiConversationState.ConversationContent(
                                 cli = cli,
                                 senderFallback = senderFallback,
                                 activities = bound,
+                                reasoningExpansion = reasoningExpansion,
                                 onMessageMenu = {
                                     messageMenuTarget = AiMessageMenuTarget(message, aiPreviousUserPrompt(messages, message.id))
                                 },
@@ -2112,6 +2118,7 @@ private fun AiConversationState.ConversationContent(
                                     activities = liveActivities,
                                     awaitingConfirmation = confirmation.waiting,
                                     onOpenConfirmation = { confirmation.open() },
+                                    reasoningExpansion = reasoningExpansion,
                                 )
                             }
                         }
@@ -2200,6 +2207,35 @@ private fun AiConversationState.ConversationContent(
                             text = "回到底部",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasExpandedReasoning,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = composerHeightDp + 10.dp),
+                enter = fadeIn(tween(140)) + scaleIn(tween(160), initialScale = 0.9f),
+                exit = fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.94f),
+            ) {
+                Surface(
+                    onClick = { reasoningExpansion.collapseAll() },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(
+                        0.5.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    ),
+                ) {
+                    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.ExpandLess,
+                            contentDescription = "收起全部推理",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
@@ -3338,6 +3374,7 @@ private fun MessageBubble(
     cli: String,
     senderFallback: String,
     activities: List<AiActivity> = emptyList(),
+    reasoningExpansion: AiReasoningExpansionState,
     onMessageMenu: () -> Unit = {},
     animateTyping: Boolean = false,
     onTypingTick: () -> Unit = {},
@@ -3484,6 +3521,7 @@ private fun MessageBubble(
                         EmbeddedActivitySection(
                             activities = activities,
                             live = false,
+                            reasoningExpansion = reasoningExpansion,
                             modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                         )
                         HorizontalDivider(
@@ -3524,6 +3562,7 @@ private fun LiveAssistantCard(
     activities: List<AiActivity>,
     awaitingConfirmation: Boolean,
     onOpenConfirmation: () -> Unit,
+    reasoningExpansion: AiReasoningExpansionState,
 ) {
     Column(Modifier.fillMaxWidth().padding(end = 20.dp)) {
         Row(
@@ -3604,6 +3643,7 @@ private fun LiveAssistantCard(
                     EmbeddedActivitySection(
                         activities = activities,
                         live = !awaitingConfirmation,
+                        reasoningExpansion = reasoningExpansion,
                     )
                 } else if (!awaitingConfirmation) {
                     Row(
@@ -3689,13 +3729,16 @@ private fun TurnBadge(turnState: String, runningSince: Long) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EmbeddedActivitySection(
     activities: List<AiActivity>,
     live: Boolean,
+    reasoningExpansion: AiReasoningExpansionState,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember(live, activities.firstOrNull()?.turnID) { mutableStateOf(false) }
+    val expansionKey = activityExpansionKey(activities.firstOrNull())
+    val expanded = reasoningExpansion.isExpanded(expansionKey)
     val previewCount = 3
     val shown = when {
         expanded -> activities
@@ -3709,11 +3752,17 @@ private fun EmbeddedActivitySection(
         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = { reasoningExpansion.toggle(expansionKey) },
+                onDoubleClick = { reasoningExpansion.collapse(expansionKey) },
+            ),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
                 .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3818,6 +3867,9 @@ private fun EmbeddedActivitySection(
         }
     }
 }
+
+private fun activityExpansionKey(activity: AiActivity?): String =
+    activity?.turnID?.takeIf { it.isNotBlank() } ?: activity?.id.orEmpty()
 
 @Composable
 private fun PulsingDot(color: Color, size: Dp = 7.dp) {

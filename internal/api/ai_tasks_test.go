@@ -447,3 +447,15 @@ func TestAITaskRoutesDeliverScopedSnapshots(t *testing.T) {
 		t.Fatalf("event=%+v", event)
 	}
 }
+
+func TestAITaskSnapshotExposesCompletionSignature(t *testing.T) {
+	data, err := json.Marshal(aiTaskSnapshot{
+		SessionID: "session", State: aiTaskStateIdle, TranscriptSignature: "turn-signature",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"turnSignature":"turn-signature"`) {
+		t.Fatalf("snapshot=%s", data)
+	}
+}

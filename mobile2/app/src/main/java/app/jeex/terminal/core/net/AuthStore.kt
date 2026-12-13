@@ -95,6 +95,18 @@ class AuthStore internal constructor(
         get() = prefs.getBoolean(KEY_AI_MONITOR, false)
         set(value) = prefs.putBoolean(KEY_AI_MONITOR, value)
 
+    var aiNotifyAwaiting: Boolean
+        get() = prefs.getBoolean(KEY_AI_NOTIFY_AWAITING, true)
+        set(value) = prefs.putBoolean(KEY_AI_NOTIFY_AWAITING, value)
+
+    var aiNotifyFinished: Boolean
+        get() = prefs.getBoolean(KEY_AI_NOTIFY_FINISHED, true)
+        set(value) = prefs.putBoolean(KEY_AI_NOTIFY_FINISHED, value)
+
+    var aiNotifyInterrupted: Boolean
+        get() = prefs.getBoolean(KEY_AI_NOTIFY_INTERRUPTED, true)
+        set(value) = prefs.putBoolean(KEY_AI_NOTIFY_INTERRUPTED, value)
+
     val deviceId: String
         get() {
             val existing = prefs.getString(KEY_DEVICE, "")
@@ -375,6 +387,9 @@ class AuthStore internal constructor(
         const val KEY_DEVICE = "device_id"
         const val KEY_FONT_SIZE = "terminal_font_size"
         const val KEY_AI_MONITOR = "ai_monitor_enabled"
+        private const val KEY_AI_NOTIFY_AWAITING = "ai_notify_awaiting"
+        private const val KEY_AI_NOTIFY_FINISHED = "ai_notify_finished"
+        private const val KEY_AI_NOTIFY_INTERRUPTED = "ai_notify_interrupted"
         const val KEY_SERVERS = "server_profiles"
         const val KEY_ACTIVE_SERVER_ID = "active_server_id"
 

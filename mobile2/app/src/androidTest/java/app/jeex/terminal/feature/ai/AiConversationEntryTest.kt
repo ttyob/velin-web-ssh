@@ -7,6 +7,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import app.jeex.terminal.feature.pip.SessionPictureInPicture
+import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -95,9 +100,10 @@ class AiConversationEntryTest {
         fun messageNodeId(text: String): Int? = compose.onAllNodesWithText(
             text, substring = true, useUnmergedTree = true,
         ).fetchSemanticsNodes().firstOrNull()?.id
+        val pip = SessionPictureInPicture(compose.activity)
         try {
             compose.setContent {
-                CompositionLocalProvider(LocalContext provides context) {
+                CompositionLocalProvider(LocalContext provides context, LocalSessionPictureInPicture provides pip) {
                     MaterialTheme(colorScheme = darkColorScheme()) {
                         AiScreen(api = api, onBack = {}, onOpenTerminal = {}, onOpenFiles = { _, _, _, _ -> })
                     }
@@ -120,7 +126,22 @@ class AiConversationEntryTest {
             socket.get().send("{\"type\":\"stream\"," + api.json.encodeToString(stream).drop(1))
             compose.waitUntil(10_000) { messageNodeId(live.content) != null }
             assertEquals("Live updates must reuse unchanged cached message nodes", before, messageNodeId(cached.content))
+
+            val draft = "Unsent draft survives picture in picture"
+            compose.onNode(hasSetTextAction()).performTextInput(draft)
+            compose.runOnIdle { pip.onModeChanged(true) }
+            compose.waitUntil(5_000) { messageNodeId("就绪") != null }
+            // Continue receiving remote output while the full conversation is hidden.
+            val next = live.copy(id = "next", content = "Reply received inside the small window")
+            val pipStream = stream.copy(signature = "pip-update", messages = listOf(cached, live, next))
+            socket.get().send("{\"type\":\"stream\"," + api.json.encodeToString(pipStream).drop(1))
+            compose.waitUntil(10_000) { messageNodeId(next.content) != null }
+            compose.runOnIdle { pip.onModeChanged(false) }
+            compose.onNode(hasSetTextAction()).assertTextContains(draft)
+            assertEquals("PiP must keep the transcript mounted", before, messageNodeId(cached.content))
+
         } finally {
+            pip.dispose()
             metadata.countDown()
             socket.get()?.close(1000, "test complete")
             compose.runOnIdle { compose.activity.setContentView(android.widget.FrameLayout(compose.activity)) }

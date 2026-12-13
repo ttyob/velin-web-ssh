@@ -32,6 +32,21 @@ private class InMemoryAuthKeyValue : AuthKeyValue {
 class AuthStoreServersTest {
 
     @Test
+    fun aiNotificationCategoriesDefaultOnAndPersistIndividually() {
+        val store = AuthStore(InMemoryAuthKeyValue(), nowProvider = { 1000L })
+        assertTrue(store.aiNotifyAwaiting)
+        assertTrue(store.aiNotifyFinished)
+        assertTrue(store.aiNotifyInterrupted)
+
+        store.aiNotifyAwaiting = false
+        store.aiNotifyFinished = true
+        store.aiNotifyInterrupted = false
+        assertFalse(store.aiNotifyAwaiting)
+        assertTrue(store.aiNotifyFinished)
+        assertFalse(store.aiNotifyInterrupted)
+    }
+
+    @Test
     fun legacySingleServerMigratesAutomatically() {
         val kv = InMemoryAuthKeyValue().apply {
             putString("server_url", "https://home.example.com")

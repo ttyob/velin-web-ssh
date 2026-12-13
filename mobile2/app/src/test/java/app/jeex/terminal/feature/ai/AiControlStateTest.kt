@@ -6,6 +6,7 @@ import app.jeex.terminal.core.model.AiModelChoice
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,5 +76,77 @@ class AiControlStateTest {
             assertFalse(aiControlConfirmed(result))
             assertEquals("low", aiControlsAfterResult(current, result).effort)
         }
+    }
+
+    @Test
+    fun modelResponsesAreRejectedWhenTheyBelongToAnotherConversation() {
+        val expected = AiControlIdentity("terminal-a", "codex", "/workspace/a", "record-a.jsonl")
+        val controls = current.copy(
+            sessionId = "terminal-a", cli = "codex", directory = "/workspace/a", record = "record-a.jsonl",
+        )
+        assertNull(aiControlIdentityMismatch(controls.identity(), expected))
+
+        assertTrue(
+            aiControlIdentityMismatch(controls.copy(sessionId = "terminal-b").identity(), expected)
+                ?.contains("其他终端") == true,
+        )
+        assertTrue(
+            aiControlIdentityMismatch(controls.copy(directory = "/workspace/b").identity(), expected)
+                ?.contains("目录") == true,
+        )
+        assertTrue(
+            aiControlIdentityMismatch(controls.copy(record = "record-b.jsonl").identity(), expected)
+                ?.contains("记录") == true,
+        )
+    }
+
+    @Test
+    fun oldServerModelResponsesStillWorkWithoutOwnershipMetadata() {
+        val expected = AiControlIdentity("terminal-a", "codex", "/workspace/a", "record-a.jsonl")
+        assertNull(aiControlIdentityMismatch(AiControlIdentity(), expected))
+    }
+
+    @Test
+    fun controlsDecodeTheirConversationOwnership() {
+        val decoded = Json.decodeFromString<AiControls>(
+            """{"sessionId":"terminal-a","cli":"codex","directory":"/workspace/a",
+               "record":"record-a.jsonl","model":"gpt-5.6-luna","modelSource":"session_transcript"}""",
+        )
+        assertEquals(AiControlIdentity("terminal-a", "codex", "/workspace/a", "record-a.jsonl"), decoded.identity())
+        assertEquals("session_transcript", decoded.modelSource)
+    }
+
+    @Test
+    fun changingDirectoryOrRecordInvalidatesTheModelState() {
+        assertFalse(
+            aiControlSourceChanged(
+                "codex", "/workspace/a/", "record-a.jsonl",
+                "CODEX", "/workspace/a", "record-a.jsonl",
+            ),
+        )
+        assertTrue(
+            aiControlSourceChanged(
+                "codex", "/workspace/a", "record-a.jsonl",
+                "codex", "/workspace/b", "record-a.jsonl",
+            ),
+        )
+        assertTrue(
+            aiControlSourceChanged(
+                "codex", "/workspace/a", "record-a.jsonl",
+                "codex", "/workspace/a", "record-b.jsonl",
+            ),
+        )
+        assertTrue(
+            aiControlSourceChanged(
+                "codex", "/workspace/a", "record-a.jsonl",
+                "claude", "/workspace/a", "record-a.jsonl",
+            ),
+        )
+        assertFalse(
+            aiControlSourceChanged(
+                "codex", "/workspace/a", "record-a.jsonl",
+                "", "", "",
+            ),
+        )
     }
 }

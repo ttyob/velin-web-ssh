@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"
+	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
 	"github.com/ttyob/velin-web-ssh/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
@@ -31,6 +32,9 @@ var aiEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 var aiAllEffortLevels = append(append([]string{}, aiEffortLevels...), "ultra")
 
 var aiModelIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._:/@\\[\\]()+ -]{0,119}$")
+
+var codexScreenModelChangedPattern = regexp.MustCompile(`(?i)\bmodel changed to\s+([a-z0-9][a-z0-9._:/@\[\]()+ -]*?)\s+(low|medium|high|xhigh|max|ultra)\b`)
+var codexScreenSelectionPattern = regexp.MustCompile(`(?i)^\s*([a-z0-9][a-z0-9._:/@\[\]()+ .-]*?)\s+(low|medium|high|xhigh|max|ultra)(?:\s+(?:fast|flex|priority))?\s*$`)
 
 func supportedAIEffort(level string) bool {
 	for _, item := range aiAllEffortLevels {
@@ -239,29 +243,50 @@ type codexCatalogCacheEntry struct {
 
 var codexCatalogCache sync.Map
 
-func codexModelChoices(ctx context.Context, sshClient *ssh.Client, client *sftp.Client, home, sessionID string) []map[string]any {
+func aiModelCatalogCacheKey(cli string, client *ssh.Client, home string) string {
+	if client == nil {
+		return cli
+	}
+	cleanedHome := path.Clean(strings.TrimSpace(home))
+	if cleanedHome == "." {
+		cleanedHome = ""
+	}
+	return strings.Join([]string{
+		cli, client.User(), client.RemoteAddr().String(), cleanedHome,
+	}, "\x00")
+}
+
+func codexModelChoices(ctx context.Context, sshClient *ssh.Client, client *sftp.Client, home string) []map[string]any {
+	cacheKey := aiModelCatalogCacheKey("codex", sshClient, home)
+	var stale []map[string]any
+	if cached, ok := codexCatalogCache.Load(cacheKey); ok {
+		entry := cached.(codexCatalogCacheEntry)
+		if time.Since(entry.at) < 10*time.Minute && len(entry.models) > 0 {
+			return entry.models
+		}
+		stale = entry.models
+	}
 	if data, err := readAIFile(client, path.Join(home, ".codex/models_cache.json"), aiCatalogReadLimit); err == nil {
 		if models := codexModelChoicesFromCatalog(data); len(models) > 0 {
+			codexCatalogCache.Store(cacheKey, codexCatalogCacheEntry{at: time.Now(), models: models})
 			return models
 		}
 	}
 	// Older installs ship no models_cache.json. The CLI renders the same
 	// catalog itself, so ask it instead of showing a single fallback row.
-	if cached, ok := codexCatalogCache.Load(sessionID); ok {
-		entry := cached.(codexCatalogCacheEntry)
-		if time.Since(entry.at) < 10*time.Minute && len(entry.models) > 0 {
-			return entry.models
-		}
-	}
 	out, err := runRemoteCommand(ctx, sshClient, "bash -lc 'codex debug models 2>/dev/null'", nil)
 	if err != nil && out == "" {
-		return nil
+		return stale
 	}
 	models := codexModelChoicesFromCatalog([]byte(out))
 	if len(models) > 0 {
-		codexCatalogCache.Store(sessionID, codexCatalogCacheEntry{at: time.Now(), models: models})
+		codexCatalogCache.Store(cacheKey, codexCatalogCacheEntry{at: time.Now(), models: models})
+		return models
 	}
-	return models
+	if len(stale) > 0 {
+		return stale
+	}
+	return nil
 }
 
 func codexModelChoicesFromCatalog(data []byte) []map[string]any {
@@ -307,6 +332,75 @@ func codexModelEfforts(models []map[string]any, model string) []string {
 	return append([]string{}, aiAllEffortLevels...)
 }
 
+func normalizeAIModelLabel(value string) string {
+	var result strings.Builder
+	for _, char := range strings.ToLower(value) {
+		if char >= 'a' && char <= 'z' || char >= '0' && char <= '9' {
+			result.WriteRune(char)
+		}
+	}
+	return result.String()
+}
+
+func canonicalScreenModelID(candidate string, models []map[string]any) string {
+	candidate = strings.TrimSpace(strings.TrimLeft(candidate, "•>*- "))
+	normalized := normalizeAIModelLabel(candidate)
+	if normalized == "" {
+		return ""
+	}
+	for _, model := range models {
+		id := stringValue(model["id"])
+		name := stringValue(model["name"])
+		shortID := id[strings.LastIndex(id, "/")+1:]
+		for _, label := range []string{id, shortID, name} {
+			normalizedLabel := normalizeAIModelLabel(label)
+			if normalizedLabel != "" && (normalized == normalizedLabel || strings.HasSuffix(normalized, normalizedLabel)) {
+				return id
+			}
+		}
+	}
+	// The status line can arrive before the model catalog is refreshed. Only
+	// synthesize a slug for recognizable model families; arbitrary prose from
+	// the terminal must never become a selectable model.
+	lower := strings.ToLower(candidate)
+	looksLikeModel := strings.HasPrefix(lower, "gpt-") || strings.HasPrefix(lower, "claude-") ||
+		strings.HasPrefix(lower, "gemini-") || strings.HasPrefix(lower, "o1") ||
+		strings.HasPrefix(lower, "o3") || strings.HasPrefix(lower, "o4")
+	slug := strings.ToLower(strings.Join(strings.Fields(candidate), "-"))
+	if looksLikeModel && aiModelIDPattern.MatchString(slug) {
+		return slug
+	}
+	return ""
+}
+
+// codexSelectionFromTerminalScreen reads the live status footer instead of
+// waiting for the next transcript turn. Codex updates this footer immediately
+// after /model, while turn_context is only appended when a request runs.
+func codexSelectionFromTerminalScreen(text string, models []map[string]any) (model, effort string) {
+	lines := strings.Split(text, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		line := strings.TrimSpace(lines[index])
+		if line == "" {
+			continue
+		}
+		if match := codexScreenModelChangedPattern.FindStringSubmatch(line); len(match) == 3 {
+			if choice := canonicalScreenModelID(match[1], models); choice != "" {
+				return choice, strings.ToLower(match[2])
+			}
+		}
+		prefix, _, ok := strings.Cut(line, " · ")
+		if !ok {
+			continue
+		}
+		if match := codexScreenSelectionPattern.FindStringSubmatch(prefix); len(match) == 3 {
+			if choice := canonicalScreenModelID(match[1], models); choice != "" {
+				return choice, strings.ToLower(match[2])
+			}
+		}
+	}
+	return "", ""
+}
+
 func stringList(value any) []string {
 	items, _ := value.([]string)
 	if items != nil {
@@ -320,27 +414,6 @@ func stringList(value any) []string {
 		}
 	}
 	return result
-}
-
-func codexConfigDefaults(client *sftp.Client, home string) (string, string) {
-	data, err := readAIFile(client, path.Join(home, ".codex/config.toml"), 256<<10)
-	if err != nil {
-		return "", ""
-	}
-	model, effort := "", ""
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			continue
-		}
-		if value, ok := strings.CutPrefix(line, "model ="); ok {
-			model = strings.Trim(strings.TrimSpace(value), "\"")
-		}
-		if value, ok := strings.CutPrefix(line, "model_reasoning_effort ="); ok {
-			effort = strings.Trim(strings.TrimSpace(value), "\"")
-		}
-	}
-	return model, effort
 }
 
 func claudeModelChoices(current string) []map[string]any {
@@ -684,22 +757,26 @@ func agyModelVariant(models []map[string]any, model, effort string) string {
 
 // agyModelChoices asks the CLI for its catalog. The command hits the network
 // for a fresh list, so the answer is cached per terminal for ten minutes.
-func agyModelChoices(ctx context.Context, client *ssh.Client, sessionID string) []map[string]any {
-	if cached, ok := agyModelCache.Load(sessionID); ok {
+func agyModelChoices(ctx context.Context, client *ssh.Client) []map[string]any {
+	cacheKey := aiModelCatalogCacheKey("agy", client, "")
+	stale := []map[string]any(nil)
+	if cached, ok := agyModelCache.Load(cacheKey); ok {
 		entry := cached.(agyModelCacheEntry)
 		if time.Since(entry.at) < 10*time.Minute && len(entry.models) > 0 {
 			return entry.models
 		}
+		stale = entry.models
 	}
 	out, err := runRemoteCommand(ctx, client, "bash -lc 'agy models 2>/dev/null'", nil)
 	if err != nil {
-		return nil
+		return stale
 	}
 	models := agyModelChoicesFromCatalog(out)
 	if len(models) > 0 {
-		agyModelCache.Store(sessionID, agyModelCacheEntry{at: time.Now(), models: models})
+		agyModelCache.Store(cacheKey, agyModelCacheEntry{at: time.Now(), models: models})
+		return models
 	}
-	return models
+	return stale
 }
 
 func effortFromAgyModel(model, fallback string) string {
@@ -767,7 +844,8 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 	}
 	directory, processRecord, resolveErr := a.resolveLiveAITranscript(ctx, live, client, sftpClient, lines, cli, directory, "")
 	pending := errors.Is(resolveErr, errAITranscriptPending)
-	if resolveErr != nil && !pending {
+	recordChoiceRequired := errors.Is(resolveErr, errAIRecordChoiceRequired)
+	if resolveErr != nil && !pending && !recordChoiceRequired {
 		writeError(w, http.StatusNotFound, "transcript_not_found", resolveErr.Error())
 		return
 	}
@@ -775,13 +853,17 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 		"cli": cli, "label": label, "modelSupported": true,
 		"effortSupported": true, "compactSupported": true,
 	}
+	if recordChoiceRequired {
+		result["recordSelectionRequired"] = true
+	}
 	home, homeErr := sftpClient.Getwd()
 	if homeErr != nil || home == "" {
 		home = "/root"
 	}
 	state := aiControlState{}
-	if !pending {
-		transcript := aiTranscriptPathForControls(ctx, sftpClient, cli, directory, meta.ID, processRecord, lines)
+	transcript := ""
+	if !pending && !recordChoiceRequired {
+		transcript = aiTranscriptPathForControls(ctx, sftpClient, cli, directory, meta.ID, processRecord, lines)
 		if transcript != "" {
 			if data, readErr := readAITail(sftpClient, transcript, aiControlsTailBytes); readErr == nil {
 				state = parseAIControlState(data, cli)
@@ -794,13 +876,7 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 	var efforts []string
 	switch cli {
 	case "codex":
-		models = codexModelChoices(ctx, client, sftpClient, home, meta.ID)
-		if model == "" {
-			if configModel, configEffort := codexConfigDefaults(sftpClient, home); configModel != "" {
-				model, effort = configModel, configEffort
-			}
-		}
-		efforts = codexModelEfforts(models, model)
+		models = codexModelChoices(ctx, client, sftpClient, home)
 	case "claude":
 		models = claudeModelChoices(model)
 		efforts = append([]string{}, aiEffortLevels...)
@@ -815,12 +891,38 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 			result["reason"] = state.effortReason
 		}
 	case "agy":
-		models = agyModelChoices(ctx, client, meta.ID)
+		models = agyModelChoices(ctx, client)
 		efforts = agyCatalogEfforts(models)
 		if model != "" {
 			effort = effortFromAgyModel(model, effort)
 			model = agyModelBase(model)
 		}
+	}
+	screenModel, screenEffort := "", ""
+	if cli == "codex" {
+		if screenSnapshot, screenErr := live.BridgeScreenSnapshot(ctx); screenErr == nil {
+			screenText := ""
+			if screenSnapshot.Capture != nil {
+				screenText = terminalPlainText(*screenSnapshot.Capture)
+			} else {
+				screenText = terminalPlainText(sessionbridge.RenderText(
+					screenSnapshot.Raw, screenSnapshot.Cols, screenSnapshot.Rows,
+					max(2, screenSnapshot.Rows),
+				))
+			}
+			screenModel, screenEffort = codexSelectionFromTerminalScreen(screenText, models)
+			if screenModel != "" {
+				model, effort = screenModel, screenEffort
+			}
+		}
+		efforts = codexModelEfforts(models, model)
+	}
+	if model == "" && !pending && !recordChoiceRequired {
+		// A user-level config is not proof of the model owned by this terminal.
+		result["reason"] = "尚未从当前会话记录或终端画面确认模型；不会使用全局或其他目录的默认值"
+	}
+	if recordChoiceRequired {
+		result["reason"] = "模型优先读取终端当前画面；同目录有多个 Codex 对话，查看上下文历史前请先选择具体记录"
 	}
 	window := state.window
 	if window == 0 {
@@ -843,8 +945,32 @@ func (a *API) sessionAIConversationControls(w http.ResponseWriter, r *http.Reque
 	}
 	result["model"], result["effort"], result["efforts"] = model, effort, efforts
 	result["models"], result["used"], result["window"] = models, state.used, window
+	modelSource := "unknown"
+	if screenModel != "" {
+		modelSource = "terminal_screen"
+	} else if state.model != "" {
+		modelSource = "session_transcript"
+	} else if pending {
+		modelSource = "pending"
+	}
+	result["sessionId"] = meta.ID
+	result["directory"] = directory
+	result["record"] = ""
+	if transcript != "" {
+		result["record"] = path.Base(transcript)
+	}
+	result["modelSource"] = modelSource
+	if cli == "agy" {
+		accountUsage, accountUsageErr := agyAccountUsage(ctx, client)
+		result["accountUsage"] = accountUsage
+		if accountUsageErr != nil {
+			result["accountUsageError"] = accountUsageErr.Error()
+		}
+	}
 	if pending {
 		result["reason"] = "这条会话还没有写入记录，发送第一条消息后即可读取模型与上下文"
+	} else if screenModel != "" && !recordChoiceRequired {
+		result["reason"] = "模型取自终端当前画面，切换后会立即同步，无需等待下一轮回复"
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -942,7 +1068,7 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 	}
 	sendModel := model
 	if cli == "agy" && action == "model" {
-		sendModel = agyModelVariant(agyModelChoices(ctx, client, meta.ID), model, effort)
+		sendModel = agyModelVariant(agyModelChoices(ctx, client), model, effort)
 	}
 	command := aiControlCommand(cli, action, sendModel, effort)
 	if command == "" {
@@ -977,6 +1103,7 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		result := claudeControlResult(command, action, model, effort, confirmedEffort)
+		addAIControlIdentity(result, meta.ID, directory, transcript)
 		status := http.StatusAccepted
 		if confirmedEffort != "" {
 			status = http.StatusOK
@@ -984,9 +1111,20 @@ func (a *API) sessionAIConversationControl(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, status, result)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	result := map[string]any{
 		"success": true, "command": command, "cli": cli, "model": model, "effort": effort,
-	})
+	}
+	addAIControlIdentity(result, meta.ID, directory, transcript)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func addAIControlIdentity(result map[string]any, sessionID, directory, transcript string) {
+	result["sessionId"] = sessionID
+	result["directory"] = directory
+	result["record"] = ""
+	if transcript != "" {
+		result["record"] = path.Base(transcript)
+	}
 }
 
 func claudeControlResult(command, action, model, effort, confirmedEffort string) map[string]any {

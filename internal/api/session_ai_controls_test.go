@@ -331,3 +331,50 @@ func TestEffortFromAgyModel(t *testing.T) {
 		t.Fatalf("fallback got %q", got)
 	}
 }
+
+func TestAIControlIdentityNeverExposesTranscriptPath(t *testing.T) {
+	result := map[string]any{}
+	addAIControlIdentity(result, "terminal-a", "/workspace/a", "/root/.codex/sessions/record-a.jsonl")
+	if result["sessionId"] != "terminal-a" || result["directory"] != "/workspace/a" || result["record"] != "record-a.jsonl" {
+		t.Fatalf("identity=%v", result)
+	}
+	addAIControlIdentity(result, "terminal-a", "/workspace/a", "")
+	if result["record"] != "" {
+		t.Fatalf("pending record=%v", result["record"])
+	}
+}
+
+func TestCodexLiveModelComesFromImmediateTerminalStatus(t *testing.T) {
+	models := []map[string]any{
+		{"id": "gpt-6-sol", "name": "GPT-6-Sol"},
+		{"id": "gpt-6.1-sol", "name": "GPT-6.1-Sol"},
+	}
+	cases := []struct {
+		name, screen, model, effort string
+	}{
+		{
+			name: "model change acknowledgement",
+			screen: "• Model changed to gpt-6.1-sol medium for this session only\n" +
+				"GPT-6.1-Sol medium fast · ~ · task",
+			model: "gpt-6.1-sol", effort: "medium",
+		},
+		{
+			name:   "live footer without command output",
+			screen: "old response\nGPT-6.1-Sol high fast · /workspace · waiting",
+			model:  "gpt-6.1-sol", effort: "high",
+		},
+		{
+			name:   "task prose cannot become a model",
+			screen: "Claude and Gemini were mentioned in the answer\n · status",
+			model:  "", effort: "",
+		},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			model, effort := codexSelectionFromTerminalScreen(item.screen, models)
+			if model != item.model || effort != item.effort {
+				t.Fatalf("model=%q effort=%q want %q/%q", model, effort, item.model, item.effort)
+			}
+		})
+	}
+}

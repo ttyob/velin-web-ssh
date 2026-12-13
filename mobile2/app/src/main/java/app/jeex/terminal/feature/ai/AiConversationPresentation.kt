@@ -27,6 +27,16 @@ internal fun recentAiActivityWindow(messages: List<AiMessage>, activities: List<
     }
 }
 
+/** Cached history can render while connecting, but its last model is not proof
+ * of the live CLI selection. Only expose that fallback after a live source has
+ * replaced or acknowledged the cached snapshot. */
+internal fun verifiedAiModelFallback(messages: List<AiMessage>, sourceVerified: Boolean): String {
+    if (!sourceVerified) return ""
+    return messages.lastOrNull {
+        it.role.equals("assistant", ignoreCase = true) && it.model.isNotBlank()
+    }?.model.orEmpty()
+}
+
 internal fun aiPreviousUserPrompt(messages: List<AiMessage>, messageId: String): String {
     val index = messages.indexOfFirst { it.id == messageId }
     if (index <= 0) return ""

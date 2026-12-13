@@ -64,7 +64,7 @@ git push origin android-v0.3.87
 
 也可以手动运行 `Build and publish Android client` 工作流，在 `version` 输入里填写 `0.3.87`。
 
-[android.yml](../.github/workflows/android.yml) 的步骤：checkout → JDK 17 → Android SDK（`platforms;android-35`、`build-tools;35.0.0`、`ndk;27.0.12077973`）→ 解析版本号 → 写入签名配置 → 单元测试 → `assembleRelease` → 改名并生成校验文件 → 发布 `android-v<版本>` Release。
+[android.yml](../.github/workflows/android.yml) 的步骤：checkout → JDK 17 → Android SDK（`platforms;android-35`、`build-tools;35.0.0`、`ndk;27.0.12077973`）→ 解析版本号 → 写入签名配置 → 单元测试 → Android lint → `assembleRelease` → 改名并生成校验文件 → 发布 `android-v<版本>` Release。
 
 发布后的资产：
 

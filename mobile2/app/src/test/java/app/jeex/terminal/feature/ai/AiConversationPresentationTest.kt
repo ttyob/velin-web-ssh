@@ -97,6 +97,16 @@ class AiConversationPresentationTest {
     }
 
     @Test
+    fun cachedMessageModelNeverBecomesTheCurrentModelBeforeLiveVerification() {
+        val messages = listOf(
+            AiMessage(id = "old", role = "assistant", content = "cached", model = "gpt-old"),
+            AiMessage(id = "live", role = "assistant", content = "live", model = "gpt-live"),
+        )
+        assertEquals("", verifiedAiModelFallback(messages, sourceVerified = false))
+        assertEquals("gpt-live", verifiedAiModelFallback(messages, sourceVerified = true))
+    }
+
+    @Test
     fun retryUsesThePromptBeforeTheSelectedAnswerRatherThanTheLatestTask() {
         val messages = listOf(
             AiMessage(id = "u1", role = "user", content = "first task"),

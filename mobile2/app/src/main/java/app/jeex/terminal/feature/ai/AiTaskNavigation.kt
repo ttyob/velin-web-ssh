@@ -50,6 +50,7 @@ object AiVisibleSession {
 /** Observable mirror of the foreground service for the settings screen and tab badges. */
 object AiMonitorState {
     val running = MutableStateFlow(false)
+    val connected = MutableStateFlow(false)
     val awaiting = MutableStateFlow(0)
     val activeRunning = MutableStateFlow(0)
     val sessionStates = MutableStateFlow<Map<String, String>>(emptyMap())

@@ -23,6 +23,7 @@ internal data class MonitorTask(
     val lastMessage: String = "",
     val lastSeconds: Long = 0L,
     val detail: String = "",
+    val turnSignature: String = "",
 )
 
 internal sealed interface AiTaskFrame {
@@ -53,6 +54,29 @@ internal fun parseAiTaskFrame(json: Json, text: String): AiTaskFrame? {
     }
 }
 
+internal data class AiTaskSnapshotAlert(val task: MonitorTask, val previous: String)
+
+/** Reconstruct transitions hidden by a reconnect snapshot. The first snapshot
+ * only reports sessions already waiting; later snapshots compare against the
+ * pre-disconnect states so a completion or disconnect is not silently lost. */
+internal fun aiTaskSnapshotAlerts(
+    previous: Map<String, MonitorTask>,
+    next: List<MonitorTask>,
+    firstSnapshot: Boolean,
+): List<AiTaskSnapshotAlert> = next.mapNotNull { task ->
+    val before = previous[task.id]?.state.orEmpty()
+    val beforeSignature = previous[task.id]?.turnSignature.orEmpty()
+    when {
+        task.state == "awaiting_input" -> AiTaskSnapshotAlert(task, before)
+        !firstSnapshot && before == "idle" && task.state == "idle" &&
+            task.turnSignature.isNotBlank() && task.turnSignature != beforeSignature ->
+            AiTaskSnapshotAlert(task, "running")
+        !firstSnapshot && before.isNotEmpty() && before != task.state &&
+            aiTaskAlert(task.state) != null -> AiTaskSnapshotAlert(task, before)
+        else -> null
+    }
+}
+
 internal fun monitorTaskFrom(obj: JsonObject): MonitorTask? {
     val id = obj["sessionID"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return null
     return MonitorTask(
@@ -67,6 +91,7 @@ internal fun monitorTaskFrom(obj: JsonObject): MonitorTask? {
         lastMessage = obj["lastMessage"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         lastSeconds = obj["lastTurnSeconds"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L,
         detail = obj["detail"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        turnSignature = obj["turnSignature"]?.jsonPrimitive?.contentOrNull.orEmpty(),
     )
 }
 
@@ -99,8 +124,13 @@ internal class AiTaskNotificationState {
         return true
     }
 
-    fun shouldPost(task: MonitorTask, appForeground: Boolean, visibleSessionId: String?): Boolean =
-        shouldNotifyAiTask(appForeground, visibleSessionId, muted[task.id], task) &&
+    fun shouldPost(
+        task: MonitorTask,
+        appForeground: Boolean,
+        visibleSessionId: String?,
+        preferences: AiTaskAlertPreferences = AiTaskAlertPreferences(),
+    ): Boolean =
+        shouldNotifyAiTask(appForeground, visibleSessionId, muted[task.id], task, preferences) &&
             posted[task.id] != content(task)
 
     fun markPosted(task: MonitorTask) {
@@ -111,6 +141,18 @@ internal class AiTaskNotificationState {
 }
 
 internal enum class AiTaskAlert { AWAITING, FINISHED, EXITED }
+
+internal data class AiTaskAlertPreferences(
+    val awaiting: Boolean = true,
+    val finished: Boolean = true,
+    val interrupted: Boolean = true,
+) {
+    fun allows(alert: AiTaskAlert): Boolean = when (alert) {
+        AiTaskAlert.AWAITING -> awaiting
+        AiTaskAlert.FINISHED -> finished
+        AiTaskAlert.EXITED -> interrupted
+    }
+}
 
 internal fun aiTaskAlert(state: String): AiTaskAlert? = when (state) {
     "awaiting_input" -> AiTaskAlert.AWAITING
@@ -129,8 +171,10 @@ internal fun shouldNotifyAiTask(
     visibleSessionId: String?,
     mutedState: String?,
     task: MonitorTask,
+    preferences: AiTaskAlertPreferences = AiTaskAlertPreferences(),
 ): Boolean {
-    if (aiTaskAlert(task.state) == null) return false
+    val alert = aiTaskAlert(task.state) ?: return false
+    if (!preferences.allows(alert)) return false
     if (mutedState == task.state) return false
     return !(appForeground && visibleSessionId == task.id)
 }

@@ -1,5 +1,10 @@
 package app.jeex.terminal.feature.terminal
 
+import app.jeex.terminal.feature.background.ResidentTerminalTarget
+import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
+import app.jeex.terminal.feature.pip.PictureInPictureTarget
+import app.jeex.terminal.feature.pip.hideInPictureInPicture
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
@@ -219,11 +225,21 @@ fun TerminalScreen(
 ) {
     // The terminal page is always dark; keep menus, dialogs and sheets on the
     // same scheme even when the app itself uses the light appearance.
+    val pip = LocalSessionPictureInPicture.current
+    val inPip = pip?.active == true
+    val rootView = LocalView.current
+    PictureInPictureTarget()
+    ResidentTerminalTarget()
     val sessionState = rememberSaveableStateHolder()
     key(session.id) {
         sessionState.SaveableStateProvider(session.id) {
             JeexTheme(darkTheme = true) {
-                TerminalScreenContent(api, session, onBack, onSwitchSession, onOpenFiles)
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize().hideInPictureInPicture(inPip)) {
+                        TerminalScreenContent(api, session, onBack, onSwitchSession, onOpenFiles)
+                    }
+                    if (inPip) TerminalSmallWindow(session.name, rootView)
+                }
             }
         }
     }
@@ -2202,6 +2218,14 @@ private fun TerminalMenuContent(
     onDisconnect: () -> Unit,
     onCloseSession: () -> Unit,
 ) {
+    val pip = LocalSessionPictureInPicture.current
+    if (pip?.supported == true) {
+        DropdownMenuItem(
+            text = { Text("进入小窗") },
+            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+            onClick = { onDismiss(); pip.enter() },
+        )
+    }
     DropdownMenuItem(
         text = { Text("粘贴到输入框") },
         leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
@@ -2513,4 +2537,51 @@ private fun terminalTypeface(context: Context): Typeface {
         cachedTerminalTypeface = built
         built
     }
+}
+
+
+// Keep PiP outside TerminalScreenContent: its large Compose method can exceed
+// the Android 10 debug dex verifier's register handling when more state is added.
+@Composable
+private fun TerminalSmallWindow(title: String, root: View) {
+    val palette = remember(root) {
+        val prefs = root.context.getSharedPreferences("jeex_terminal", Context.MODE_PRIVATE)
+        findTerminalPalette(prefs.getString("terminalPalette", "jeex") ?: "jeex")
+    }
+    var output by remember { mutableStateOf("") }
+    var connected by remember { mutableStateOf(false) }
+    LaunchedEffect(root) {
+        while (true) {
+            val emulator = findTerminalView(root)?.mEmulator
+            connected = emulator != null
+            if (emulator != null) {
+                val last = emulator.cursorRow
+                output = (last downTo 0).asSequence()
+                    .map { emulator.screen.getLineText(it).trimEnd() }
+                    .filter { line -> line.any { !it.isWhitespace() && it != '─' && it != '━' } }
+                    .take(3).toList().asReversed().joinToString("\n").takeLast(1400)
+            }
+            delay(250)
+        }
+    }
+    Surface(Modifier.fillMaxSize(), color = palette.bgColor) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(title.ifBlank { "终端" }, color = TerminalText,
+                fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (connected) "终端输出" else "正在连接", color = AccentSoft, fontSize = 10.sp, maxLines = 1)
+            Text(output.ifBlank { "等待终端输出…" }, color = TerminalText,
+                fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+private fun findTerminalView(view: View): TerminalView? {
+    if (view is TerminalView) return view
+    if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+            findTerminalView(view.getChildAt(index))?.let { return it }
+        }
+    }
+    return null
 }

@@ -1,5 +1,10 @@
 package app.jeex.terminal
 
+import app.jeex.terminal.feature.background.ResidentRuntime
+import android.content.res.Configuration
+import androidx.compose.runtime.SideEffect
+import app.jeex.terminal.feature.pip.SessionPictureInPicture
+import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
 import android.graphics.Color
 import android.content.Intent
 import android.os.Build
@@ -66,8 +71,11 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 
 class MainActivity : FragmentActivity() {
+    private lateinit var sessionPip: SessionPictureInPicture
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        sessionPip = SessionPictureInPicture(this)
         handleAiIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -113,6 +121,8 @@ class MainActivity : FragmentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
+            SideEffect { sessionPip.setUnlocked(!locked || !appLock.enabled) }
+
             val systemDark = isSystemInDarkTheme()
             val dark = when (themeMode) {
                 ThemeMode.Light -> false
@@ -120,7 +130,10 @@ class MainActivity : FragmentActivity() {
                 ThemeMode.System -> systemDark
             }
             JeexTheme(darkTheme = dark, palette = themePalette) {
-                CompositionLocalProvider(LocalAppBackground provides appBackground) {
+                CompositionLocalProvider(
+                    LocalAppBackground provides appBackground,
+                    LocalSessionPictureInPicture provides sessionPip,
+                ) {
                     Box(Modifier.fillMaxSize()) {
                         AppBackgroundLayer(state = appBackground)
                         JeexApp(
@@ -159,13 +172,33 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Keep the platform auto-enter policy, but also request PiP explicitly.
+        // Several OEM implementations ignore setAutoEnterEnabled on Android 12+
+        // even though enterPictureInPictureMode() remains supported.
+        sessionPip.enter(automatic = true)
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        sessionPip.onModeChanged(isInPictureInPictureMode)
+    }
+
+    override fun onDestroy() {
+        sessionPip.dispose()
+        super.onDestroy()
+    }
+
     override fun onStart() {
         super.onStart()
         AppVisibility.foreground = true
+        ResidentRuntime.changed()
     }
 
     override fun onStop() {
         AppVisibility.foreground = false
+        ResidentRuntime.changed()
         super.onStop()
     }
 

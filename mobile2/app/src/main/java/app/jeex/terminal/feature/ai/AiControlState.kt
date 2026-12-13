@@ -3,6 +3,91 @@ package app.jeex.terminal.feature.ai
 import app.jeex.terminal.core.model.AiControlResult
 import app.jeex.terminal.core.model.AiControls
 
+internal data class AiControlIdentity(
+    val sessionId: String = "",
+    val cli: String = "",
+    val directory: String = "",
+    val record: String = "",
+)
+
+internal fun AiControls.identity(): AiControlIdentity = AiControlIdentity(
+    sessionId = sessionId,
+    cli = cli,
+    directory = directory,
+    record = record,
+)
+
+internal fun AiControlResult.identity(): AiControlIdentity = AiControlIdentity(
+    sessionId = sessionId,
+    cli = cli,
+    directory = directory,
+    record = record,
+)
+
+private fun normalizedControlPath(value: String): String {
+    val trimmed = value.trim()
+    return if (trimmed == "/") "/" else trimmed.trimEnd('/')
+}
+
+private fun recordName(value: String): String = value.trim().substringAfterLast('/')
+
+/** Empty server fields are unknown, not evidence that the conversation is unchanged. */
+internal fun aiControlSourceChanged(
+    previousCLI: String,
+    previousDirectory: String,
+    previousRecord: String,
+    nextCLI: String,
+    nextDirectory: String,
+    nextRecord: String,
+): Boolean {
+    val cliChanged = nextCLI.isNotBlank() && previousCLI.isNotBlank() &&
+        !nextCLI.equals(previousCLI, ignoreCase = true)
+    val previousPath = normalizedControlPath(previousDirectory)
+    val nextPath = normalizedControlPath(nextDirectory)
+    val directoryChanged = nextPath.isNotEmpty() && previousPath.isNotEmpty() && nextPath != previousPath
+    val previousFile = recordName(previousRecord)
+    val nextFile = recordName(nextRecord)
+    val recordChanged = nextFile.isNotEmpty() && previousFile.isNotEmpty() && nextFile != previousFile
+    return cliChanged || directoryChanged || recordChanged
+}
+
+/**
+ * New servers include exact ownership on model responses. Empty fields keep
+ * compatibility with older servers, while any supplied field must match the
+ * conversation that made the request. This prevents a delayed response from
+ * one terminal or directory being painted into another conversation.
+ */
+internal fun aiControlIdentityMismatch(
+    actual: AiControlIdentity,
+    expected: AiControlIdentity,
+): String? {
+    val actualSession = actual.sessionId.trim()
+    if (actualSession.isNotEmpty() && expected.sessionId.isNotBlank() &&
+        actualSession != expected.sessionId
+    ) {
+        return "模型信息属于其他终端会话，已忽略旧结果"
+    }
+    val actualCLI = actual.cli.trim()
+    if (actualCLI.isNotEmpty() && expected.cli.isNotBlank() &&
+        !actualCLI.equals(expected.cli.trim(), ignoreCase = true)
+    ) {
+        return "模型信息对应的 AI CLI 已变化，正在重新读取"
+    }
+    val actualDirectory = normalizedControlPath(actual.directory)
+    val expectedDirectory = normalizedControlPath(expected.directory)
+    if (actualDirectory.isNotEmpty() && expectedDirectory.isNotEmpty() &&
+        actualDirectory != expectedDirectory
+    ) {
+        return "模型信息对应的目录已变化，正在重新读取"
+    }
+    val actualRecord = recordName(actual.record)
+    val expectedRecord = recordName(expected.record)
+    if (actualRecord.isNotEmpty() && expectedRecord.isNotEmpty() && actualRecord != expectedRecord) {
+        return "模型信息对应的对话记录已变化，正在重新读取"
+    }
+    return null
+}
+
 // Older non-Claude servers only supplied success. Claude must provide an
 // explicit acknowledgement; its old success response merely echoed input.
 internal fun aiControlConfirmed(result: AiControlResult): Boolean =

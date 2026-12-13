@@ -169,6 +169,31 @@ data class AiSessionUsage(
 )
 
 @Serializable
+data class AiAccountUsage(
+    val description: String = "",
+    val groups: List<AiAccountUsageGroup> = emptyList(),
+    val fetchedAt: String = "",
+)
+
+@Serializable
+data class AiAccountUsageGroup(
+    val name: String = "",
+    val description: String = "",
+    val buckets: List<AiAccountUsageBucket> = emptyList(),
+)
+
+@Serializable
+data class AiAccountUsageBucket(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val window: String = "",
+    val remainingFraction: Double = 0.0,
+    val disabled: Boolean = false,
+    val resetTime: String = "",
+)
+
+@Serializable
 data class AiStream(
     val changed: Boolean = false,
     val pending: Boolean = false,
@@ -214,6 +239,7 @@ data class AiModelChoice(
 
 @Serializable
 data class AiControls(
+    val sessionId: String = "",
     val cli: String = "",
     val label: String = "",
     val model: String = "",
@@ -229,11 +255,17 @@ data class AiControls(
     val effortSource: String = "",
     val effortConfirmed: Boolean = false,
     val effectiveEffortConfirmed: Boolean = false,
+    val directory: String = "",
+    val record: String = "",
+    val modelSource: String = "",
+    val accountUsage: AiAccountUsage? = null,
+    val accountUsageError: String = "",
 )
 
 @Serializable
 data class AiControlResult(
     val success: Boolean = false,
+    val sessionId: String = "",
     val command: String = "",
     val cli: String = "",
     val model: String = "",
@@ -246,6 +278,8 @@ data class AiControlResult(
     val reason: String = "",
     val effectiveEffortConfirmed: Boolean = false,
     val confirmationSource: String = "",
+    val directory: String = "",
+    val record: String = "",
 )
 
 @Serializable

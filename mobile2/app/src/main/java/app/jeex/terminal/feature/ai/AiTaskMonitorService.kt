@@ -1,8 +1,13 @@
 package app.jeex.terminal.feature.ai
 
+import android.annotation.SuppressLint
+import app.jeex.terminal.feature.background.ResidentConfig
+import app.jeex.terminal.feature.background.ResidentRuntime
+import app.jeex.terminal.feature.background.ResidentPower
+import app.jeex.terminal.feature.background.RootResidentManager
+import app.jeex.terminal.feature.background.needsResidentPower
+import app.jeex.terminal.feature.background.shouldStopIdleMonitor
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -34,8 +39,9 @@ import okhttp3.WebSocketListener
  * infrastructure, so a persistent notification is the price of learning that
  * Codex or Claude is waiting for approval.
  *
- * It stops itself after 30 minutes without a running task or a transition, and
- * never starts unless the user flipped the switch in Settings.
+ * Ordinary mode stops after 30 idle minutes. User-enabled resident mode keeps
+ * this foreground service alive and protects active background terminal/task
+ * connections. An optional authorised root guard restores only this service.
  */
 class AiTaskMonitorService : Service() {
 
@@ -45,9 +51,8 @@ class AiTaskMonitorService : Service() {
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
         private const val EXTRA_SESSION = "sessionID"
         private const val EXTRA_STATE = "state"
+        private const val EXTRA_ALERT = "alert"
 
-        private const val SERVICE_CHANNEL = "ai_task_monitor"
-        private const val ALERT_CHANNEL = "ai_task_alerts"
         private const val SERVICE_NOTIFICATION_ID = 8401
         private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
         private const val IDLE_TICK = 60_000L
@@ -59,33 +64,50 @@ class AiTaskMonitorService : Service() {
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure {
                     AuthStore(context).aiMonitorEnabled = false
+                    RootResidentManager.clearMarker(context)
+                    RootResidentManager.reconcile(context)
                     AiMonitorState.error.value = it.message ?: "无法启动后台监控"
                 }
         }
 
+        // Recreate so Android switches dataSync <-> specialUse instead of accumulating FGS types.
+        fun reconfigure(context: Context) {
+            if (!AuthStore(context).aiMonitorEnabled) return
+            context.stopService(Intent(context, AiTaskMonitorService::class.java))
+            start(context)
+        }
+
         fun stop(context: Context) {
             AuthStore(context).aiMonitorEnabled = false
+            RootResidentManager.clearMarker(context)
+            RootResidentManager.reconcile(context)
             AiMonitorState.error.value = null
             context.stopService(Intent(context, AiTaskMonitorService::class.java))
             AiMonitorState.running.value = false
+            AiMonitorState.connected.value = false
             AiMonitorState.clearStates()
         }
+
+        fun sendTestNotifications(context: Context): Result<Unit> = sendAiTestNotifications(context)
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val tasks = mutableMapOf<String, MonitorTask>()
     private val notificationState = AiTaskNotificationState()
-    private val postedAlerts = mutableSetOf<String>()
+    private val postedAlerts = mutableMapOf<String, MutableSet<AiTaskAlert>>()
     private var lastServiceText: String? = null
     private val api: JeexApi by lazy { JeexApi(AuthStore(this)) }
 
+    private val residentPower by lazy { ResidentPower(this) }
+    private val refreshResident = { refreshResidentPower() }
     private var socket: WebSocket? = null
     private var connecting = false
     private var stopping = false
     private var attempt = 0
     private var lastEventAt = 0L
     private var backgroundSince = 0L
+    private var receivedTaskSnapshot = false
 
     private val reconnectRunnable = Runnable {
         if (!stopping) connect()
@@ -97,6 +119,8 @@ class AiTaskMonitorService : Service() {
     private val idleRunnable = object : Runnable {
         override fun run() {
             if (stopping) return
+            RootResidentManager.heartbeat(this@AiTaskMonitorService)
+            refreshResidentPower()
             val now = SystemClock.elapsedRealtime()
             if (AppVisibility.foreground) {
                 backgroundSince = 0L
@@ -108,7 +132,7 @@ class AiTaskMonitorService : Service() {
                     it.state == "running" || it.state == "awaiting_input" || it.state == "pending"
                 }
                 val anchor = maxOf(backgroundSince, lastEventAt)
-                if (!active && now - anchor >= BACKGROUND_IDLE_LIMIT) {
+                if (shouldStopIdleMonitor(ResidentConfig.enabled(this@AiTaskMonitorService), active, now - anchor, BACKGROUND_IDLE_LIMIT)) {
                     AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
                     AiMonitorState.error.value = "后台 30 分钟没有任务活动，监控已自动停止"
                     shutdown()
@@ -125,14 +149,28 @@ class AiTaskMonitorService : Service() {
         AiMonitorState.running.value = true
         AiMonitorState.error.value = null
         lastEventAt = SystemClock.elapsedRealtime()
-        createChannels()
+        ensureAiNotificationChannels(this)
         if (!startForegroundCompat(serviceNotification("正在连接服务器…"))) {
             AiMonitorState.error.value = "系统不允许后台监控，请检查通知权限"
             AuthStore(this).aiMonitorEnabled = false
             shutdown()
             return
         }
+        if (!aiNotificationsPermissionGranted(this)) {
+            AiMonitorState.error.value = "通知权限或应用通知总开关未开启，后台提醒无法显示"
+            AuthStore(this).aiMonitorEnabled = false
+            shutdown()
+            return
+        }
+        ResidentRuntime.onChange = refreshResident
         handler.postDelayed(idleRunnable, IDLE_TICK)
+    }
+
+    private fun refreshResidentPower() {
+        residentPower.update(needsResidentPower(
+            ResidentConfig.enabled(this), AppVisibility.foreground, ResidentRuntime.hasTerminal,
+            tasks.values.any { it.state == "running" || it.state == "awaiting_input" || it.state == "pending" },
+        ))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -155,6 +193,9 @@ class AiTaskMonitorService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        RootResidentManager.reconcile(this)
+        RootResidentManager.heartbeat(this)
+        refreshResidentPower()
         connect()
         return START_STICKY
     }
@@ -167,7 +208,10 @@ class AiTaskMonitorService : Service() {
         socket?.close(1000, "service stopped")
         socket = null
         AiMonitorState.running.value = false
-        cancelAlerts()
+        AiMonitorState.connected.value = false
+        if (ResidentRuntime.onChange === refreshResident) ResidentRuntime.onChange = null
+        residentPower.close()
+        ResidentConfig.heartbeat(this).delete()
         NotificationManagerCompat.from(this).cancel(SERVICE_NOTIFICATION_ID)
         super.onDestroy()
     }
@@ -183,11 +227,17 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun shutdown() {
+        if (!AuthStore(this).aiMonitorEnabled || !AuthStore(this).loggedIn) {
+            RootResidentManager.clearMarker(this)
+            RootResidentManager.reconcile(this)
+        }
+        residentPower.close()
         stopping = true
         handler.removeCallbacksAndMessages(null)
         socket?.close(1000, "service stopped")
         socket = null
         AiMonitorState.running.value = false
+        AiMonitorState.connected.value = false
         AiMonitorState.clearStates()
         cancelAlerts()
         NotificationManagerCompat.from(this).cancel(SERVICE_NOTIFICATION_ID)
@@ -197,36 +247,33 @@ class AiTaskMonitorService : Service() {
 
     private fun cancelAlerts() {
         val manager = NotificationManagerCompat.from(this)
-        postedAlerts.forEach { manager.cancel(it, 0) }
+        postedAlerts.forEach { (sessionId, alerts) ->
+            alerts.forEach { manager.cancel(aiTaskNotificationTag(sessionId, it), 0) }
+        }
         postedAlerts.clear()
     }
 
     private fun cancelAlert(id: String) {
-        if (postedAlerts.remove(id)) NotificationManagerCompat.from(this).cancel(id, 0)
+        val alerts = postedAlerts.remove(id) ?: return
+        val manager = NotificationManagerCompat.from(this)
+        alerts.forEach { manager.cancel(aiTaskNotificationTag(id, it), 0) }
     }
 
-    private fun createChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(SERVICE_CHANNEL, "AI 后台监控", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "保持与服务器的任务状态连接"
-                setShowBadge(false)
-            },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(ALERT_CHANNEL, "AI 任务提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Codex、Claude 或 agy 等待确认或完成任务"
-                enableVibration(true)
-            },
+    private fun alertPreferences(): AiTaskAlertPreferences {
+        val auth = AuthStore(this)
+        return AiTaskAlertPreferences(
+            awaiting = auth.aiNotifyAwaiting,
+            finished = auth.aiNotifyFinished,
+            interrupted = auth.aiNotifyInterrupted,
         )
     }
 
     private fun startForegroundCompat(notification: Notification): Boolean {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        } else {
-            0
+        val type = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && ResidentConfig.enabled(this) ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
         }
         return runCatching {
             ServiceCompat.startForeground(this, SERVICE_NOTIFICATION_ID, notification, type)
@@ -248,9 +295,9 @@ class AiTaskMonitorService : Service() {
             Intent(this, AiTaskMonitorService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, SERVICE_CHANNEL)
+        return NotificationCompat.Builder(this, AI_TASK_MONITOR_CHANNEL)
             .setSmallIcon(R.drawable.ic_ai_task)
-            .setContentTitle("AI 后台监控")
+            .setContentTitle(if (ResidentConfig.enabled(this)) "Jeex 后台常驻" else "AI 后台监控")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -263,6 +310,7 @@ class AiTaskMonitorService : Service() {
             .build()
     }
 
+    @SuppressLint("MissingPermission")
     private fun updateServiceNotification(text: String) {
         if (stopping || text == lastServiceText) return
         runCatching {
@@ -273,6 +321,7 @@ class AiTaskMonitorService : Service() {
 
     private fun connect() {
         if (stopping || connecting || socket != null) return
+        AiMonitorState.connected.value = false
         val auth = AuthStore(this)
         if (!auth.aiMonitorEnabled) {
             shutdown()
@@ -290,6 +339,7 @@ class AiTaskMonitorService : Service() {
                     socket = webSocket
                     connecting = false
                     attempt = 0
+                    AiMonitorState.connected.value = true
                     AiMonitorState.error.value = null
                     updateServiceNotification("已连接，等待任务状态")
                 }
@@ -304,6 +354,7 @@ class AiTaskMonitorService : Service() {
                     if (socket !== webSocket) return@post
                     socket = null
                     connecting = false
+                    AiMonitorState.connected.value = false
                     if (stopping) return@post
                     if (response?.code == 401 || response?.code == 403) {
                         AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
@@ -324,6 +375,7 @@ class AiTaskMonitorService : Service() {
                     if (socket !== webSocket) return@post
                     socket = null
                     connecting = false
+                    AiMonitorState.connected.value = false
                     if (!stopping) scheduleReconnect()
                 }
             }
@@ -352,7 +404,8 @@ class AiTaskMonitorService : Service() {
         when (val frame = parseAiTaskFrame(json, text)) {
             is AiTaskFrame.Snapshot -> {
                 val next = frame.tasks.associateBy { it.id }
-                postedAlerts.toList().filter { id ->
+                val alerts = aiTaskSnapshotAlerts(tasks, frame.tasks, firstSnapshot = !receivedTaskSnapshot)
+                postedAlerts.keys.toList().filter { id ->
                     val task = next[id]
                     task == null || tasks[id]?.state != task.state || aiTaskAlert(task.state) == null
                 }.forEach { cancelAlert(it) }
@@ -362,11 +415,9 @@ class AiTaskMonitorService : Service() {
                 tasks.clear()
                 tasks.putAll(next)
                 tasks.values.forEach { notificationState.observe(it) }
+                receivedTaskSnapshot = true
                 updateServiceNotification(serviceText())
-                // A task already waiting when the monitor starts is still worth
-                // one alert; old completions are not.
-                tasks.values.filter { it.state == "awaiting_input" }
-                    .forEach { notifyAlert(it) }
+                alerts.forEach { handleTransition(it.task, it.previous) }
             }
             is AiTaskFrame.Update -> {
                 val task = frame.task
@@ -386,21 +437,28 @@ class AiTaskMonitorService : Service() {
     private fun handleTransition(task: MonitorTask, previous: String) {
         if (aiTaskAlert(task.state) == null) return
         if (previous == task.state) {
-            // Same state with a new approval prompt: refresh silently rather
-            // than buzzing twice for one question.
+            // Content fingerprints suppress identical prompts, while a changed
+            // approval title is a new question and should alert again.
             if (task.state == "awaiting_input") notifyAlert(task)
             return
         }
         notifyAlert(task)
     }
 
+    @SuppressLint("MissingPermission")
     private fun notifyAlert(task: MonitorTask) {
+        val alert = aiTaskAlert(task.state) ?: return
         val allowed = notificationState.shouldPost(
             task = task,
             appForeground = AppVisibility.foreground,
             visibleSessionId = AiVisibleSession.sessionId,
+            preferences = alertPreferences(),
         )
         if (!allowed) return
+        if (!aiTaskAlertChannelEnabled(this, alert)) {
+            AiMonitorState.error.value = "通知权限或对应提醒渠道已被系统关闭"
+            return
+        }
         val title = aiTaskAlertTitle(task)
         val body = aiTaskAlertBody(task)
         val open = PendingIntent.getActivity(
@@ -419,37 +477,55 @@ class AiTaskMonitorService : Service() {
                 .setData(taskIntentUri(task.id, "mute/${task.state}"))
                 .setAction(ACTION_MUTE)
                 .putExtra(EXTRA_SESSION, task.id)
-                .putExtra(EXTRA_STATE, task.state),
+                .putExtra(EXTRA_STATE, task.state)
+                .putExtra(EXTRA_ALERT, alert.name),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val where = listOf(task.name, task.hostName).filter { it.isNotBlank() }.joinToString(" · ")
-        val notification = NotificationCompat.Builder(this, ALERT_CHANNEL)
+        val notification = NotificationCompat.Builder(this, aiTaskAlertChannel(alert))
             .setSmallIcon(R.drawable.ic_ai_task)
             .setContentTitle(title)
             .setContentText(body.lineSequence().filter { it.isNotBlank() }.joinToString(" · "))
             .setStyle(NotificationCompat.BigTextStyle().bigText(body.ifBlank { where }))
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setGroup(AI_TASK_ALERT_GROUP)
             .addAction(0, "打开会话", open)
             .addAction(0, "静音本次", mute)
             .build()
         runCatching {
-            NotificationManagerCompat.from(this).notify(task.id, 0, notification)
-            postedAlerts.add(task.id)
+            val tag = aiTaskNotificationTag(task.id, alert)
+            NotificationManagerCompat.from(this).notify(tag, 0, notification)
+            postedAlerts.getOrPut(task.id) { mutableSetOf() }.add(alert)
             notificationState.markPosted(task)
+            AiMonitorState.error.value = null
+        }.onFailure {
+            AiMonitorState.error.value = it.message ?: "发送 AI 任务提醒失败"
         }
     }
 
     private fun muteTask(intent: Intent) {
         val id = intent.getStringExtra(EXTRA_SESSION) ?: return
         val state = intent.getStringExtra(EXTRA_STATE) ?: return
-        if (notificationState.mute(id, state)) cancelAlert(id)
+        if (!notificationState.mute(id, state)) return
+        val alert = intent.getStringExtra(EXTRA_ALERT)?.let { name ->
+            runCatching { AiTaskAlert.valueOf(name) }.getOrNull()
+        }
+        if (alert == null) {
+            cancelAlert(id)
+            return
+        }
+        NotificationManagerCompat.from(this).cancel(aiTaskNotificationTag(id, alert), 0)
+        postedAlerts[id]?.remove(alert)
+        if (postedAlerts[id].isNullOrEmpty()) postedAlerts.remove(id)
     }
 
     private fun serviceText(): String {
+        refreshResidentPower()
         val stateMap = tasks.mapValues { it.value.state }
         AiMonitorState.updateStates(stateMap)
         val awaiting = stateMap.values.count { it == "awaiting_input" }

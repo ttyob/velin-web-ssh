@@ -78,6 +78,9 @@ jobs:
       - name: Run unit tests
         working-directory: mobile2
         run: ./gradlew :app:testDebugUnitTest --no-daemon --console=plain
+      - name: Run Android lint
+        working-directory: mobile2
+        run: ./gradlew :app:lintDebug --no-daemon --console=plain
       - name: Build release APK
         working-directory: mobile2
         env:

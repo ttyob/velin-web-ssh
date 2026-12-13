@@ -1,11 +1,16 @@
 package app.jeex.terminal.feature.settings
 
+import app.jeex.terminal.feature.background.ResidentSettingsSection
+import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
+import app.jeex.terminal.feature.pip.autoPictureInPicture
+import app.jeex.terminal.feature.pip.saveAutoPictureInPicture
 import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -110,6 +115,7 @@ import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.feature.ai.AiMonitorState
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
+import app.jeex.terminal.feature.ai.aiNotificationsPermissionGranted
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.RelockPolicy
 import app.jeex.terminal.feature.security.canUseSystemAuth
@@ -143,7 +149,8 @@ private enum class SettingsPage(val title: String) {
     Appearance("外观与主题"),
     Background("应用背景图"),
     Terminal("终端显示"),
-    Monitor("AI 后台监控"),
+    Monitor("后台运行"),
+    SmallWindow("会话小窗"),
     Security("启动安全校验"),
     Update("客户端更新"),
     ServerUpdate("服务端更新"),
@@ -151,9 +158,7 @@ private enum class SettingsPage(val title: String) {
 }
 
 private fun notificationsAllowed(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-    return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
+    return aiNotificationsPermissionGranted(context)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -195,11 +200,18 @@ fun SettingsScreen(
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     val scope = rememberCoroutineScope()
     val monitorRunning by AiMonitorState.running.collectAsState()
+    val monitorConnected by AiMonitorState.connected.collectAsState()
     val monitorAwaiting by AiMonitorState.awaiting.collectAsState()
     val monitorError by AiMonitorState.error.collectAsState()
     // running is process-local and is false while a killed foreground service
     // is being recreated. The switch must reflect the persisted user choice.
+    var autoPip by remember { mutableStateOf(autoPictureInPicture(context)) }
+    val pipController = LocalSessionPictureInPicture.current
+    val pipSupported = pipController?.supported == true
     var monitorEnabled by remember { mutableStateOf(auth.aiMonitorEnabled) }
+    var notifyAwaiting by remember { mutableStateOf(auth.aiNotifyAwaiting) }
+    var notifyFinished by remember { mutableStateOf(auth.aiNotifyFinished) }
+    var notifyInterrupted by remember { mutableStateOf(auth.aiNotifyInterrupted) }
     var notificationsGranted by remember { mutableStateOf(notificationsAllowed(context)) }
     var pendingMonitorEnable by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
@@ -224,6 +236,7 @@ fun SettingsScreen(
     }
 
     fun startMonitor() {
+        notificationsGranted = notificationsAllowed(context)
         if (!notificationsGranted) {
             pendingMonitorEnable = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -467,9 +480,17 @@ fun SettingsScreen(
                         )
                         InsetRowDivider()
                         SettingsListRow(
+                            icon = Icons.Rounded.Terminal,
+                            iconBg = Color(0xFF0EA5E9),
+                            title = "会话小窗",
+                            value = if (autoPip) "自动进入" else "手动进入",
+                            onClick = { page = SettingsPage.SmallWindow },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
                             icon = Icons.Rounded.NotificationsActive,
                             iconBg = Color(0xFF8B5CF6),
-                            title = "AI 后台监控",
+                            title = "后台运行",
                             value = if (monitorRunning) "已开启" else "未开启",
                             onClick = { page = SettingsPage.Monitor },
                         )
@@ -851,10 +872,73 @@ fun SettingsScreen(
                     }
                 }
 
+                SettingsPage.SmallWindow -> {
+                    GroupedSection(
+                        header = "画中画",
+                        footer = "在终端或 AI 对话中，按 Home 或切换应用时自动进入小窗。小窗用于查看输出，展开小窗可返回完整页面；返回键仍正常返回。也可从会话菜单手动进入。",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("切到后台自动小窗", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    if (pipSupported) "仅对当前终端或 AI 对话生效，默认关闭" else "当前设备不支持画中画",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = autoPip,
+                                enabled = pipSupported,
+                                onCheckedChange = { autoPip = it; saveAutoPictureInPicture(context, it) },
+                            )
+                        }
+                        if (!pipController?.lastError.isNullOrBlank()) {
+                            InsetRowDivider()
+                            Text(
+                                text = pipController.lastError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                        if (pipSupported) {
+                            InsetRowDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "Android 或厂商系统可能单独关闭本应用的画中画权限",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    val intent = Intent(
+                                        "android.settings.PICTURE_IN_PICTURE_SETTINGS",
+                                        Uri.parse("package:${context.packageName}"),
+                                    )
+                                    runCatching { context.startActivity(intent) }.onFailure {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ),
+                                        )
+                                    }
+                                }) { Text("系统设置") }
+                            }
+                        }
+                    }
+                }
+
                 SettingsPage.Monitor -> {
                     GroupedSection(
                         header = "后台任务提醒",
-                        footer = "开启后通知栏会常驻一条监控通知；锁屏或切到后台仍会收到等待确认、完成和中断提醒。默认关闭，应用在后台 30 分钟没有任务活动会自动停止。",
+                        footer = "开启后通知栏会常驻一条监控通知；锁屏或切到后台仍会收到等待确认、完成和中断提醒。默认关闭；未开启下方持续后台运行时，闲置 30 分钟会自动停止。",
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -883,7 +967,8 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     when {
-                                        monitorRunning -> "已连接任务中心"
+                                        monitorConnected -> "已连接任务中心"
+                                        monitorRunning -> "连接中断，正在重试…"
                                         monitorEnabled -> "正在恢复后台连接…"
                                         else -> "默认关闭，按需开启"
                                     },
@@ -924,6 +1009,46 @@ fun SettingsScreen(
                         }
                     }
 
+                    GroupedSection(
+                        header = "提醒类型",
+                        footer = "三类提醒使用独立通知渠道。关闭某一类不会停止后台 WebSocket，也不会影响其他提醒。",
+                    ) {
+                        AiNotificationPreferenceRow(
+                            title = "等待确认",
+                            description = "AI 请求命令、文件修改或其他批准时提醒",
+                            checked = notifyAwaiting,
+                            onCheckedChange = {
+                                notifyAwaiting = it
+                                auth.aiNotifyAwaiting = it
+                            },
+                        )
+                        InsetRowDivider()
+                        AiNotificationPreferenceRow(
+                            title = "任务完成",
+                            description = "任务从执行中变为空闲时提醒",
+                            checked = notifyFinished,
+                            onCheckedChange = {
+                                notifyFinished = it
+                                auth.aiNotifyFinished = it
+                            },
+                        )
+                        InsetRowDivider()
+                        AiNotificationPreferenceRow(
+                            title = "中断和退出",
+                            description = "CLI 退出、终端断开或会话不可用时提醒",
+                            checked = notifyInterrupted,
+                            onCheckedChange = {
+                                notifyInterrupted = it
+                                auth.aiNotifyInterrupted = it
+                            },
+                        )
+                    }
+
+                    ResidentSettingsSection(auth = auth, onMonitorEnabled = {
+                        monitorEnabled = true
+                        notificationsGranted = notificationsAllowed(context)
+                    })
+
                     monitorError?.takeIf { it.isNotBlank() }?.let { message ->
                         GroupedSection(header = "状态") {
                             Row(
@@ -962,7 +1087,17 @@ fun SettingsScreen(
                             if (!notificationsGranted) {
                                 TextButton(
                                     onClick = {
-                                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                            PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                            )
+                                        }
                                     },
                                 ) { Text("去授权") }
                             } else {
@@ -973,6 +1108,33 @@ fun SettingsScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
+                        }
+                        InsetRowDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("测试提醒", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "发送等待确认、任务完成和中断三条通知，检查声音、振动和锁屏显示",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = {
+                                AiTaskMonitorService.sendTestNotifications(context)
+                                    .onSuccess {
+                                        Toast.makeText(context, "三类测试提醒已发送", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure {
+                                        Toast.makeText(
+                                            context,
+                                            it.message ?: "发送测试提醒失败",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            }) { Text("发送") }
                         }
                     }
                 }
@@ -1541,6 +1703,29 @@ private fun AppPinDialog(
             }
         },
     )
+}
+
+@Composable
+private fun AiNotificationPreferenceRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                description,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
 }
 
 @Composable

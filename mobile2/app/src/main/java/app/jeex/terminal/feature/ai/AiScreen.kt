@@ -1,5 +1,9 @@
 package app.jeex.terminal.feature.ai
 
+import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
+import app.jeex.terminal.feature.pip.PictureInPictureTarget
+import app.jeex.terminal.feature.pip.hideInPictureInPicture
+
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.combinedClickable
@@ -218,6 +222,8 @@ fun AiScreen(
     openSessionId: String? = null,
     onOpenSessionConsumed: (() -> Unit)? = null,
 ) {
+    val pip = LocalSessionPictureInPicture.current
+    val inPip = pip?.active == true
     val context = LocalContext.current
     val density = LocalDensity.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
@@ -242,6 +248,7 @@ fun AiScreen(
     var restorePending by remember {
         mutableStateOf(currentId.isNotBlank() && openSession == null && openSessionId.isNullOrBlank())
     }
+    PictureInPictureTarget(enabled = active && !showSessions && currentId.isNotBlank())
     val sessionListState = rememberLazyListState()
     val bindings = remember(sessions, hosts, tasks, probes, preferences, currentId) {
         discoveredAiSessions(sessions, hosts, tasks, probes, preferences, currentId)
@@ -446,7 +453,7 @@ fun AiScreen(
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column {
+            if (!inPip) Column {
                 Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                 if (showSessions) {
                     SessionListTopBar(
@@ -636,6 +643,7 @@ private fun ConversationTopBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val pip = LocalSessionPictureInPicture.current
     TopAppBar(
         modifier = modifier,
         windowInsets = WindowInsets(0, 0, 0, 0),
@@ -738,6 +746,13 @@ private fun ConversationTopBar(
                         )
                     }
                     HorizontalDivider()
+                    if (pip?.supported == true) {
+                        DropdownMenuItem(
+                            text = { Text("进入小窗") },
+                            leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                            onClick = { onSwitchOpen(false); pip.enter() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("全部会话 / 收藏与置顶") },
                         leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
@@ -869,6 +884,7 @@ private class AiConversationState(initialInfo: AiInfo) {
     var controlsError by mutableStateOf<String?>(null)
     var controlsAt by mutableStateOf(0L)
     var controlBusy by mutableStateOf("")
+    var controlsEpoch by mutableIntStateOf(0)
     // Codex / agy re-log their model on the next turn. Keep their accepted
     // selection until that record catches up; Claude requires a CLI acknowledgement.
     var appliedModel by mutableStateOf("")
@@ -889,6 +905,18 @@ private class AiConversationState(initialInfo: AiInfo) {
     var recordChoiceNeeded by mutableStateOf(false)
     var recordChoicePrompted by mutableStateOf(false)
     var recordRefreshKey by mutableStateOf(0)
+
+    fun invalidateControls() {
+        controlsEpoch += 1
+        controls = null
+        controlsLoading = false
+        controlsError = null
+        controlsAt = 0L
+        controlBusy = ""
+        appliedModel = ""
+        appliedEffort = ""
+        appliedAt = 0L
+    }
 }
 
 @Composable
@@ -1058,7 +1086,13 @@ private fun AiConversationState.ConversationContent(
                 if (!initialSnapshotSeen && messages.isEmpty()) {
                     Snapshot.withMutableSnapshot {
                         cachedPosition = snapshot
-                        info = info?.copy(cli = snapshot.cli, label = snapshot.label, directory = snapshot.directory)
+                        // Cached history is display-only. Never replace a fresh
+                        // probe with the previous record's CLI or directory.
+                        info = info?.copy(
+                            cli = info?.cli.orEmpty().ifBlank { snapshot.cli },
+                            label = info?.label.orEmpty().ifBlank { snapshot.label },
+                            directory = info?.directory.orEmpty().ifBlank { snapshot.directory },
+                        )
                         messages = snapshot.messages
                         activities = snapshot.activities
                         turnState = snapshot.turnState
@@ -1151,6 +1185,17 @@ private fun AiConversationState.ConversationContent(
         val wasScrolling = listState.isScrollInProgress
         Snapshot.withMutableSnapshot {
             if (history.cursorInvalidated && !nextHistory.cursorInvalidated) historyError = null
+            val previousInfo = info
+            val modelSourceChanged = batch.sourceChanged ||
+                aiControlSourceChanged(
+                    previousCLI = previousInfo?.cli.orEmpty(),
+                    previousDirectory = previousInfo?.directory.orEmpty(),
+                    previousRecord = record,
+                    nextCLI = stream.cli,
+                    nextDirectory = stream.directory,
+                    nextRecord = stream.record,
+                )
+            if (modelSourceChanged) invalidateControls()
             if (reset) {
                 after = ""
                 historyError = null
@@ -1337,6 +1382,16 @@ private fun AiConversationState.ConversationContent(
                 override fun onStatus(nextInfo: AiInfo) {
                     scope.launch {
                         if (selectionEpoch != recordRefreshKey) return@launch
+                        val previousInfo = info
+                        val controlsSourceChanged = aiControlSourceChanged(
+                            previousCLI = previousInfo?.cli.orEmpty(),
+                            previousDirectory = previousInfo?.directory.orEmpty(),
+                            previousRecord = record,
+                            nextCLI = nextInfo.cli,
+                            nextDirectory = nextInfo.directory,
+                            nextRecord = record,
+                        )
+                        if (controlsSourceChanged) invalidateControls()
                         info = nextInfo.copy(directory = nextInfo.directory.ifBlank { info?.directory.orEmpty() })
                         if (nextInfo.recordSelectionRequired) {
                             if (!recordChoiceNeeded) {
@@ -1344,7 +1399,7 @@ private fun AiConversationState.ConversationContent(
                                 activities = emptyList()
                                 sessionUsage = null
                                 cachedPosition = null
-                                controls = null; controlsAt = 0L
+                                invalidateControls()
                                 signature = ""
                                 after = ""
                                 record = ""
@@ -1493,7 +1548,24 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    fun mergeControls(fresh: AiControls) {
+    fun expectedControlIdentity() = AiControlIdentity(
+        sessionId = sessionId,
+        cli = info?.cli.orEmpty(),
+        directory = info?.directory.orEmpty(),
+        record = record,
+    )
+
+    fun mergeControls(fresh: AiControls): Boolean {
+        val mismatch = aiControlIdentityMismatch(fresh.identity(), expectedControlIdentity())
+        if (mismatch != null) {
+            controls = null
+            controlsAt = 0L
+            appliedModel = ""
+            appliedEffort = ""
+            appliedAt = 0L
+            controlsError = mismatch
+            return false
+        }
         var merged = fresh
         if (fresh.cli != "claude" && appliedAt > 0 && System.currentTimeMillis() - appliedAt < 10 * 60_000) {
             if (appliedModel.isNotEmpty()) {
@@ -1505,33 +1577,50 @@ private fun AiConversationState.ConversationContent(
         }
         controls = merged
         controlsAt = System.currentTimeMillis()
+        return true
     }
 
     fun reloadControls() {
         if (controlsLoading) return
+        val requestEpoch = controlsEpoch
         controlsLoading = true
         scope.launch {
             try {
-                mergeControls(api.aiControls(sessionId))
-                controlsError = null
+                val fresh = api.aiControls(sessionId)
+                if (requestEpoch == controlsEpoch && mergeControls(fresh)) controlsError = null
             } catch (failure: Exception) {
-                if (controls == null) controlsError = failure.message ?: "读取模型信息失败"
+                if (failure is CancellationException) throw failure
+                if (requestEpoch == controlsEpoch && controls == null) {
+                    controlsError = failure.message ?: "读取模型信息失败"
+                }
             } finally {
-                controlsLoading = false
+                if (requestEpoch == controlsEpoch) controlsLoading = false
             }
         }
     }
 
     fun applyControl(action: String, model: String = "", effort: String = "") {
         if (controlBusy.isNotEmpty()) return
+        val requestEpoch = controlsEpoch
         scope.launch {
             controlBusy = action
             controlsError = null
             try {
                 val rawResult = api.aiControl(sessionId, action, model, effort)
+                if (requestEpoch != controlsEpoch) return@launch
                 val result = rawResult.copy(cli = rawResult.cli.ifBlank {
                     controls?.cli?.takeIf { it.isNotBlank() } ?: info?.cli.orEmpty()
                 })
+                val mismatch = aiControlIdentityMismatch(result.identity(), expectedControlIdentity())
+                if (mismatch != null) {
+                    controls = null
+                    controlsAt = 0L
+                    appliedModel = ""
+                    appliedEffort = ""
+                    appliedAt = 0L
+                    controlsError = mismatch
+                    return@launch
+                }
                 if (action == "model" || action == "effort") {
                     controls = controls?.let { aiControlsAfterResult(it, result) }
                     if (result.cli != "claude" && aiControlConfirmed(result)) {
@@ -1552,15 +1641,18 @@ private fun AiConversationState.ConversationContent(
                 controlsError = null
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
+                if (requestEpoch != controlsEpoch) return@launch
                 val message = failure.message ?: "操作失败"
                 controlsError = message
                 Toast.makeText(context, message, Toast.LENGTH_LONG).show()
             } finally {
-                controlBusy = ""
+                if (requestEpoch == controlsEpoch) controlBusy = ""
                 // A local command can be acknowledged after the POST deadline.
                 // Re-read session evidence, including explicit override/rejection
                 // reasons, instead of retaining the submitted selection.
-                if (controls?.cli == "claude" || info?.cli == "claude") {
+                if (requestEpoch == controlsEpoch &&
+                    (controls?.cli == "claude" || info?.cli == "claude")
+                ) {
                     controlsAt = 0
                     reloadControls()
                 }
@@ -1568,14 +1660,23 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    LaunchedEffect(active, connectionVerified, effectiveTurnState, controlsOpen) {
-        if (!active || !connectionVerified) return@LaunchedEffect
-        // Model catalogs/context controls are secondary to the first transcript.
-        if (controlsOpen || controls == null || effectiveTurnState != "running") {
-            if (controls != null && System.currentTimeMillis() - controlsAt < 10_000) return@LaunchedEffect
-            if (!controlsOpen) delay(400)
-            reloadControls()
+    LaunchedEffect(
+        active, connectionVerified, effectiveTurnState, controlsOpen,
+        info?.cli, info?.directory, record, controlsEpoch, recordChoiceNeeded,
+    ) {
+        if (!active) return@LaunchedEffect
+        // Codex can expose its model from the live footer without waiting for
+        // transcript catch-up. Other CLIs retain the source-verified gate.
+        val earlyCodex = info?.cli == "codex" && info?.directory?.isNotBlank() == true
+        if (!connectionVerified && !earlyCodex) return@LaunchedEffect
+        if (connectionVerified && !initialSnapshotSeen && !recordChoiceNeeded && !earlyCodex) {
+            return@LaunchedEffect
         }
+        // Model catalogs/context controls are secondary to the first transcript.
+        // A record-choice state is different: Codex can still expose the live
+        // TUI footer model while the user chooses which history to display.
+        if (controls != null && System.currentTimeMillis() - controlsAt < 10_000) return@LaunchedEffect
+        reloadControls()
     }
 
     // Collapsing or expanding the chrome resizes the viewport, which moves the
@@ -1809,7 +1910,7 @@ private fun AiConversationState.ConversationContent(
                 turnState = "idle"; pendingSend = false; pendingSendIsSlash = false
                 interruptedGuardSig = null; initialSnapshotSeen = false; initialScrollDone = false
                 connectionVerified = false; pendingTranscript = false; error = null; loading = true
-                controls = null; controlsAt = 0L
+                invalidateControls()
                 recordRefreshKey++; pollTick++
             },
         )
@@ -1822,10 +1923,8 @@ private fun AiConversationState.ConversationContent(
             controls?.models.orEmpty(),
         ).ifBlank { aiSenderName(cli) }
     }
-    val fallbackModel = remember(messages) {
-        messages.lastOrNull {
-            it.role.equals("assistant", ignoreCase = true) && it.model.isNotBlank()
-        }?.model.orEmpty()
+    val fallbackModel = remember(messages, connectionVerified, initialSnapshotSeen) {
+        verifiedAiModelFallback(messages, sourceVerified = connectionVerified && initialSnapshotSeen)
     }
 
     var composerHeightPx by remember { mutableStateOf(0) }
@@ -1838,7 +1937,35 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    val inPip = LocalSessionPictureInPicture.current?.active == true
+    if (inPip) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(session.name.ifBlank { "AI 对话" }, style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    when {
+                        confirmation.waiting -> "等待确认 · 点击返回处理"
+                        error != null -> "连接异常"
+                        effectiveTurnState == "running" -> "正在执行"
+                        !connectionVerified -> "正在同步"
+                        else -> "就绪"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    messages.lastOrNull { it.role == "assistant" && it.content.isNotBlank() }?.content
+                        ?.takeLast(1200) ?: liveActivities.lastOrNull()?.text ?: "等待新消息…",
+                    style = MaterialTheme.typography.bodySmall,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding().hideInPictureInPicture(inPip)) {
         // The nav row collapses on scroll; this status row stays so the
         // live turn state and elapsed time never scroll out of sight.
         ConversationHeader(
@@ -1852,6 +1979,7 @@ private fun AiConversationState.ConversationContent(
             onUsageClick = if (sessionUsage != null && (sessionUsage?.totalTokens ?: 0L) > 0L) {
                 { usageDetailOpen = true }
             } else null,
+            onAccountQuotaClick = if (cli == "agy") { { controlsOpen = true } } else null,
             onConfirmation = if (confirmation.waiting) { { confirmation.open() } } else null,
             onSelectRecord = if (cli == "codex") { { recordPickerOpen = !recordPickerOpen } } else null,
             recordPickerExpanded = recordPickerOpen,
@@ -2183,7 +2311,7 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    if (active) AiTerminalConfirmationDialog(confirmation, onOpenTerminal)
+    if (active && !inPip) AiTerminalConfirmationDialog(confirmation, onOpenTerminal)
 
     editingQueuedTask?.let { editing ->
         val idx = queuedTasks.indexOfFirst { it.id == editing.id }
@@ -2215,7 +2343,7 @@ private fun AiConversationState.ConversationContent(
         }
     }
 
-    if (active) AiMessageActionDialogs(
+    if (active && !inPip) AiMessageActionDialogs(
         target = messageMenuTarget,
         rawMessage = rawMessage,
         canRetry = inputEnabled && !sending && !pendingSend && effectiveTurnState == "idle" && !confirmation.waiting,
@@ -2278,6 +2406,7 @@ private fun ConversationHeader(
     usage: AiSessionUsage? = null,
     onDirectoryClick: (() -> Unit)? = null,
     onUsageClick: (() -> Unit)? = null,
+    onAccountQuotaClick: (() -> Unit)? = null,
     onConfirmation: (() -> Unit)? = null,
     onSelectRecord: (() -> Unit)? = null,
     recordPickerExpanded: Boolean = false,
@@ -2410,6 +2539,17 @@ private fun ConversationHeader(
             }
         } else {
             TurnBadge(turnState = turnState, runningSince = runningSince)
+        }
+        if (cli == "agy" && onAccountQuotaClick != null) {
+            Text(
+                text = "额度",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clickable(onClick = onAccountQuotaClick)
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+            )
         }
         onConfirmation?.let { open ->
             IconButton(onClick = open) {

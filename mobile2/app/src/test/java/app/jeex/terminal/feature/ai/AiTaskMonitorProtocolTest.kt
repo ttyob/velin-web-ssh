@@ -20,7 +20,8 @@ class AiTaskMonitorProtocolTest {
             """
             {"type":"tasks","tasks":[
               {"sessionID":"s1","name":"后端","hostName":"开发机","cli":"codex","label":"Codex",
-               "state":"awaiting_input","pendingTitle":"允许执行 go test 吗","lastTurnSeconds":42},
+               "state":"awaiting_input","pendingTitle":"允许执行 go test 吗","lastTurnSeconds":42,
+               "turnSignature":"turn-1"},
               {"name":"缺少 id"},
               {"sessionID":"s2","state":"idle","lastMessage":"完成"}
             ]}
@@ -33,6 +34,7 @@ class AiTaskMonitorProtocolTest {
         assertEquals("允许执行 go test 吗", tasks[0].pendingTitle)
         assertEquals(42L, tasks[0].lastSeconds)
         assertEquals("Codex", tasks[0].label)
+        assertEquals("turn-1", tasks[0].turnSignature)
     }
 
     @Test
@@ -86,6 +88,67 @@ class AiTaskMonitorProtocolTest {
         assertTrue(shouldNotifyAiTask(false, null, "idle", awaiting))
         val running = MonitorTask(id = "s1", state = "running")
         assertFalse(shouldNotifyAiTask(false, null, null, running))
+    }
+
+    @Test
+    fun eachAlertCategoryCanBeDisabledIndependently() {
+        val awaiting = MonitorTask(id = "s1", state = "awaiting_input")
+        val finished = MonitorTask(id = "s1", state = "idle")
+        val interrupted = MonitorTask(id = "s1", state = "unavailable")
+        val preferences = AiTaskAlertPreferences(awaiting = false, finished = true, interrupted = false)
+        assertFalse(shouldNotifyAiTask(false, null, null, awaiting, preferences))
+        assertTrue(shouldNotifyAiTask(false, null, null, finished, preferences))
+        assertFalse(shouldNotifyAiTask(false, null, null, interrupted, preferences))
+    }
+
+    @Test
+    fun reconnectSnapshotRecoversCompletionAndInterruptionLostWhileOffline() {
+        val previous = mapOf(
+            "done" to MonitorTask("done", state = "running"),
+            "gone" to MonitorTask("gone", state = "running"),
+            "waiting" to MonitorTask("waiting", state = "running"),
+        )
+        val next = listOf(
+            MonitorTask("done", state = "idle", lastMessage = "完成"),
+            MonitorTask("gone", state = "unavailable"),
+            MonitorTask("waiting", state = "awaiting_input", pendingTitle = "允许部署？"),
+        )
+        assertEquals(
+            listOf("done" to "running", "gone" to "running", "waiting" to "running"),
+            aiTaskSnapshotAlerts(previous, next, firstSnapshot = false)
+                .map { it.task.id to it.previous },
+        )
+        // The first snapshot must not replay old completions from before the monitor started.
+        assertEquals(
+            listOf("waiting"),
+            aiTaskSnapshotAlerts(emptyMap(), next, firstSnapshot = true).map { it.task.id },
+        )
+    }
+
+    @Test
+    fun reconnectSnapshotDetectsANewCompletedTurnEvenWhenBothStatesAreIdle() {
+        val previous = MonitorTask("s1", state = "idle", turnSignature = "turn-old")
+        val completed = previous.copy(
+            state = "idle",
+            turnSignature = "turn-new",
+            lastSeconds = 42,
+            lastMessage = "全部完成",
+        )
+        assertEquals(
+            listOf(AiTaskSnapshotAlert(completed, "running")),
+            aiTaskSnapshotAlerts(mapOf(previous.id to previous), listOf(completed), firstSnapshot = false),
+        )
+        assertTrue(
+            aiTaskSnapshotAlerts(mapOf(previous.id to previous), listOf(completed), firstSnapshot = true).isEmpty(),
+        )
+    }
+
+    @Test
+    fun alertKindsUseDistinctChannelsAndNotificationTags() {
+        assertEquals(AI_TASK_CONFIRM_CHANNEL, aiTaskAlertChannel(AiTaskAlert.AWAITING))
+        assertEquals(AI_TASK_COMPLETE_CHANNEL, aiTaskAlertChannel(AiTaskAlert.FINISHED))
+        assertEquals(AI_TASK_INTERRUPTED_CHANNEL, aiTaskAlertChannel(AiTaskAlert.EXITED))
+        assertEquals(3, AiTaskAlert.entries.map { aiTaskNotificationTag("same-session", it) }.toSet().size)
     }
 
     @Test

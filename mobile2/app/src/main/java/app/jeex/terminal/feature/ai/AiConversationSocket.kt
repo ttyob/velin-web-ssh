@@ -230,6 +230,7 @@ class AiConversationSocket(
                     cli = obj["cli"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     label = obj["label"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     reason = obj["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    directory = obj["directory"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     inputAvailable = obj["inputAvailable"]?.jsonPrimitive?.booleanOrNull ?: false,
                     supportsFiles = obj["supportsFiles"]?.jsonPrimitive?.booleanOrNull ?: false,
                     sessionDetected = false,

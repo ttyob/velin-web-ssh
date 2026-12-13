@@ -267,8 +267,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		return cli, label, directory, lines, processRecord, nil
 	}
 
-	sendStatus := func(cli, label, reason string, choiceRequired ...bool) error {
-		needsChoice := len(choiceRequired) > 0 && choiceRequired[0]
+	sendStatus := func(cli, label, reason, directory string, needsChoice bool) error {
 		key := cli + "\x00" + label + "\x00" + reason
 		if key == lastStatusKey && sentInitial {
 			return nil
@@ -281,6 +280,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			"cli":                     cli,
 			"label":                   label,
 			"reason":                  reason,
+			"directory":               directory,
 			"inputAvailable":          cli != "",
 			"supportsFiles":           false,
 			"recordSelectionRequired": needsChoice,
@@ -346,7 +346,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 
 		client, sc, sftpErr := ensureSFTP()
 		if sftpErr != nil {
-			if err := sendStatus("", "", "终端当前未连接"); err != nil {
+			if err := sendStatus("", "", "终端当前未连接", "", false); err != nil {
 				return 0, err
 			}
 			return aiWSMissingPollInterval, nil
@@ -368,7 +368,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 			if metaErr != nil {
 				cachedCLI, cachedProcRecord, cachedTranscript = "", "", ""
 				lastStatSize, lastStatMod = -1, -1
-				if err := sendStatus(cli, label, metaErr.Error(), errors.Is(metaErr, errAIRecordChoiceRequired)); err != nil {
+				if err := sendStatus(cli, label, metaErr.Error(), dir, errors.Is(metaErr, errAIRecordChoiceRequired)); err != nil {
 					return 0, err
 				}
 				return aiWSMissingPollInterval, nil
@@ -383,7 +383,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 				} else if cli != "" {
 					reason = "AI 对话当前只读取 Codex、Claude Code 和 Antigravity 的会话记录"
 				}
-				if err := sendStatus(cli, label, reason); err != nil {
+				if err := sendStatus(cli, label, reason, cachedDir, false); err != nil {
 					return 0, err
 				}
 				return aiWSMissingPollInterval, nil
@@ -430,7 +430,7 @@ func (a *API) sessionAIConversationWS(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			cachedTranscript = ""
 			lastStatSize, lastStatMod = -1, -1
-			if err := sendStatus(cachedCLI, cachedLabel, readErr.Error()); err != nil {
+			if err := sendStatus(cachedCLI, cachedLabel, readErr.Error(), cachedDir, false); err != nil {
 				return 0, err
 			}
 			return aiWSMissingPollInterval, nil

@@ -57,8 +57,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import app.jeex.terminal.core.model.AiAccountUsage
 import app.jeex.terminal.core.model.AiControls
 import app.jeex.terminal.core.model.AiModelChoice
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.round
 import kotlin.math.roundToInt
@@ -469,6 +475,16 @@ internal fun AiControlsSheet(
                         onCompact = { confirmCompact = true },
                     )
 
+                    if (controls.cli == "agy"
+                        && (controls.accountUsage != null || controls.accountUsageError.isNotBlank())
+                    ) {
+                        Spacer(Modifier.height(14.dp))
+                        AccountQuotaSection(
+                            usage = controls.accountUsage,
+                            error = controls.accountUsageError,
+                        )
+                    }
+
                     if (!error.isNullOrBlank()) {
                         Text(
                             text = error,
@@ -505,6 +521,138 @@ internal fun AiControlsSheet(
         )
     }
 }
+
+@Composable
+private fun AccountQuotaSection(
+    usage: AiAccountUsage?,
+    error: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            0.5.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "账号额度",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "agy usage",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (usage == null) {
+                Text(
+                    text = error.ifBlank { "暂时无法读取账号额度" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 9.dp),
+                )
+                return@Column
+            }
+            usage.groups.forEachIndexed { groupIndex, group ->
+                if (groupIndex > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                }
+                Text(
+                    text = group.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                group.buckets.forEach { bucket ->
+                    val fraction = bucket.remainingFraction.toFloat().coerceIn(0f, 1f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    ) {
+                        Text(
+                            text = accountQuotaBucketLabel(bucket.window, bucket.name),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (bucket.disabled) "当前不适用" else formatQuotaPercent(fraction),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = when {
+                                bucket.disabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                                fraction <= 0.1f -> MaterialTheme.colorScheme.error
+                                fraction <= 0.3f -> MaterialTheme.colorScheme.tertiary
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { if (bucket.disabled) 0f else fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 5.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = when {
+                            fraction <= 0.1f -> MaterialTheme.colorScheme.error
+                            fraction <= 0.3f -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        drawStopIndicator = {},
+                    )
+                    if (bucket.resetTime.isNotBlank()) {
+                        Text(
+                            text = "重置 " + formatQuotaReset(bucket.resetTime),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (error.isNotBlank()) {
+                Text(
+                    text = "本次刷新失败，显示上次额度：" + error,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+internal fun accountQuotaBucketLabel(window: String, fallback: String): String = when (window) {
+    "weekly" -> "每周剩余额度"
+    "5h" -> "5 小时剩余额度"
+    else -> fallback.ifBlank { "剩余额度" }
+}
+
+internal fun formatQuotaPercent(fraction: Float): String {
+    val percent = fraction.coerceIn(0f, 1f) * 100f
+    return if (abs(percent - percent.roundToInt()) < 0.05f) {
+        percent.roundToInt().toString() + "%"
+    } else {
+        String.format(Locale.ROOT, "%.1f%%", percent)
+    }
+}
+
+internal fun formatQuotaReset(value: String): String = runCatching {
+    DateTimeFormatter.ofPattern("MM-dd HH:mm")
+        .withZone(ZoneId.systemDefault())
+        .format(Instant.parse(value))
+}.getOrElse { value }
 
 @Composable
 private fun EffortSegmentedBar(

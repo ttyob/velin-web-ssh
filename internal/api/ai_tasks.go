@@ -47,7 +47,7 @@ const (
 )
 
 type aiTaskSnapshot struct {
-	TranscriptSignature string    `json:"-"`
+	TranscriptSignature string    `json:"turnSignature,omitempty"`
 	SessionID           string    `json:"sessionID"`
 	Name                string    `json:"name,omitempty"`
 	HostID              string    `json:"hostID,omitempty"`

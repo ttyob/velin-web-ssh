@@ -105,12 +105,11 @@ class RootGuardScriptTest {
         assertTrue(whitelist.exists())
     }
 
-    @Test fun onlyActiveBackgroundWorkHoldsPowerLocks() {
-        assertTrue(needsResidentPower(true, false, true, false))
-        assertTrue(needsResidentPower(true, false, false, true))
-        assertFalse(needsResidentPower(false, false, true, true))
-        assertFalse(needsResidentPower(true, true, true, true))
-        assertFalse(needsResidentPower(true, false, false, false))
+    @Test fun optInMonitorKeepsNetworkAwakeOnlyWhileBackgrounded() {
+        assertTrue(needsAiMonitorPower(true, false))
+        assertFalse(needsAiMonitorPower(true, true))
+        assertFalse(needsAiMonitorPower(false, false))
+        assertFalse(needsAiMonitorPower(false, true))
     }
 
     @Test fun continuousModeBypassesTheIdleDeadlineWithoutChangingOrdinaryMode() {

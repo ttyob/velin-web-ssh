@@ -6,6 +6,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import app.jeex.terminal.core.model.AiTaskSummary
 
 /**
  * One AI session as the server task center reports it. Kept separate from the
@@ -94,6 +95,21 @@ internal fun monitorTaskFrom(obj: JsonObject): MonitorTask? {
         turnSignature = obj["turnSignature"]?.jsonPrimitive?.contentOrNull.orEmpty(),
     )
 }
+
+internal fun AiTaskSummary.toMonitorTask(): MonitorTask = MonitorTask(
+    id = sessionID,
+    name = name,
+    hostName = hostName,
+    cli = cli,
+    label = label,
+    directory = directory,
+    state = state,
+    pendingTitle = pendingTitle,
+    lastMessage = lastMessage,
+    lastSeconds = lastTurnSeconds,
+    detail = detail,
+    turnSignature = turnSignature,
+)
 
 /** Tracks notification episodes independently of repeated updates and reconnect snapshots. */
 internal class AiTaskNotificationState {

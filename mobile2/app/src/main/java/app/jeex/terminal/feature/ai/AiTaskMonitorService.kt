@@ -5,7 +5,7 @@ import app.jeex.terminal.feature.background.ResidentConfig
 import app.jeex.terminal.feature.background.ResidentRuntime
 import app.jeex.terminal.feature.background.ResidentPower
 import app.jeex.terminal.feature.background.RootResidentManager
-import app.jeex.terminal.feature.background.needsResidentPower
+import app.jeex.terminal.feature.background.needsAiMonitorPower
 import app.jeex.terminal.feature.background.shouldStopIdleMonitor
 import android.app.Notification
 import android.app.PendingIntent
@@ -13,6 +13,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -25,8 +27,16 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.jeex.terminal.MainActivity
 import app.jeex.terminal.R
+import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -56,6 +66,7 @@ class AiTaskMonitorService : Service() {
         private const val SERVICE_NOTIFICATION_ID = 8401
         private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
         private const val IDLE_TICK = 60_000L
+        private const val TASK_POLL_INTERVAL = 15_000L
 
         fun start(context: Context) {
             AuthStore(context).aiMonitorEnabled = true
@@ -92,6 +103,7 @@ class AiTaskMonitorService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val tasks = mutableMapOf<String, MonitorTask>()
     private val notificationState = AiTaskNotificationState()
@@ -108,9 +120,21 @@ class AiTaskMonitorService : Service() {
     private var lastEventAt = 0L
     private var backgroundSince = 0L
     private var receivedTaskSnapshot = false
+    private var taskFrameVersion = 0L
+    private var polling = false
+    private var activeNetwork: Network? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val reconnectRunnable = Runnable {
         if (!stopping) connect()
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            pollTaskCenter()
+            handler.postDelayed(this, TASK_POLL_INTERVAL)
+        }
     }
 
     // JeexApi's OkHttp client already provides protocol-level ping/pong and
@@ -162,14 +186,16 @@ class AiTaskMonitorService : Service() {
             shutdown()
             return
         }
+        registerNetworkRecovery()
+        handler.postDelayed(pollRunnable, 3_000L)
         ResidentRuntime.onChange = refreshResident
         handler.postDelayed(idleRunnable, IDLE_TICK)
     }
 
     private fun refreshResidentPower() {
-        residentPower.update(needsResidentPower(
-            ResidentConfig.enabled(this), AppVisibility.foreground, ResidentRuntime.hasTerminal,
-            tasks.values.any { it.state == "running" || it.state == "awaiting_input" || it.state == "pending" },
+        residentPower.update(needsAiMonitorPower(
+            AuthStore(this).aiMonitorEnabled,
+            AppVisibility.foreground,
         ))
     }
 
@@ -205,6 +231,8 @@ class AiTaskMonitorService : Service() {
     override fun onDestroy() {
         stopping = true
         handler.removeCallbacksAndMessages(null)
+        unregisterNetworkRecovery()
+        scope.cancel()
         socket?.close(1000, "service stopped")
         socket = null
         AiMonitorState.running.value = false
@@ -319,6 +347,84 @@ class AiTaskMonitorService : Service() {
         }
     }
 
+    private fun registerNetworkRecovery() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handler.post {
+                    val previous = activeNetwork
+                    activeNetwork = network
+                    if (previous != null && previous != network) reconnectSocket()
+                    pollTaskCenter()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                handler.post {
+                    if (activeNetwork == network) activeNetwork = null
+                    AiMonitorState.connected.value = false
+                    AiMonitorState.error.value = "网络已断开，等待恢复"
+                    updateServiceNotification("网络已断开，等待恢复")
+                }
+            }
+        }
+        if (runCatching { manager.registerDefaultNetworkCallback(callback) }.isSuccess) {
+            networkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkRecovery() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+        }
+    }
+
+    private fun reconnectSocket() {
+        if (stopping) return
+        handler.removeCallbacks(reconnectRunnable)
+        socket?.cancel()
+        socket = null
+        connecting = false
+        connect()
+    }
+
+    private fun pollTaskCenter() {
+        if (stopping || polling) return
+        polling = true
+        val requestVersion = taskFrameVersion
+        scope.launch {
+            try {
+                val snapshot = withContext(Dispatchers.IO) { api.aiTasks().map { it.toMonitorTask() } }
+                if (stopping) return@launch
+                if (requestVersion == taskFrameVersion) handleTaskSnapshot(snapshot)
+                AiMonitorState.connected.value = true
+                AiMonitorState.error.value = null
+                if (socket == null && !connecting) connect()
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: ApiException) {
+                if (failure.status == 401 || failure.status == 403) {
+                    AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
+                    AiMonitorState.error.value = "登录已失效，后台监控已停止"
+                    shutdown()
+                    return@launch
+                }
+                if (socket == null) AiMonitorState.connected.value = false
+                AiMonitorState.error.value = "任务中心网络不可用，等待恢复"
+                updateServiceNotification("网络不可用，等待恢复")
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                if (socket == null) AiMonitorState.connected.value = false
+                AiMonitorState.error.value = "任务中心网络不可用，等待恢复"
+                updateServiceNotification("网络不可用，等待恢复")
+            } finally {
+                polling = false
+            }
+        }
+    }
+
     private fun connect() {
         if (stopping || connecting || socket != null) return
         AiMonitorState.connected.value = false
@@ -403,23 +509,11 @@ class AiTaskMonitorService : Service() {
         if (stopping) return
         when (val frame = parseAiTaskFrame(json, text)) {
             is AiTaskFrame.Snapshot -> {
-                val next = frame.tasks.associateBy { it.id }
-                val alerts = aiTaskSnapshotAlerts(tasks, frame.tasks, firstSnapshot = !receivedTaskSnapshot)
-                postedAlerts.keys.toList().filter { id ->
-                    val task = next[id]
-                    task == null || tasks[id]?.state != task.state || aiTaskAlert(task.state) == null
-                }.forEach { cancelAlert(it) }
-                notificationState.retainTasks(next.keys)
-                // Identical reconnect snapshots are not new activity.
-                if (tasks != next) lastEventAt = SystemClock.elapsedRealtime()
-                tasks.clear()
-                tasks.putAll(next)
-                tasks.values.forEach { notificationState.observe(it) }
-                receivedTaskSnapshot = true
-                updateServiceNotification(serviceText())
-                alerts.forEach { handleTransition(it.task, it.previous) }
+                taskFrameVersion += 1
+                handleTaskSnapshot(frame.tasks)
             }
             is AiTaskFrame.Update -> {
+                taskFrameVersion += 1
                 val task = frame.task
                 if (tasks[task.id]?.state != task.state || aiTaskAlert(task.state) == null) {
                     cancelAlert(task.id)
@@ -432,6 +526,24 @@ class AiTaskMonitorService : Service() {
             }
             null -> Unit
         }
+    }
+
+    private fun handleTaskSnapshot(taskList: List<MonitorTask>) {
+        val next = taskList.associateBy { it.id }
+        val alerts = aiTaskSnapshotAlerts(tasks, taskList, firstSnapshot = !receivedTaskSnapshot)
+        postedAlerts.keys.toList().filter { id ->
+            val task = next[id]
+            task == null || tasks[id]?.state != task.state || aiTaskAlert(task.state) == null
+        }.forEach { cancelAlert(it) }
+        notificationState.retainTasks(next.keys)
+        // Identical reconnect snapshots are not new activity.
+        if (tasks != next) lastEventAt = SystemClock.elapsedRealtime()
+        tasks.clear()
+        tasks.putAll(next)
+        tasks.values.forEach { notificationState.observe(it) }
+        receivedTaskSnapshot = true
+        updateServiceNotification(serviceText())
+        alerts.forEach { handleTransition(it.task, it.previous) }
     }
 
     private fun handleTransition(task: MonitorTask, previous: String) {

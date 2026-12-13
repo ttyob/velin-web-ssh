@@ -1,5 +1,6 @@
 package app.jeex.terminal.feature.ai
 
+import app.jeex.terminal.core.model.AiTaskListResponse
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,6 +57,17 @@ class AiTaskMonitorProtocolTest {
         assertNull(parseAiTaskFrame(json, """{"type":"pong"}"""))
         assertNull(parseAiTaskFrame(json, """{"type":"task"}"""))
         assertNull(parseAiTaskFrame(json, """{"type":"task","task":{"state":"idle"}}"""))
+    }
+
+    @Test
+    fun restSnapshotDecodesAndKeepsCompletionSignature() {
+        val response = json.decodeFromString<AiTaskListResponse>(
+            """{"tasks":[{"sessionID":"s1","state":"idle","turnSignature":"turn-2","lastTurnSeconds":9}]}""",
+        )
+        val task = response.tasks.single().toMonitorTask()
+        assertEquals("s1", task.id)
+        assertEquals("turn-2", task.turnSignature)
+        assertEquals(9L, task.lastSeconds)
     }
 
     @Test

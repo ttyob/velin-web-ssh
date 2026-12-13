@@ -41,8 +41,10 @@ fun ResidentTerminalTarget() {
     }
 }
 
-internal fun needsResidentPower(continuous: Boolean, foreground: Boolean, terminal: Boolean, task: Boolean) =
-    continuous && !foreground && (terminal || task)
+/** The task monitor is opt-in; while it is active in the background it must
+ * keep CPU and Wi-Fi available so Doze cannot leave a stale WebSocket idle. */
+internal fun needsAiMonitorPower(monitorEnabled: Boolean, foreground: Boolean) =
+    monitorEnabled && !foreground
 
 internal fun shouldStopIdleMonitor(continuous: Boolean, active: Boolean, idleMs: Long, limitMs: Long) =
     !continuous && !active && idleMs >= limitMs

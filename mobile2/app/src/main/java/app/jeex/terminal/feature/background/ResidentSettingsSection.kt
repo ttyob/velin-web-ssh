@@ -141,7 +141,7 @@ fun ResidentSettingsSection(auth: AuthStore, onMonitorEnabled: () -> Unit) {
             }
         }
         Text(
-            "Root 授权成功后自动启用守护，服务退出后恢复后台服务；无 Root 或拒绝授权时使用普通常驻。关闭后台连接或退出登录会停止守护。活跃任务与终端会增加后台耗电；进程重启后，终端在回到页面时重新连接。",
+            "Root 授权成功后自动启用守护，服务退出后恢复后台服务；无 Root 或拒绝授权时使用普通常驻。保持后台连接时，应用在后台会持有受超时约束的 CPU/Wi-Fi 锁以接收 AI 提醒，耗电会增加；回到前台或关闭监控即释放。进程重启后，终端在回到页面时重新连接。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp),

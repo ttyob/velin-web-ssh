@@ -419,6 +419,12 @@ data class AiTaskSummary(
     val lastMessage: String = "",
     val lastTurnSeconds: Long = 0,
     val detail: String = "",
+    val turnSignature: String = "",
+)
+
+@Serializable
+data class AiTaskListResponse(
+    val tasks: List<AiTaskSummary> = emptyList(),
 )
 
 @Serializable

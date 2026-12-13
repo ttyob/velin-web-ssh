@@ -662,7 +662,7 @@ class JeexApi(val auth: AuthStore) {
     }
 
     suspend fun aiTasks(): List<AiTaskSummary> =
-        decode(raw("/api/ai/tasks", "GET"))
+        decode<AiTaskListResponse>(raw("/api/ai/tasks", "GET")).tasks
 
     suspend fun snippets(): List<Snippet> =
         decode(raw("/api/snippets", "GET"))

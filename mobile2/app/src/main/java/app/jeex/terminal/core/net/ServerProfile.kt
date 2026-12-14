@@ -2,6 +2,16 @@ package app.jeex.terminal.core.net
 
 import kotlinx.serialization.Serializable
 
+@Serializable
+data class TailnetProfile(
+    val enabled: Boolean = false,
+    val hostname: String = "jeex-android",
+    val controlURL: String = "",
+    val authKey: String = "",
+) {
+    fun networkLabel(): String = controlURL.trim().ifBlank { "Tailscale" }
+}
+
 /**
  * Saved Jeex server instance with its own isolated login session (cookies + CSRF).
  * Stored inside [AuthStore]'s encrypted preferences so credentials stay protected at rest.
@@ -16,6 +26,7 @@ data class ServerProfile(
     val csrfToken: String = "",
     val loggedIn: Boolean = false,
     val lastUsedAt: Long = 0L,
+    val tailnet: TailnetProfile = TailnetProfile(),
 ) {
     fun displayAddress(): String = serverUrl
         .removePrefix("https://")

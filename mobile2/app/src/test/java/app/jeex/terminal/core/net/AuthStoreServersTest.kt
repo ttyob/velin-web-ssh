@@ -176,4 +176,86 @@ class AuthStoreServersTest {
         assertTrue(store.deleteServer(b.id))
         assertEquals(1, store.listServers().size)
     }
+
+    @Test
+    fun tailnetProfilesFollowTheirServerAndSupportMultipleNetworks() {
+        val store = AuthStore(InMemoryAuthKeyValue(), nowProvider = { 1000L })
+        val homeNet = TailnetProfile(true, "jeex-home", "", "home-key")
+        val officeNet = TailnetProfile(true, "jeex-office", "https://headscale.office", "office-key")
+        val home = store.addServer("家里", "http://velin.home:8377", tailnet = homeNet)
+        val office = store.addServer("公司", "http://velin.office:8377", tailnet = officeNet)
+
+        store.switchToServer(home.id)
+        assertEquals(homeNet, store.activeTailnetProfile())
+        assertEquals("jeex-home", store.tailnetHostname)
+
+        store.switchToServer(office.id)
+        assertEquals(officeNet, store.activeTailnetProfile())
+        assertEquals("https://headscale.office", store.tailnetControlURL)
+
+        store.saveActiveTailnet(officeNet.copy(authKey = "rotated-key"))
+        store.switchToServer(home.id)
+        assertEquals("home-key", store.tailnetAuthKey)
+        store.switchToServer(office.id)
+        assertEquals("rotated-key", store.tailnetAuthKey)
+    }
+
+    @Test
+    fun serverTailnetProfilesSurviveStoreRecreation() {
+        val kv = InMemoryAuthKeyValue()
+        val first = AuthStore(kv, nowProvider = { 1000L })
+        val home = first.addServer(
+            "家里",
+            "http://velin.home:8377",
+            tailnet = TailnetProfile(true, "jeex-home", "", "home-key"),
+        )
+        val office = first.addServer(
+            "公司",
+            "http://velin.office:8377",
+            tailnet = TailnetProfile(true, "jeex-office", "", "office-key"),
+        )
+        first.switchToServer(office.id)
+
+        val restored = AuthStore(kv, nowProvider = { 2000L })
+        assertEquals("jeex-office", restored.activeTailnetProfile().hostname)
+        restored.switchToServer(home.id)
+        assertEquals("jeex-home", restored.activeTailnetProfile().hostname)
+        assertEquals("home-key", restored.activeTailnetProfile().authKey)
+    }
+
+    @Test
+    fun profilesSavedByOlderAppReadWithTailnetDisabled() {
+        val kv = InMemoryAuthKeyValue().apply {
+            putString(
+                "server_profiles",
+                """[{"id":"legacy-profile","serverUrl":"https://legacy.example.com"}]""",
+            )
+        }
+        val store = AuthStore(kv, nowProvider = { 1000L })
+
+        assertEquals("legacy-profile", store.activeServerId())
+        assertEquals(TailnetProfile(), store.activeTailnetProfile())
+        assertFalse(store.tailnetEnabled)
+    }
+
+    @Test
+    fun legacyGlobalTailnetConfigurationMigratesToActiveServer() {
+        val kv = InMemoryAuthKeyValue().apply {
+            putString("server_url", "http://velin.home:8377")
+            putString("username", "alice")
+            putBoolean("logged_in", true)
+            putBoolean("tailnet_enabled", true)
+            putString("tailnet_hostname", "legacy-phone")
+            putString("tailnet_control_url", "https://legacy-headscale")
+            putString("tailnet_auth_key", "legacy-auth")
+        }
+        val store = AuthStore(kv, nowProvider = { 1000L })
+        val active = store.activeServer()
+        assertNotNull(active)
+        assertEquals(
+            TailnetProfile(true, "legacy-phone", "https://legacy-headscale", "legacy-auth"),
+            store.activeTailnetProfile(),
+        )
+        assertEquals("", kv.getString("tailnet_auth_key", ""))
+    }
 }

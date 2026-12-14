@@ -61,7 +61,7 @@ class LoginViewModel(
                 error = null,
             )
         }
-        if (profile.loggedIn) {
+        if (profile.loggedIn && !auth.tailnetEnabled) {
             resume()
         }
     }
@@ -77,7 +77,8 @@ class LoginViewModel(
             _state.update { it.copy(error = "请填写用户名和密码") }
             return
         }
-        if (auth.tailnetEnabled && !TailnetRuntime.state.value.connected) {
+        val tailnet = TailnetRuntime.state.value
+        if (auth.tailnetEnabled && (!tailnet.connected || tailnet.serverId != auth.activeServerId())) {
             _state.update { it.copy(error = "Tailnet 尚在连接，请等待状态变为已连接") }
             return
         }

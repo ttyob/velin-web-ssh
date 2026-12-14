@@ -22,6 +22,7 @@ import app.jeex.terminal.feature.ai.AiMonitorProcessBridge
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
 import java.io.File
 import java.security.SecureRandom
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -68,33 +69,49 @@ class TailnetService : Service() {
             return START_NOT_STICKY
         }
         val auth = AuthStore(this)
-        if (!auth.tailnetEnabled) {
+        val tailnet = auth.activeTailnetProfile()
+        if (!tailnet.enabled) {
             shutdown()
             stopSelf()
             return START_NOT_STICKY
         }
         startForeground("正在连接 Tailnet")
         val requestedFingerprint = listOf(
-            auth.tailnetHostname,
-            auth.tailnetControlURL,
-            auth.tailnetAuthKey,
+            tailnet.hostname,
+            tailnet.controlURL,
+            tailnet.authKey,
         ).joinToString("\u0000")
-        if (node != null && requestedFingerprint == fingerprint) return START_STICKY
+        if (node != null && requestedFingerprint == fingerprint) {
+            val current = node
+            if (current != null) {
+                TailnetRuntime.update(
+                    TailnetRuntime.parseStatus(current.statusJSON()),
+                    running = true,
+                    proxyAddress = auth.tailnetProxyAddress,
+                    serverId = auth.activeServerId(),
+                )
+            }
+            return START_STICKY
+        }
         startJob?.cancel()
         val request = generation.incrementAndGet()
         startJob = scope.launch {
             closeNode(auth)
             try {
-                val stateDir = File(noBackupFilesDir, "tailnet").apply { mkdirs() }
+                val networkKey = listOf(tailnet.controlURL, tailnet.hostname)
+                    .joinToString("\u0000")
+                    .sha256()
+                    .take(20)
+                val stateDir = File(noBackupFilesDir, "tailnet/$networkKey").apply { mkdirs() }
                 val bootstrap = networkPayload(null)
                 Tsnetbridge.setAndroidNetwork(bootstrap.first, bootstrap.second)
                 val created = Tsnetbridge.start(
                     stateDir.absolutePath,
-                    auth.tailnetHostname.ifBlank { "jeex-android" },
-                    auth.tailnetControlURL,
-                    auth.tailnetAuthKey,
+                    tailnet.hostname.ifBlank { "jeex-android" },
+                    tailnet.controlURL,
+                    tailnet.authKey,
                 )
-                if (request != generation.get() || !auth.tailnetEnabled) {
+                if (request != generation.get() || !auth.activeTailnetProfile().enabled) {
                     created.close()
                     return@launch
                 }
@@ -116,7 +133,7 @@ class TailnetService : Service() {
                 auth.tailnetProxyToken = ""
                 AiMonitorProcessBridge.syncAuth(this@TailnetService)
                 AiTaskMonitorService.syncTailnetProxy(this@TailnetService, "", "")
-                TailnetRuntime.failure(failure.message ?: "Tailnet 启动失败")
+                TailnetRuntime.failure(failure.message ?: "Tailnet 启动失败", auth.activeServerId())
                 updateNotification("Tailnet 启动失败", error = true)
             }
         }
@@ -137,7 +154,7 @@ class TailnetService : Service() {
     private suspend fun monitor(created: Node, proxy: String, request: Long) {
         while (scope.isActive && request == generation.get()) {
             val status = TailnetRuntime.parseStatus(created.statusJSON())
-            TailnetRuntime.update(status, running = true, proxyAddress = proxy)
+            TailnetRuntime.update(status, running = true, proxyAddress = proxy, serverId = AuthStore(this).activeServerId())
             val text = when {
                 status.error.isNotBlank() -> status.error
                 status.connected() -> status.ips.firstOrNull()?.let { "Tailnet 已连接 · $it" } ?: "Tailnet 已连接"
@@ -294,4 +311,9 @@ class TailnetService : Service() {
 
     private fun ByteArray.base64Url(): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(this)
+
+    private fun String.sha256(): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }

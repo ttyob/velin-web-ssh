@@ -25,6 +25,7 @@ data class TailnetUiState(
     val authUrl: String = "",
     val proxyAddress: String = "",
     val error: String = "",
+    val serverId: String = "",
 )
 
 internal object TailnetRuntime {
@@ -35,6 +36,11 @@ internal object TailnetRuntime {
     fun ensureStarted(context: Context) {
         val auth = app.jeex.terminal.core.net.AuthStore(context.applicationContext)
         if (auth.tailnetEnabled) {
+            mutableState.value = TailnetUiState(
+                running = false,
+                state = "Starting",
+                serverId = auth.activeServerId(),
+            )
             runCatching {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
@@ -59,7 +65,7 @@ internal object TailnetRuntime {
         )
     }
 
-    internal fun update(status: NativeTailnetStatus, running: Boolean, proxyAddress: String) {
+    internal fun update(status: NativeTailnetStatus, running: Boolean, proxyAddress: String, serverId: String) {
         mutableState.value = TailnetUiState(
             running = running,
             connected = status.state.equals("Running", ignoreCase = true),
@@ -68,16 +74,18 @@ internal object TailnetRuntime {
             authUrl = status.authUrl,
             proxyAddress = proxyAddress,
             error = status.error,
+            serverId = serverId,
         )
     }
 
-    internal fun failure(message: String) {
+    internal fun failure(message: String, serverId: String = "") {
         mutableState.value = mutableState.value.copy(
             running = false,
             connected = false,
             state = "error",
             proxyAddress = "",
             error = message,
+            serverId = serverId.ifBlank { mutableState.value.serverId },
         )
     }
 

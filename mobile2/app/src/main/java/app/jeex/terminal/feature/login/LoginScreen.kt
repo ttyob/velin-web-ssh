@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.core.net.TailnetProfile
 import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.ui.theme.LocalAppBackground
 
@@ -91,19 +93,23 @@ fun LoginScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showPassword by remember { mutableStateOf(false) }
     var showTailnetConfig by remember { mutableStateOf(false) }
-    var tailnetHostname by remember { mutableStateOf(auth.tailnetHostname) }
-    var tailnetControlURL by remember { mutableStateOf(auth.tailnetControlURL) }
-    var tailnetAuthKey by remember { mutableStateOf(auth.tailnetAuthKey) }
-    var tailnetEnabled by remember { mutableStateOf(auth.tailnetEnabled) }
-    val savedServers = remember(sessionKey, state.server, state.busy) { auth.listServers() }
-    val activeServerId = remember(sessionKey, state.server, state.busy) { auth.activeServerId() }
+    var profileRevision by remember { mutableIntStateOf(0) }
+    val selectedTailnet = remember(state.server, state.busy, profileRevision) { auth.activeTailnetProfile() }
+    var tailnetHostname by remember(selectedTailnet, state.server) { mutableStateOf(selectedTailnet.hostname) }
+    var tailnetControlURL by remember(selectedTailnet, state.server) { mutableStateOf(selectedTailnet.controlURL) }
+    var tailnetAuthKey by remember(selectedTailnet, state.server) { mutableStateOf(selectedTailnet.authKey) }
+    var tailnetEnabled by remember(selectedTailnet, state.server) { mutableStateOf(selectedTailnet.enabled) }
+    val savedServers = remember(sessionKey, state.server, state.busy, profileRevision) { auth.listServers() }
+    val activeServerId = remember(sessionKey, state.server, state.busy, profileRevision) { auth.activeServerId() }
     val tailnetState by TailnetRuntime.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(auth.tailnetEnabled) {
+    LaunchedEffect(auth.tailnetEnabled, state.server) {
         if (auth.tailnetEnabled) TailnetRuntime.ensureStarted(context)
     }
-    LaunchedEffect(auth.tailnetEnabled, tailnetState.connected) {
-        if (!auth.tailnetEnabled || tailnetState.connected) viewModel.resume()
+    LaunchedEffect(auth.tailnetEnabled, tailnetState.connected, tailnetState.serverId) {
+        if (!auth.tailnetEnabled || (tailnetState.connected && tailnetState.serverId == auth.activeServerId())) {
+            viewModel.resume()
+        }
     }
 
     LaunchedEffect(state.signedIn) {
@@ -208,6 +214,7 @@ fun LoginScreen(
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                 Text(
                                     when {
+                                        tailnetState.serverId != activeServerId -> "正在准备当前服务器的 Tailnet 网络"
                                         tailnetState.connected -> "Tailnet 已连接${tailnetState.ips.firstOrNull()?.let { " · $it" }.orEmpty()}"
                                         tailnetState.authUrl.isNotBlank() -> "Tailnet 需要登录授权"
                                         tailnetState.error.isNotBlank() -> tailnetState.error
@@ -475,7 +482,7 @@ fun LoginScreen(
                         Switch(checked = tailnetEnabled, onCheckedChange = { tailnetEnabled = it })
                     }
                     Text(
-                        "内嵌节点不需要系统 VPN 权限。开启后可使用 http://velin:8377 这类私网地址。",
+                        "配置会跟随当前服务器保存，添加多个服务器即可保存多套 Tailnet/Headscale 网络。内嵌节点不需要系统 VPN 权限，开启后可使用 http://velin:8377 这类私网地址。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -505,10 +512,19 @@ fun LoginScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    auth.tailnetHostname = tailnetHostname
-                    auth.tailnetControlURL = tailnetControlURL
-                    auth.tailnetAuthKey = tailnetAuthKey
-                    auth.tailnetEnabled = tailnetEnabled
+                    val profile = TailnetProfile(
+                        enabled = tailnetEnabled,
+                        hostname = tailnetHostname,
+                        controlURL = tailnetControlURL,
+                        authKey = tailnetAuthKey,
+                    )
+                    val normalized = api.normalizeServer(state.server)
+                    if (normalized.isNotBlank()) {
+                        auth.saveTailnetForServer(normalized, profile, activate = true)
+                    } else {
+                        auth.saveActiveTailnet(profile)
+                    }
+                    profileRevision++
                     showTailnetConfig = false
                     if (tailnetEnabled) TailnetRuntime.ensureStarted(context) else TailnetRuntime.stop(context)
                 }) { Text("保存并连接") }

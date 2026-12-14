@@ -109,20 +109,20 @@ class AuthStore internal constructor(
 
     /** Opt-in userspace Tailscale node for private servers without a public IP. */
     var tailnetEnabled: Boolean
-        get() = prefs.getBoolean(KEY_TAILNET_ENABLED, false)
-        set(value) = prefs.putBoolean(KEY_TAILNET_ENABLED, value)
+        get() = activeTailnetProfile().enabled
+        set(value) = saveActiveTailnet(activeTailnetProfile().copy(enabled = value))
 
     var tailnetHostname: String
-        get() = prefs.getString(KEY_TAILNET_HOSTNAME, "jeex-android")
-        set(value) = prefs.putString(KEY_TAILNET_HOSTNAME, value.trim())
+        get() = activeTailnetProfile().hostname
+        set(value) = saveActiveTailnet(activeTailnetProfile().copy(hostname = value.trim()))
 
     var tailnetControlURL: String
-        get() = prefs.getString(KEY_TAILNET_CONTROL_URL, "")
-        set(value) = prefs.putString(KEY_TAILNET_CONTROL_URL, value.trim().trimEnd('/'))
+        get() = activeTailnetProfile().controlURL
+        set(value) = saveActiveTailnet(activeTailnetProfile().copy(controlURL = value.trim().trimEnd('/')))
 
     var tailnetAuthKey: String
-        get() = prefs.getString(KEY_TAILNET_AUTH_KEY, "")
-        set(value) = prefs.putString(KEY_TAILNET_AUTH_KEY, value.trim())
+        get() = activeTailnetProfile().authKey
+        set(value) = saveActiveTailnet(activeTailnetProfile().copy(authKey = value.trim()))
 
     /** Runtime endpoint published by TailnetService for every app process. */
     var tailnetProxyAddress: String
@@ -132,6 +132,65 @@ class AuthStore internal constructor(
     var tailnetProxyToken: String
         get() = prefs.getString(KEY_TAILNET_PROXY_TOKEN, "")
         set(value) = prefs.putString(KEY_TAILNET_PROXY_TOKEN, value.trim())
+
+    @Synchronized
+    fun activeTailnetProfile(): TailnetProfile {
+        ensureMigrated()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        val profile = loadProfilesRaw().firstOrNull { it.id == activeId }
+        return profile?.tailnet ?: loadPendingTailnet()
+    }
+
+    @Synchronized
+    fun saveActiveTailnet(profile: TailnetProfile) {
+        ensureMigrated()
+        val normalized = normalizeTailnet(profile)
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        if (activeId.isBlank() || loadProfilesRaw().none { it.id == activeId }) {
+            savePendingTailnet(normalized)
+            return
+        }
+        val list = loadProfilesRaw().toMutableList()
+        val index = list.indexOfFirst { it.id == activeId }
+        if (index < 0) {
+            savePendingTailnet(normalized)
+            return
+        }
+        list[index] = list[index].copy(tailnet = normalized)
+        saveProfilesRaw(list)
+    }
+
+    @Synchronized
+    fun saveTailnetForServer(
+        normalizedUrl: String,
+        profile: TailnetProfile,
+        activate: Boolean = false,
+    ): ServerProfile? {
+        val url = normalizedUrl.trim().trimEnd('/')
+        if (url.isBlank()) return null
+        ensureMigrated()
+        val list = loadProfilesRaw().toMutableList()
+        val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+        val index = list.indexOfFirst { sameUrl(it.serverUrl, url) }
+        val saved = if (index >= 0) {
+            list[index] = list[index].copy(tailnet = normalizeTailnet(profile))
+            list[index]
+        } else {
+            ServerProfile(
+                id = UUID.randomUUID().toString(),
+                serverUrl = url,
+                lastUsedAt = nowProvider(),
+                tailnet = normalizeTailnet(profile),
+            ).also(list::add)
+        }
+        saveProfilesRaw(list)
+        if (activate) return switchToServer(saved.id) ?: saved
+        if (activeId.isBlank() || sameUrl(prefs.getString(KEY_SERVER, ""), url)) {
+            prefs.putString(KEY_ACTIVE_SERVER_ID, saved.id)
+            prefs.putString(KEY_SERVER, saved.serverUrl)
+        }
+        return saved
+    }
 
     val deviceId: String
         get() {
@@ -215,8 +274,10 @@ class AuthStore internal constructor(
                 csrfToken = csrfToken,
                 loggedIn = loggedIn,
                 lastUsedAt = now,
+                tailnet = loadPendingTailnet(),
             )
             list.add(created)
+            clearPendingTailnet()
             created
         }
 
@@ -226,7 +287,12 @@ class AuthStore internal constructor(
     }
 
     @Synchronized
-    fun addServer(name: String, normalizedUrl: String, username: String = ""): ServerProfile {
+    fun addServer(
+        name: String,
+        normalizedUrl: String,
+        username: String = "",
+        tailnet: TailnetProfile = TailnetProfile(),
+    ): ServerProfile {
         val url = normalizedUrl.trim().trimEnd('/')
         require(url.isNotEmpty()) { "服务器地址不能为空" }
         ensureMigrated()
@@ -238,6 +304,7 @@ class AuthStore internal constructor(
             serverUrl = url,
             username = username.trim(),
             lastUsedAt = now,
+            tailnet = normalizeTailnet(tailnet),
         )
         list.add(created)
         saveProfilesRaw(list)
@@ -253,6 +320,7 @@ class AuthStore internal constructor(
         name: String,
         normalizedUrl: String,
         username: String,
+        tailnet: TailnetProfile? = null,
     ): ServerProfile? {
         val url = normalizedUrl.trim().trimEnd('/')
         require(url.isNotEmpty()) { "服务器地址不能为空" }
@@ -270,6 +338,7 @@ class AuthStore internal constructor(
             cookieJarJson = if (urlChanged) "" else old.cookieJarJson,
             csrfToken = if (urlChanged) "" else old.csrfToken,
             loggedIn = if (urlChanged) false else old.loggedIn,
+            tailnet = tailnet?.let(::normalizeTailnet) ?: old.tailnet,
         )
         list[index] = updated
         saveProfilesRaw(list)
@@ -339,7 +408,7 @@ class AuthStore internal constructor(
 
     @Synchronized
     private fun ensureMigrated() {
-        val existing = loadProfilesRaw()
+        val existing = loadProfilesRaw().toMutableList()
         if (existing.isNotEmpty()) {
             val activeId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
             if (activeId.isBlank() || existing.none { it.id == activeId }) {
@@ -347,6 +416,14 @@ class AuthStore internal constructor(
                 val matched = existing.firstOrNull { sameUrl(it.serverUrl, currentUrl) } ?: existing.first()
                 prefs.putString(KEY_ACTIVE_SERVER_ID, matched.id)
             }
+            val selectedId = prefs.getString(KEY_ACTIVE_SERVER_ID, "")
+            val legacy = legacyTailnetProfile()
+            val selectedIndex = existing.indexOfFirst { it.id == selectedId }
+            if (legacy != null && selectedIndex >= 0 && existing[selectedIndex].tailnet == TailnetProfile()) {
+                existing[selectedIndex] = existing[selectedIndex].copy(tailnet = legacy)
+                saveProfilesRaw(existing)
+            }
+            if (legacy != null) clearLegacyTailnetProfile()
             return
         }
         val legacyUrl = prefs.getString(KEY_SERVER, "").trim().trimEnd('/')
@@ -360,8 +437,10 @@ class AuthStore internal constructor(
             csrfToken = prefs.getString(KEY_CSRF, ""),
             loggedIn = prefs.getBoolean(KEY_LOGGED_IN, false),
             lastUsedAt = nowProvider(),
+            tailnet = legacyTailnetProfile() ?: TailnetProfile(),
         )
         saveProfilesRaw(listOf(migrated))
+        clearLegacyTailnetProfile()
         prefs.putString(KEY_ACTIVE_SERVER_ID, migrated.id)
     }
 
@@ -401,6 +480,44 @@ class AuthStore internal constructor(
         prefs.putString(KEY_SERVERS, encoded)
     }
 
+    private fun loadPendingTailnet(): TailnetProfile {
+        val raw = prefs.getString(KEY_PENDING_TAILNET, "")
+        if (raw.isBlank()) return TailnetProfile()
+        return runCatching { json.decodeFromString(TailnetProfile.serializer(), raw) }
+            .getOrDefault(TailnetProfile())
+            .let(::normalizeTailnet)
+    }
+
+    private fun savePendingTailnet(profile: TailnetProfile) {
+        prefs.putString(KEY_PENDING_TAILNET, json.encodeToString(TailnetProfile.serializer(), profile))
+    }
+
+    private fun clearPendingTailnet() {
+        prefs.putString(KEY_PENDING_TAILNET, "")
+    }
+
+    private fun normalizeTailnet(profile: TailnetProfile): TailnetProfile = profile.copy(
+        hostname = profile.hostname.trim().ifBlank { "jeex-android" },
+        controlURL = profile.controlURL.trim().trimEnd('/'),
+        authKey = profile.authKey.trim(),
+    )
+
+    private fun legacyTailnetProfile(): TailnetProfile? {
+        val enabled = prefs.getBoolean(KEY_TAILNET_ENABLED, false)
+        val hostname = prefs.getString(KEY_TAILNET_HOSTNAME, "")
+        val controlURL = prefs.getString(KEY_TAILNET_CONTROL_URL, "")
+        val authKey = prefs.getString(KEY_TAILNET_AUTH_KEY, "")
+        if (!enabled && hostname.isBlank() && controlURL.isBlank() && authKey.isBlank()) return null
+        return normalizeTailnet(TailnetProfile(enabled, hostname, controlURL, authKey))
+    }
+
+    private fun clearLegacyTailnetProfile() {
+        prefs.putBoolean(KEY_TAILNET_ENABLED, false)
+        prefs.putString(KEY_TAILNET_HOSTNAME, "")
+        prefs.putString(KEY_TAILNET_CONTROL_URL, "")
+        prefs.putString(KEY_TAILNET_AUTH_KEY, "")
+    }
+
     private fun sameUrl(a: String, b: String): Boolean =
         a.trim().trimEnd('/').equals(b.trim().trimEnd('/'), ignoreCase = true)
 
@@ -422,6 +539,7 @@ class AuthStore internal constructor(
         private const val KEY_TAILNET_AUTH_KEY = "tailnet_auth_key"
         private const val KEY_TAILNET_PROXY_ADDRESS = "tailnet_proxy_address"
         private const val KEY_TAILNET_PROXY_TOKEN = "tailnet_proxy_token"
+        private const val KEY_PENDING_TAILNET = "tailnet_pending_profile"
         const val KEY_SERVERS = "server_profiles"
         const val KEY_ACTIVE_SERVER_ID = "active_server_id"
 

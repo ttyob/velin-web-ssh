@@ -4,6 +4,12 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## Android v0.4.15
+
+- AI 会话列表和对话页顶部会话下拉统一使用各 Agent 厂家标识：Codex 使用 OpenAI 标志，Claude 使用 Claude starburst，agy 使用 Google Antigravity 标志，并补齐 Gemini、OpenCode、Aider、Goose 与 Cursor 图标。
+- 移除顶部下拉中的终端、星星、闪电等通用占位图标；品牌映射兼容常见 CLI ID、路径和 `.exe` 后缀，未知 Agent 才使用通用机器人图标。
+- 本版本只更新 Android，服务端继续使用 `v0.3.98`。
+
 ## Android v0.4.14
 
 - AI 后台监控前台服务迁移到独立 `:monitor` 进程。划掉最近任务或主界面进程被回收时，已启动的 WebSocket、REST 快照轮询、常驻通知和 Root 心跳仍可继续运行。

@@ -703,7 +703,11 @@ private fun ConversationTopBar(
                                 }
                             },
                             leadingIcon = {
-                                Icon(aiToolIcon(item.cli), contentDescription = null)
+                                AiBrandIcon(
+                                    cli = item.cli,
+                                    size = 22.dp,
+                                    contentDescription = aiToolName(item.cli, item.label),
+                                )
                             },
                             trailingIcon = {
                                 val st = taskStates[item.sessionId].orEmpty()

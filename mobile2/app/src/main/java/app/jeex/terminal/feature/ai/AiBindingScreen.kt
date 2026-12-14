@@ -17,14 +17,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -43,8 +39,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -154,7 +148,11 @@ private fun AiSessionRow(
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AiBrandIcon(cli = entry.cli, size = 22.dp, color = toolColor(entry.cli))
+                        AiBrandIcon(
+                            cli = entry.cli,
+                            size = 22.dp,
+                            contentDescription = aiToolName(entry.cli, entry.label),
+                        )
                         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                             Text(entry.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(listOf(entry.hostName.ifBlank { entry.hostId }, aiToolName(entry.cli, entry.label)).filter { it.isNotBlank() }.joinToString(" · "),
@@ -188,21 +186,6 @@ private fun AiSessionRow(
                     }
                 }
             }
-}
-
-@Composable
-private fun toolColor(cli: String): Color = when (cli.lowercase()) {
-    "codex" -> MaterialTheme.colorScheme.primary
-    "claude" -> MaterialTheme.colorScheme.tertiary
-    "agy", "antigravity" -> MaterialTheme.colorScheme.secondary
-    else -> MaterialTheme.colorScheme.outline
-}
-
-internal fun aiToolIcon(cli: String): ImageVector = when (cli.lowercase()) {
-    "codex" -> Icons.Rounded.Terminal
-    "claude" -> Icons.Rounded.AutoAwesome
-    "agy", "antigravity" -> Icons.Rounded.Bolt
-    else -> Icons.Rounded.SmartToy
 }
 
 internal fun aiToolName(cli: String, label: String): String {

@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.jeex.terminal.core.model.SessionRecord
 import app.jeex.terminal.feature.ai.AiMonitorState
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
+import app.jeex.terminal.feature.ai.AiMonitorProcessBridge
 import app.jeex.terminal.feature.ai.AiTaskNavigation
 import app.jeex.terminal.feature.ai.AppVisibility
 import app.jeex.terminal.feature.files.FilesScreen
@@ -186,6 +187,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        AiMonitorProcessBridge.release(this)
         sessionPip.dispose()
         super.onDestroy()
     }
@@ -193,11 +195,15 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         AppVisibility.foreground = true
+        val app = application as JeexApplication
+        if (app.container.authStore.aiMonitorEnabled) AiMonitorProcessBridge.ensureBound(this)
+        AiMonitorProcessBridge.setForeground(true)
         ResidentRuntime.changed()
     }
 
     override fun onStop() {
         AppVisibility.foreground = false
+        AiMonitorProcessBridge.setForeground(false)
         ResidentRuntime.changed()
         super.onStop()
     }

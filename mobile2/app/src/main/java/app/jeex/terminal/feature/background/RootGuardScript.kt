@@ -145,6 +145,13 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
         echo ${'$'}${'$'} > "${'$'}BASE/lock/pid"
         trap 'rm -f "${'$'}BASE/lock/pid"; rmdir "${'$'}BASE/lock" 2>/dev/null' EXIT
         trap 'exit 0' TERM INT
+        monitor_pid() {
+            MONITOR=${'$'}(pidof "${'$'}PACKAGE:monitor" 2>/dev/null | awk '{print ${'$'}1}')
+            if [ -z "${'$'}MONITOR" ]; then
+                MONITOR=${'$'}(ps -A -o PID,NAME 2>/dev/null | awk -v NAME="${'$'}PACKAGE:monitor" '${'$'}2 == NAME {print ${'$'}1; exit}')
+            fi
+            [ -n "${'$'}MONITOR" ] && echo "${'$'}MONITOR"
+        }
         apply_policy() {
 ${applyPolicy().prependIndent("            ")}
         }
@@ -159,7 +166,8 @@ ${applyPolicy().prependIndent("            ")}
             LAST=${'$'}(cat "${'$'}HEARTBEAT" 2>/dev/null)
             case "${'$'}LAST" in ''|*[!0-9]*) LAST=0 ;; esac
             AGE=${'$'}((NOW - LAST))
-            if ! pidof "${'$'}PACKAGE" >/dev/null 2>&1 || [ "${'$'}AGE" -gt 150 ] || [ "${'$'}AGE" -lt -150 ]; then
+            MONITOR_PID=${'$'}(monitor_pid)
+            if [ -z "${'$'}MONITOR_PID" ] || [ "${'$'}AGE" -gt 150 ] || [ "${'$'}AGE" -lt -150 ]; then
                 # Recheck after observing the process: an explicit stop must win this race.
                 [ -f "${'$'}CONTROL" ] || break
                 /system/bin/am start-foreground-service --user "${'$'}USER_ID" -n "${'$'}COMPONENT" \

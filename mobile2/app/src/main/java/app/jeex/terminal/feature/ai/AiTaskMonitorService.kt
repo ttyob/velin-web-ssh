@@ -20,6 +20,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Bundle
+import android.os.Message
+import android.os.Messenger
+import android.os.RemoteException
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -29,18 +33,32 @@ import app.jeex.terminal.MainActivity
 import app.jeex.terminal.R
 import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.AuthStore
+import app.jeex.terminal.core.net.AuthKeyValue
 import app.jeex.terminal.core.net.JeexApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+
+private class MonitorMemoryAuthKeyValue : AuthKeyValue {
+    private val strings = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val booleans = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val floats = java.util.concurrent.ConcurrentHashMap<String, Float>()
+    override fun getString(key: String, default: String): String = strings[key] ?: default
+    override fun putString(key: String, value: String) { strings[key] = value }
+    override fun getBoolean(key: String, default: Boolean): Boolean = booleans[key] ?: default
+    override fun putBoolean(key: String, value: Boolean) { booleans[key] = value }
+    override fun getFloat(key: String, default: Float): Float = floats[key] ?: default
+    override fun putFloat(key: String, value: Float) { floats[key] = value }
+}
 
 /**
  * Opt-in foreground service that keeps one WebSocket to /ws/ai/tasks alive
@@ -56,10 +74,15 @@ import okhttp3.WebSocketListener
 class AiTaskMonitorService : Service() {
 
     companion object {
-        private const val ACTION_START = "app.jeex.terminal.action.AI_MONITOR_START"
+        internal const val ACTION_START = "app.jeex.terminal.action.AI_MONITOR_START"
         private const val ACTION_STOP = "app.jeex.terminal.action.AI_MONITOR_STOP"
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
         private const val ACTION_RECONNECT = "app.jeex.terminal.action.AI_MONITOR_RECONNECT"
+        internal const val MSG_REQUEST_STATE = 200
+        internal const val MSG_VISIBILITY = 201
+        internal const val MSG_AUTH = 202
+        internal const val MSG_STATE = 100
+        internal const val KEY_RUNNING = "running"
         private const val EXTRA_SESSION = "sessionID"
         private const val EXTRA_STATE = "state"
         private const val EXTRA_ALERT = "alert"
@@ -68,10 +91,70 @@ class AiTaskMonitorService : Service() {
         private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
         private const val IDLE_TICK = 60_000L
         private const val TASK_POLL_INTERVAL = 15_000L
+        private val stateObservers = mutableSetOf<Messenger>()
+        private val observerDeaths = mutableMapOf<Messenger, IBinder.DeathRecipient>()
+        @Volatile private var activeService: AiTaskMonitorService? = null
+
+        internal fun handleControlMessage(msg: Message) {
+            synchronized(stateObservers) {
+                when (msg.what) {
+                    MSG_REQUEST_STATE -> msg.replyTo?.let(::registerObserver)
+                    MSG_VISIBILITY -> applyVisibility(msg.data)
+                    MSG_AUTH -> activeService?.applyAuth(msg.data)
+                }
+                stateObservers.toList().forEach { observer ->
+                    runCatching { observer.send(Message.obtain(null, MSG_STATE).apply { data = stateBundle() }) }
+                        .onFailure { removeObserver(observer) }
+                }
+            }
+        }
+
+        private fun stateBundle(): Bundle = Bundle().apply {
+            putBoolean(KEY_RUNNING, AiMonitorState.running.value)
+            putBoolean("connected", AiMonitorState.connected.value)
+            putInt("awaiting", AiMonitorState.awaiting.value)
+            putInt("active", AiMonitorState.activeRunning.value)
+            putString("error", AiMonitorState.error.value)
+            putSerializable("states", HashMap(AiMonitorState.sessionStates.value))
+        }
+
+        private fun registerObserver(observer: Messenger) {
+            val added = synchronized(stateObservers) { stateObservers.add(observer) }
+            if (!added) return
+            val death = IBinder.DeathRecipient { removeObserver(observer) }
+            val linked = runCatching { observer.binder.linkToDeath(death, 0) }.isSuccess
+            if (!linked) {
+                removeObserver(observer)
+                return
+            }
+            synchronized(stateObservers) {
+                if (observer in stateObservers) observerDeaths[observer] = death
+            }
+        }
+
+        private fun removeObserver(observer: Messenger) {
+            val death = synchronized(stateObservers) {
+                stateObservers.remove(observer)
+                observerDeaths.remove(observer)
+            }
+            death?.let { runCatching { observer.binder.unlinkToDeath(it, 0) } }
+            val noneLeft = synchronized(stateObservers) { stateObservers.isEmpty() }
+            if (noneLeft) {
+                AppVisibility.foreground = false
+                AiVisibleSession.sessionId = null
+            }
+        }
+
+        private fun applyVisibility(data: Bundle?) {
+            data ?: return
+            AppVisibility.foreground = data.getBoolean("foreground")
+            AiVisibleSession.sessionId = data.getString("visibleSession")?.takeIf { it.isNotBlank() }
+        }
 
         fun start(context: Context) {
             AuthStore(context).aiMonitorEnabled = true
             AiMonitorState.error.value = null
+            AiMonitorProcessBridge.ensureBound(context)
             val intent = Intent(context, AiTaskMonitorService::class.java).setAction(ACTION_START)
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure {
@@ -85,6 +168,7 @@ class AiTaskMonitorService : Service() {
         // Recreate so Android switches dataSync <-> specialUse instead of accumulating FGS types.
         fun reconfigure(context: Context) {
             if (!AuthStore(context).aiMonitorEnabled) return
+            AiMonitorProcessBridge.release(context)
             context.stopService(Intent(context, AiTaskMonitorService::class.java))
             start(context)
         }
@@ -95,6 +179,7 @@ class AiTaskMonitorService : Service() {
             RootResidentManager.reconcile(context)
             AiMonitorState.error.value = null
             context.stopService(Intent(context, AiTaskMonitorService::class.java))
+            AiMonitorProcessBridge.release(context)
             AiMonitorState.running.value = false
             AiMonitorState.connected.value = false
             AiMonitorState.clearStates()
@@ -104,13 +189,19 @@ class AiTaskMonitorService : Service() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val messenger = Messenger(object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(msg: Message) {
+            handleControlMessage(msg)
+        }
+    })
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val tasks = mutableMapOf<String, MonitorTask>()
     private val notificationState = AiTaskNotificationState()
     private val postedAlerts = mutableMapOf<String, MutableSet<AiTaskAlert>>()
     private var lastServiceText: String? = null
-    private val api: JeexApi by lazy { JeexApi(AuthStore(this)) }
+    private val processAuth by lazy { monitorAuthStore() }
+    private val api: JeexApi by lazy { JeexApi(processAuth) }
 
     private val residentPower by lazy { ResidentPower(this) }
     private val refreshResident = { refreshResidentPower() }
@@ -158,7 +249,7 @@ class AiTaskMonitorService : Service() {
                 }
                 val anchor = maxOf(backgroundSince, lastEventAt)
                 if (shouldStopIdleMonitor(ResidentConfig.enabled(this@AiTaskMonitorService), active, now - anchor, BACKGROUND_IDLE_LIMIT)) {
-                    AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
+                    disableMonitorPreference()
                     AiMonitorState.error.value = "后台 30 分钟没有任务活动，监控已自动停止"
                     shutdown()
                     return
@@ -170,6 +261,7 @@ class AiTaskMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeService = this
         stopping = false
         AiMonitorState.running.value = true
         AiMonitorState.error.value = null
@@ -177,25 +269,33 @@ class AiTaskMonitorService : Service() {
         ensureAiNotificationChannels(this)
         if (!startForegroundCompat(serviceNotification("正在连接服务器…"))) {
             AiMonitorState.error.value = "系统不允许后台监控，请检查通知权限"
-            AuthStore(this).aiMonitorEnabled = false
+            disableMonitorPreference()
             shutdown()
             return
         }
         if (!aiNotificationsPermissionGranted(this)) {
             AiMonitorState.error.value = "通知权限或应用通知总开关未开启，后台提醒无法显示"
-            AuthStore(this).aiMonitorEnabled = false
+            disableMonitorPreference()
             shutdown()
             return
         }
         registerNetworkRecovery()
+        scope.launch { AiMonitorState.running.collect { broadcastState() } }
+        scope.launch { AiMonitorState.connected.collect { broadcastState() } }
+        scope.launch { AiMonitorState.awaiting.collect { broadcastState() } }
+        scope.launch { AiMonitorState.activeRunning.collect { broadcastState() } }
+        scope.launch { AiMonitorState.sessionStates.collect { broadcastState() } }
+        scope.launch { AiMonitorState.error.collect { broadcastState() } }
         handler.postDelayed(pollRunnable, 3_000L)
         ResidentRuntime.onChange = refreshResident
         handler.postDelayed(idleRunnable, IDLE_TICK)
     }
 
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
     private fun refreshResidentPower() {
         residentPower.update(needsAiMonitorPower(
-            AuthStore(this).aiMonitorEnabled,
+            processAuth.aiMonitorEnabled,
             AppVisibility.foreground,
         ))
     }
@@ -204,17 +304,63 @@ class AiTaskMonitorService : Service() {
         RootResidentManager.networkHeartbeat(this)
     }
 
+    private fun monitorAuthStore(): AuthStore {
+        val target = AuthStore(MonitorMemoryAuthKeyValue())
+        val source = AuthStore(this)
+        target.serverUrl = source.serverUrl
+        target.cookieJarJson = source.cookieJarJson
+        target.csrfToken = source.csrfToken
+        target.loggedIn = source.loggedIn
+        target.lastUsername = source.lastUsername
+        target.aiMonitorEnabled = source.aiMonitorEnabled
+        target.aiNotifyAwaiting = source.aiNotifyAwaiting
+        target.aiNotifyFinished = source.aiNotifyFinished
+        target.aiNotifyInterrupted = source.aiNotifyInterrupted
+        return target
+    }
+
+    private fun applyAuth(data: Bundle?) {
+        data ?: return
+        val oldServer = processAuth.serverUrl
+        val oldUser = processAuth.lastUsername
+        processAuth.serverUrl = data.getString("serverUrl").orEmpty()
+        processAuth.cookieJarJson = data.getString("cookies").orEmpty()
+        processAuth.csrfToken = data.getString("csrf").orEmpty()
+        processAuth.loggedIn = data.getBoolean("loggedIn")
+        processAuth.lastUsername = data.getString("username").orEmpty()
+        processAuth.aiMonitorEnabled = data.getBoolean("monitorEnabled")
+        processAuth.aiNotifyAwaiting = data.getBoolean("notifyAwaiting", true)
+        processAuth.aiNotifyFinished = data.getBoolean("notifyFinished", true)
+        processAuth.aiNotifyInterrupted = data.getBoolean("notifyInterrupted", true)
+        if (!processAuth.aiMonitorEnabled) {
+            shutdown()
+            return
+        }
+        runCatching { api.reloadAuthState() }
+        refreshResidentPower()
+        if (oldServer != processAuth.serverUrl || oldUser != processAuth.lastUsername) reconnectSocket()
+    }
+
+    private fun disableMonitorPreference() {
+        processAuth.aiMonitorEnabled = false
+        runCatching { AuthStore(this).aiMonitorEnabled = false }
+    }
+
+    internal fun broadcastState() {
+        handleControlMessage(Message.obtain(null, MSG_REQUEST_STATE))
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val reconnectRequested = intent?.action == ACTION_RECONNECT
         when (intent?.action) {
             ACTION_STOP -> {
-                AuthStore(this).aiMonitorEnabled = false
+                disableMonitorPreference()
                 shutdown()
                 return START_NOT_STICKY
             }
             ACTION_MUTE -> muteTask(intent)
         }
-        val auth = AuthStore(this)
+        val auth = processAuth
         if (!auth.aiMonitorEnabled) {
             shutdown()
             return START_NOT_STICKY
@@ -239,9 +385,8 @@ class AiTaskMonitorService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
     override fun onDestroy() {
+        if (activeService === this) activeService = null
         stopping = true
         handler.removeCallbacksAndMessages(null)
         unregisterNetworkRecovery()
@@ -263,12 +408,12 @@ class AiTaskMonitorService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         AiMonitorState.error.value = "系统限制了后台运行时长，监控已停止"
-        AuthStore(this).aiMonitorEnabled = false
+        disableMonitorPreference()
         shutdown()
     }
 
     private fun shutdown() {
-        if (!AuthStore(this).aiMonitorEnabled || !AuthStore(this).loggedIn) {
+        if (!processAuth.aiMonitorEnabled || !processAuth.loggedIn) {
             RootResidentManager.clearMarker(this)
             RootResidentManager.reconcile(this)
         }
@@ -301,7 +446,7 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun alertPreferences(): AiTaskAlertPreferences {
-        val auth = AuthStore(this)
+        val auth = processAuth
         return AiTaskAlertPreferences(
             awaiting = auth.aiNotifyAwaiting,
             finished = auth.aiNotifyFinished,
@@ -420,7 +565,7 @@ class AiTaskMonitorService : Service() {
                 throw failure
             } catch (failure: ApiException) {
                 if (failure.status == 401 || failure.status == 403) {
-                    AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
+                    disableMonitorPreference()
                     AiMonitorState.error.value = "登录已失效，后台监控已停止"
                     shutdown()
                     return@launch
@@ -442,7 +587,7 @@ class AiTaskMonitorService : Service() {
     private fun connect() {
         if (stopping || connecting || socket != null) return
         AiMonitorState.connected.value = false
-        val auth = AuthStore(this)
+        val auth = processAuth
         if (!auth.aiMonitorEnabled) {
             shutdown()
             return
@@ -483,7 +628,7 @@ class AiTaskMonitorService : Service() {
                     AiMonitorState.connected.value = false
                     if (stopping) return@post
                     if (response?.code == 401 || response?.code == 403) {
-                        AuthStore(this@AiTaskMonitorService).aiMonitorEnabled = false
+                        disableMonitorPreference()
                         AiMonitorState.error.value = "登录已失效，后台监控已停止"
                         shutdown()
                         return@post

@@ -114,6 +114,7 @@ import app.jeex.terminal.BuildConfig
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.feature.ai.AiMonitorState
+import app.jeex.terminal.feature.ai.AiMonitorProcessBridge
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
 import app.jeex.terminal.feature.ai.aiNotificationsPermissionGranted
 import app.jeex.terminal.feature.security.AppLockConfig
@@ -1020,6 +1021,7 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 notifyAwaiting = it
                                 auth.aiNotifyAwaiting = it
+                                AiMonitorProcessBridge.syncAuth(context)
                             },
                         )
                         InsetRowDivider()
@@ -1030,6 +1032,7 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 notifyFinished = it
                                 auth.aiNotifyFinished = it
+                                AiMonitorProcessBridge.syncAuth(context)
                             },
                         )
                         InsetRowDivider()
@@ -1040,6 +1043,7 @@ fun SettingsScreen(
                             onCheckedChange = {
                                 notifyInterrupted = it
                                 auth.aiNotifyInterrupted = it
+                                AiMonitorProcessBridge.syncAuth(context)
                             },
                         )
                     }

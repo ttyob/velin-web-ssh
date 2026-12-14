@@ -1,5 +1,6 @@
 package app.jeex.terminal.feature.ai
 
+import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -67,5 +68,29 @@ object AiMonitorState {
         awaiting.value = 0
         activeRunning.value = 0
     }
+
+    private const val MSG_STATE = 100
+    private const val KEY_RUNNING = "running"
+    private const val KEY_CONNECTED = "connected"
+    private const val KEY_AWAITING = "awaiting"
+    private const val KEY_ACTIVE = "active"
+    private const val KEY_ERROR = "error"
+    private const val KEY_STATES = "states"
+
+    /** Called from the :monitor process to publish its state to the UI process. */
+    fun applyRemote(bundle: Bundle?) {
+        bundle ?: return
+        running.value = bundle.getBoolean(KEY_RUNNING)
+        connected.value = bundle.getBoolean(KEY_CONNECTED)
+        awaiting.value = bundle.getInt(KEY_AWAITING)
+        activeRunning.value = bundle.getInt(KEY_ACTIVE)
+        error.value = bundle.getString(KEY_ERROR)?.takeIf { it.isNotBlank() }
+        @Suppress("DEPRECATION")
+        val states = bundle.getSerializable(KEY_STATES) as? HashMap<*, *>
+        sessionStates.value = states?.entries?.mapNotNull { (key, value) ->
+            (key as? String)?.takeIf { it.isNotBlank() }?.let { it to value.toString() }
+        }?.toMap().orEmpty()
+    }
+
 }
 

@@ -563,10 +563,14 @@ fun AiScreen(
                     // Tell the background monitor which conversation is on
                     // screen so it only stays quiet for this one.
                     DisposableEffect(selected.id, active) {
-                        if (active) AiVisibleSession.sessionId = selected.id
+                        if (active) {
+                            AiVisibleSession.sessionId = selected.id
+                            AiMonitorProcessBridge.setVisibleSession(selected.id)
+                        }
                         onDispose {
                             if (AiVisibleSession.sessionId == selected.id) {
                                 AiVisibleSession.sessionId = null
+                                AiMonitorProcessBridge.setVisibleSession(null)
                             }
                         }
                     }

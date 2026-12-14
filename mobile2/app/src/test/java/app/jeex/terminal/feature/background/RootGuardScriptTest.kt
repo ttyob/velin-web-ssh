@@ -38,7 +38,7 @@ class RootGuardScriptTest {
         listOf(false, true).forEach { alive -> fixture { fixture ->
             fixture.control.writeText("1")
             fixture.heartbeat.writeText(if (alive) "0" else (System.currentTimeMillis() / 1000).toString())
-            fixture.command("pidof", if (alive) "exit 0" else "exit 1")
+            fixture.command("pidof", if (alive) "echo 12345" else "exit 1")
             fixture.command("am", """
                 case "${'$'}1" in
                   get-standby-bucket) echo 10 ;;
@@ -60,7 +60,7 @@ class RootGuardScriptTest {
     @Test fun healthyServiceIsNotRestartedAndDuplicateGuardExits() = fixture { fixture ->
         fixture.control.writeText("1")
         fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
-        fixture.command("pidof", "exit 0")
+        fixture.command("pidof", "echo 12345")
         val first = fixture.guard()
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
@@ -80,7 +80,7 @@ class RootGuardScriptTest {
         fixture.control.writeText("1")
         fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
         fixture.networkHeartbeat.writeText("0")
-        fixture.command("pidof", "exit 0")
+        fixture.command("pidof", "echo 12345")
         fixture.command("ip", "echo 'default via 10.0.0.1 dev wlan0'")
         fixture.command("am", """
             case "${'$'}1" in
@@ -101,7 +101,7 @@ class RootGuardScriptTest {
     @Test fun installationAndRemovalRestoreOnlyOurWhitelistAndBootFile() = fixture { fixture ->
         fixture.control.writeText("1")
         fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
-        fixture.command("pidof", "exit 0")
+        fixture.command("pidof", "echo 12345")
         fixture.command("id", "echo 0")
         val whitelist = File(fixture.directory, "whitelist")
         fixture.command("dumpsys", """
@@ -136,7 +136,7 @@ class RootGuardScriptTest {
     @Test fun guardReappliesAndRestoresStandbyAppOpsAndNetworkPolicy() = fixture { fixture ->
         fixture.control.writeText("1")
         fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
-        fixture.command("pidof", "exit 0")
+        fixture.command("pidof", "echo 12345")
         fixture.command("id", "echo 0")
         val state = File(fixture.directory, "policy-state").apply { mkdirs() }
         fixture.command("am", """
@@ -208,7 +208,7 @@ class RootGuardScriptTest {
         group.writeText("unchanged")
         fixture.control.writeText("1")
         fixture.heartbeat.writeText((System.currentTimeMillis() / 1000).toString())
-        fixture.command("pidof", "exit 0")
+        fixture.command("pidof", "echo 12345")
         fixture.command("sleep", "rm -f '${fixture.control}'")
         val process = fixture.guard()
         assertTrue(process.waitFor(3, TimeUnit.SECONDS))

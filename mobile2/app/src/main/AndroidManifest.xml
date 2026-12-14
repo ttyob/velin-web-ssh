@@ -39,6 +39,7 @@
         <service
             android:name=".feature.ai.AiTaskMonitorService"
             android:exported="false"
+            android:process=":monitor"
             android:foregroundServiceType="dataSync|specialUse"
             android:stopWithTask="false">
             <property

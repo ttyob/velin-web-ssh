@@ -119,6 +119,10 @@ internal class RootGuardScript(val packageName: String, val userId: Int, val fil
         COMPONENT=${residentShellQuote(component)}
         USER_ID=$userId
         [ -f "${'$'}CONTROL" ] || exit 0
+        umask 077
+        # Raise priority against both Android LMK and vendor task cleaners. The
+        # guard remains bounded to this user-enabled installation.
+        echo -1000 > "/proc/${'$'}${'$'}/oom_score_adj" 2>/dev/null || true
         # Some su providers inherit the application's cgroup. Move only this
         # root guard out so killing/freezing the app does not kill its recovery path.
         for GROUP in /sys/fs/cgroup/cgroup.procs /acct/cgroup.procs /dev/memcg/cgroup.procs /dev/memcg/apps/cgroup.procs; do
@@ -192,7 +196,7 @@ ${applyPolicy().prependIndent("            ")}
                         -a app.jeex.terminal.action.AI_MONITOR_RECONNECT >/dev/null 2>&1
                 fi
             fi
-            sleep 20
+            sleep 10
         done
     """.trimIndent() + "\n"
 
@@ -203,7 +207,11 @@ ${applyPolicy().prependIndent("            ")}
         # Credential-protected app files become available after user unlock.
         while [ "${'$'}(getprop sys.user.$userId.ce_available)" != "true" ]; do sleep 10; done
         [ -f ${residentShellQuote("$filesDirectory/enabled")} ] || exit 0
-        /system/bin/sh ${residentShellQuote("$base/guard.sh")} >/dev/null 2>&1 &
+        if command -v setsid >/dev/null 2>&1; then
+            setsid /system/bin/sh ${residentShellQuote("$base/guard.sh")} </dev/null >/dev/null 2>&1 &
+        else
+            nohup /system/bin/sh ${residentShellQuote("$base/guard.sh")} </dev/null >/dev/null 2>&1 &
+        fi
     """.trimIndent() + "\n"
 
     fun install(source: String, bootSource: String): String = """
@@ -229,7 +237,11 @@ ${applyPolicy().prependIndent("            ")}
         fi
         [ -f ${residentShellQuote("$filesDirectory/enabled")} ] || exit 11
         # Detach from su/app pipes; the guard survives an application process kill.
-        nohup /system/bin/sh ${residentShellQuote("$base/guard.sh")} </dev/null >/dev/null 2>&1 &
+        if command -v setsid >/dev/null 2>&1; then
+            setsid /system/bin/sh ${residentShellQuote("$base/guard.sh")} </dev/null >/dev/null 2>&1 &
+        else
+            nohup /system/bin/sh ${residentShellQuote("$base/guard.sh")} </dev/null >/dev/null 2>&1 &
+        fi
         sleep 1
         GUARD_PID=${'$'}(cat ${residentShellQuote("$base/lock/pid")} 2>/dev/null)
         case "${'$'}GUARD_PID" in ''|*[!0-9]*) exit 12 ;; esac

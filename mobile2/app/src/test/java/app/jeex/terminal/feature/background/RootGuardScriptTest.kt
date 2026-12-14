@@ -24,6 +24,9 @@ class RootGuardScriptTest {
         assertTrue(script.boot().contains("sys.user.10.ce_available"))
         assertFalse(script.boot().contains("is-user-unlocked")) // unavailable on Android 10
         assertFalse(script.guard().contains("MainActivity"))
+        assertTrue(script.guard().contains("/oom_score_adj"))
+        assertTrue(script.guard().contains("sleep 10"))
+        assertTrue(script.install("/a", "/b").contains("setsid"))
     }
 
     @Test fun guardStopsWithoutControlFile() = fixture { fixture ->
@@ -242,7 +245,7 @@ class RootGuardScriptTest {
             .replace("/dev/memcg/", File(directory, "cgroups/memory").absolutePath + "/")
             .replace("/system/bin/am", File(bin, "am").absolutePath)
             .replace("/system/bin/ip", File(bin, "ip").absolutePath)
-            .replace("/system/bin/sh", "/bin/sh").replace("sleep 20", "sleep 0.05")
+            .replace("/system/bin/sh", "/bin/sh").replace("sleep 10", "sleep 0.05")
         fun guard(): Process {
             val file = File(base, "guard.sh").apply { writeText(adapt(script.guard())) }
             return process(listOf("/bin/sh", file.absolutePath))

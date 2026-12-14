@@ -8,6 +8,7 @@ import app.jeex.terminal.feature.background.RootResidentManager
 import app.jeex.terminal.feature.background.needsAiMonitorPower
 import app.jeex.terminal.feature.background.shouldStopIdleMonitor
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -78,6 +79,7 @@ class AiTaskMonitorService : Service() {
         private const val ACTION_STOP = "app.jeex.terminal.action.AI_MONITOR_STOP"
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
         private const val ACTION_RECONNECT = "app.jeex.terminal.action.AI_MONITOR_RECONNECT"
+        private const val ACTION_RESTORE_NOTIFICATION = "app.jeex.terminal.action.AI_MONITOR_RESTORE_NOTIFICATION"
         internal const val MSG_REQUEST_STATE = 200
         internal const val MSG_VISIBILITY = 201
         internal const val MSG_AUTH = 202
@@ -91,6 +93,7 @@ class AiTaskMonitorService : Service() {
         private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
         private const val IDLE_TICK = 60_000L
         private const val TASK_POLL_INTERVAL = 15_000L
+        private const val NOTIFICATION_GUARD_INTERVAL = 5_000L
         private val stateObservers = mutableSetOf<Messenger>()
         private val observerDeaths = mutableMapOf<Messenger, IBinder.DeathRecipient>()
         @Volatile private var activeService: AiTaskMonitorService? = null
@@ -229,6 +232,21 @@ class AiTaskMonitorService : Service() {
         }
     }
 
+    // Some OEM task cleaners remove the foreground notification while leaving
+    // :monitor alive. The old text cache then prevented it from ever returning.
+    private val notificationGuardRunnable = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            val notificationPresent = runCatching {
+                getSystemService(NotificationManager::class.java)
+                    ?.activeNotifications
+                    ?.any { it.id == SERVICE_NOTIFICATION_ID && it.packageName == packageName }
+            }.getOrNull()
+            if (notificationPresent == false) reassertForegroundNotification()
+            handler.postDelayed(this, NOTIFICATION_GUARD_INTERVAL)
+        }
+    }
+
     // JeexApi's OkHttp client already provides protocol-level ping/pong and
     // detects dead sockets. A second application-level heartbeat adds no liveness.
 
@@ -287,6 +305,7 @@ class AiTaskMonitorService : Service() {
         scope.launch { AiMonitorState.sessionStates.collect { broadcastState() } }
         scope.launch { AiMonitorState.error.collect { broadcastState() } }
         handler.postDelayed(pollRunnable, 3_000L)
+        handler.postDelayed(notificationGuardRunnable, NOTIFICATION_GUARD_INTERVAL)
         ResidentRuntime.onChange = refreshResident
         handler.postDelayed(idleRunnable, IDLE_TICK)
     }
@@ -371,6 +390,9 @@ class AiTaskMonitorService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_START || intent?.action == ACTION_RESTORE_NOTIFICATION) {
+            reassertForegroundNotification()
+        }
         if (intent?.action == null || intent.action == ACTION_START) {
             RootResidentManager.reconcile(this)
         }
@@ -383,6 +405,18 @@ class AiTaskMonitorService : Service() {
             connect()
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (stopping || !processAuth.aiMonitorEnabled) return
+        handler.postDelayed({
+            if (!stopping) {
+                reassertForegroundNotification()
+                RootResidentManager.heartbeat(this)
+                RootResidentManager.reconcile(this)
+            }
+        }, 300L)
     }
 
     override fun onDestroy() {
@@ -466,6 +500,16 @@ class AiTaskMonitorService : Service() {
         }.isSuccess
     }
 
+    private fun reassertForegroundNotification() {
+        if (stopping) return
+        val text = serviceText()
+        if (startForegroundCompat(serviceNotification(text))) {
+            lastServiceText = text
+        } else {
+            AiMonitorState.error.value = "系统移除了后台通知，正在尝试恢复"
+        }
+    }
+
     private fun serviceNotification(text: String): Notification {
         val open = PendingIntent.getActivity(
             this,
@@ -481,11 +525,20 @@ class AiTaskMonitorService : Service() {
             Intent(this, AiTaskMonitorService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val restore = PendingIntent.getForegroundService(
+            this,
+            2,
+            Intent(this, AiTaskMonitorService::class.java)
+                .setData(Uri.parse("jeex://ai-monitor/restore"))
+                .setAction(ACTION_RESTORE_NOTIFICATION),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, AI_TASK_MONITOR_CHANNEL)
             .setSmallIcon(R.drawable.ic_ai_task)
             .setContentTitle(if (ResidentConfig.enabled(this)) "Jeex 后台常驻" else "AI 后台监控")
             .setContentText(text)
             .setContentIntent(open)
+            .setDeleteIntent(restore)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)

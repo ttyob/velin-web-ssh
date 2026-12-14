@@ -4,6 +4,13 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## Android v0.4.16
+
+- 修复部分系统或 ROM 划掉最近任务时移除常驻通知、但 `:monitor` 进程仍存活的问题。服务每 5 秒检查自己的前台通知，缺失时重新调用 `startForeground`；通知被单独移除时通过 `deleteIntent` 立即触发恢复。
+- 监控服务新增 `onTaskRemoved` 处理，最近任务消失后主动重新发布前台通知并刷新 Root 心跳，不再依赖通知正文发生变化才刷新。
+- Root 守护通过 `setsid` 建立独立 session，并设置 `oom_score_adj=-1000`；进程与通知检查间隔由 20 秒缩短为 10 秒，降低厂商任务清理同时带走守护进程的概率。
+- 本版本只更新 Android，服务端继续使用 `v0.3.98`。
+
 ## Android v0.4.15
 
 - AI 会话列表和对话页顶部会话下拉统一使用各 Agent 厂家标识：Codex 使用 OpenAI 标志，Claude 使用 Claude starburst，agy 使用 Google Antigravity 标志，并补齐 Gemini、OpenCode、Aider、Goose 与 Cursor 图标。

@@ -226,11 +226,14 @@ fun AiScreen(
     val inPip = pip?.active == true
     val context = LocalContext.current
     val density = LocalDensity.current
+    val screenFocusManager = LocalFocusManager.current
+    val screenKeyboardController = LocalSoftwareKeyboardController.current
     val store = remember(api) { AiBindingStore(context, api.json, api.auth) }
     val snapshotStore = remember(api) {
         AiConversationStore(context.cacheDir, api.json, api.auth.serverUrl + "\u0000" + api.auth.lastUsername)
     }
     val conversationSavedState = rememberSaveableStateHolder()
+    val conversationStates = remember(api) { AiConversationStateCache() }
     val screenScope = rememberCoroutineScope()
     var preferences by remember { mutableStateOf(store.load()) }
     var sessions by remember { mutableStateOf<List<SessionRecord>>(emptyList()) }
@@ -262,6 +265,16 @@ fun AiScreen(
     var expandedChromeHeight by remember { mutableStateOf(64.dp) }
     var inForeground by remember { mutableStateOf(true) }
     BackHandler(enabled = active && !showSessions, onBack = onBack)
+
+    // Clear an IME restored with the screen when entering this tab. Switching
+    // conversations keeps the current focus and keyboard because active does
+    // not change.
+    LaunchedEffect(active) {
+        if (active) {
+            screenFocusManager.clearFocus(force = true)
+            screenKeyboardController?.hide()
+        }
+    }
 
     LaunchedEffect(openSession?.id) {
         openSession?.let { session ->
@@ -445,7 +458,9 @@ fun AiScreen(
 
     fun forget(sessionId: String) {
         preferences = store.remove(sessionId)
-        conversationSavedState.removeState(api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + sessionId)
+        val stateKey = aiConversationStateKey(api.auth.serverUrl, api.auth.lastUsername, sessionId)
+        conversationStates.remove(stateKey)
+        conversationSavedState.removeState(stateKey)
         screenScope.launch(Dispatchers.IO) { snapshotStore.remove(sessionId) }
         if (currentId == sessionId) { currentId = ""; showSessions = true }
     }
@@ -574,12 +589,20 @@ fun AiScreen(
                             }
                         }
                     }
-                    conversationSavedState.SaveableStateProvider(api.auth.serverUrl + "\u0000" + api.auth.lastUsername + "\u0000" + selected.id) {
+                    val conversationKey = aiConversationStateKey(
+                        api.auth.serverUrl,
+                        api.auth.lastUsername,
+                        selected.id,
+                    )
+                    val conversationState = conversationStates.getOrPut(conversationKey) {
+                        AiConversationState(conversationInfo)
+                    }
+                    conversationSavedState.SaveableStateProvider(conversationKey) {
                         AiConversation(
+                            state = conversationState,
                             api = api,
                             session = selected,
                             snapshotStore = snapshotStore,
-                            initialInfo = conversationInfo,
                             sessionVerified = selected.status != "cached" && !restorePending,
                             entryError = error,
                             active = active && inForeground,
@@ -831,6 +854,31 @@ internal data class AiMessageMenuTarget(
     val previousPrompt: String = "",
 )
 
+private class AiConversationStateCache(private val maxEntries: Int = 8) {
+    private val states = LinkedHashMap<String, AiConversationState>(16, 0.75f, true)
+
+    fun getOrPut(key: String, initial: () -> AiConversationState): AiConversationState {
+        states[key]?.let { return it }
+        return initial().also { state ->
+            states[key] = state
+            while (states.size > maxEntries) {
+                val oldest = states.entries.iterator()
+                if (oldest.hasNext()) {
+                    oldest.next()
+                    oldest.remove()
+                }
+            }
+        }
+    }
+
+    fun remove(key: String) {
+        states.remove(key)
+    }
+}
+
+private fun aiConversationStateKey(serverUrl: String, username: String, sessionId: String): String =
+    serverUrl + "\u0000" + username + "\u0000" + sessionId
+
 /** Session state lives in one holder to keep Compose bytecode within Android 10 verifier limits. */
 private class AiConversationState(initialInfo: AiInfo) {
     var info by mutableStateOf<AiInfo?>(initialInfo.copy(
@@ -929,10 +977,10 @@ private class AiConversationState(initialInfo: AiInfo) {
 
 @Composable
 private fun AiConversation(
+    state: AiConversationState,
     api: JeexApi,
     session: SessionRecord,
     snapshotStore: AiConversationStore,
-    initialInfo: AiInfo,
     sessionVerified: Boolean,
     entryError: String?,
     active: Boolean,
@@ -943,7 +991,6 @@ private fun AiConversation(
     onOpenTerminal: (() -> Unit)? = null,
     onOpenFiles: ((String) -> Unit)? = null,
 ) {
-    val state = remember(session.id) { AiConversationState(initialInfo) }
     state.ConversationContent(
         api, session, snapshotStore, sessionVerified, entryError, active,
         chromeVisible, chromeTopPadding, expandedChromeHeight,
@@ -972,18 +1019,6 @@ private fun AiConversationState.ConversationContent(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val density = LocalDensity.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    // Returning from another tab can restore the last focused text field and
-    // reopen the IME. Enter conversations in reading mode; typing is explicit.
-    LaunchedEffect(sessionId, active) {
-        if (active) {
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-        }
-    }
-
     val streamMutex = remember(sessionId) { Mutex() }
     val markdownLinkHandler = rememberAiMarkdownLinkHandler(api, session, info?.directory.orEmpty(), onOpenFiles)
     val markdownImageTransformer = rememberAiMarkdownImageTransformer(
@@ -1333,7 +1368,7 @@ private fun AiConversationState.ConversationContent(
 
     LaunchedEffect(sessionId, active, wsFallback, sessionVerified) {
         restoreReady = false
-        connectionVerified = false
+        if (messages.isEmpty() || info?.inputAvailable != true) connectionVerified = false
         if (!active || wsFallback || !sessionVerified) return@LaunchedEffect
         try {
             // The session list already tells us whether restore is necessary;

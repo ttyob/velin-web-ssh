@@ -4,6 +4,14 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## Android v0.4.17
+
+- 移除 Root 守护、Root 脚本、`/data/adb/service.d` 开机脚本、AppOps/App Standby/cgroup/网络白名单修改、开机广播恢复、CPU WakeLock、Wi-Fi 锁和终端常驻追踪。
+- 升级后安排一次性的旧版遗留清理：停止旧守护进程，恢复旧脚本记录过的 AppOps/Standby/网络策略，并删除旧开机脚本与数据目录；清理完成后不再启动 Root 进程。
+- AI 后台监控收缩为普通独立前台服务：只保留 `START_STICKY`、WebSocket/REST 状态监控、常驻通知自恢复和 `onTaskRemoved` 通知恢复；不再因后台闲置 30 分钟自动停止。
+- 设置页删除“持续后台运行”“Root 守护”及状态展示，只保留“常驻通知与后台提醒”和打开系统电池优化页面的入口。应用不再自动修改系统省电策略。
+- Android 14+ 的任务提醒服务使用 `specialUse` 前台服务类型，旧系统继续使用 `dataSync`。实际存活时长仍受 Android 和厂商后台策略限制。
+
 ## Android v0.4.16
 
 - 修复部分系统或 ROM 划掉最近任务时移除常驻通知、但 `:monitor` 进程仍存活的问题。服务每 5 秒检查自己的前台通知，缺失时重新调用 `startForeground`；通知被单独移除时通过 `deleteIntent` 立即触发恢复。

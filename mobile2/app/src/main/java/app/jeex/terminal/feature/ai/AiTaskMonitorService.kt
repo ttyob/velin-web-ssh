@@ -1,12 +1,6 @@
 package app.jeex.terminal.feature.ai
 
 import android.annotation.SuppressLint
-import app.jeex.terminal.feature.background.ResidentConfig
-import app.jeex.terminal.feature.background.ResidentRuntime
-import app.jeex.terminal.feature.background.ResidentPower
-import app.jeex.terminal.feature.background.RootResidentManager
-import app.jeex.terminal.feature.background.needsAiMonitorPower
-import app.jeex.terminal.feature.background.shouldStopIdleMonitor
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -25,7 +19,6 @@ import android.os.Bundle
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
-import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -68,9 +61,10 @@ private class MonitorMemoryAuthKeyValue : AuthKeyValue {
  * infrastructure, so a persistent notification is the price of learning that
  * Codex or Claude is waiting for approval.
  *
- * Ordinary mode stops after 30 idle minutes. User-enabled resident mode keeps
- * this foreground service alive and protects active background terminal/task
- * connections. An optional authorised root guard restores only this service.
+ * This is deliberately a plain foreground service: no root process, AppOps
+ * changes, wake locks, boot hooks or other device-wide maintenance. START_STICKY
+ * and the ongoing notification provide best-effort persistence within the
+ * background limits enforced by Android and the device vendor.
  */
 class AiTaskMonitorService : Service() {
 
@@ -78,7 +72,6 @@ class AiTaskMonitorService : Service() {
         internal const val ACTION_START = "app.jeex.terminal.action.AI_MONITOR_START"
         private const val ACTION_STOP = "app.jeex.terminal.action.AI_MONITOR_STOP"
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
-        private const val ACTION_RECONNECT = "app.jeex.terminal.action.AI_MONITOR_RECONNECT"
         private const val ACTION_RESTORE_NOTIFICATION = "app.jeex.terminal.action.AI_MONITOR_RESTORE_NOTIFICATION"
         internal const val MSG_REQUEST_STATE = 200
         internal const val MSG_VISIBILITY = 201
@@ -90,8 +83,6 @@ class AiTaskMonitorService : Service() {
         private const val EXTRA_ALERT = "alert"
 
         private const val SERVICE_NOTIFICATION_ID = 8401
-        private const val BACKGROUND_IDLE_LIMIT = 30 * 60 * 1000L
-        private const val IDLE_TICK = 60_000L
         private const val TASK_POLL_INTERVAL = 15_000L
         private const val NOTIFICATION_GUARD_INTERVAL = 5_000L
         private val stateObservers = mutableSetOf<Messenger>()
@@ -162,24 +153,12 @@ class AiTaskMonitorService : Service() {
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure {
                     AuthStore(context).aiMonitorEnabled = false
-                    RootResidentManager.clearMarker(context)
-                    RootResidentManager.reconcile(context)
                     AiMonitorState.error.value = it.message ?: "无法启动后台监控"
                 }
         }
 
-        // Recreate so Android switches dataSync <-> specialUse instead of accumulating FGS types.
-        fun reconfigure(context: Context) {
-            if (!AuthStore(context).aiMonitorEnabled) return
-            AiMonitorProcessBridge.release(context)
-            context.stopService(Intent(context, AiTaskMonitorService::class.java))
-            start(context)
-        }
-
         fun stop(context: Context) {
             AuthStore(context).aiMonitorEnabled = false
-            RootResidentManager.clearMarker(context)
-            RootResidentManager.reconcile(context)
             AiMonitorState.error.value = null
             context.stopService(Intent(context, AiTaskMonitorService::class.java))
             AiMonitorProcessBridge.release(context)
@@ -206,14 +185,10 @@ class AiTaskMonitorService : Service() {
     private val processAuth by lazy { monitorAuthStore() }
     private val api: JeexApi by lazy { JeexApi(processAuth) }
 
-    private val residentPower by lazy { ResidentPower(this) }
-    private val refreshResident = { refreshResidentPower() }
     private var socket: WebSocket? = null
     private var connecting = false
     private var stopping = false
     private var attempt = 0
-    private var lastEventAt = 0L
-    private var backgroundSince = 0L
     private var receivedTaskSnapshot = false
     private var taskFrameVersion = 0L
     private var polling = false
@@ -250,40 +225,12 @@ class AiTaskMonitorService : Service() {
     // JeexApi's OkHttp client already provides protocol-level ping/pong and
     // detects dead sockets. A second application-level heartbeat adds no liveness.
 
-    private val idleRunnable = object : Runnable {
-        override fun run() {
-            if (stopping) return
-            RootResidentManager.heartbeat(this@AiTaskMonitorService)
-            refreshResidentPower()
-            val now = SystemClock.elapsedRealtime()
-            if (AppVisibility.foreground) {
-                backgroundSince = 0L
-            } else {
-                if (backgroundSince == 0L) backgroundSince = now
-                // A live turn is exactly what the monitor exists for; only stop
-                // when nothing runs and no transition happened for 30 minutes.
-                val active = tasks.values.any {
-                    it.state == "running" || it.state == "awaiting_input" || it.state == "pending"
-                }
-                val anchor = maxOf(backgroundSince, lastEventAt)
-                if (shouldStopIdleMonitor(ResidentConfig.enabled(this@AiTaskMonitorService), active, now - anchor, BACKGROUND_IDLE_LIMIT)) {
-                    disableMonitorPreference()
-                    AiMonitorState.error.value = "后台 30 分钟没有任务活动，监控已自动停止"
-                    shutdown()
-                    return
-                }
-            }
-            handler.postDelayed(this, IDLE_TICK)
-        }
-    }
-
     override fun onCreate() {
         super.onCreate()
         activeService = this
         stopping = false
         AiMonitorState.running.value = true
         AiMonitorState.error.value = null
-        lastEventAt = SystemClock.elapsedRealtime()
         ensureAiNotificationChannels(this)
         if (!startForegroundCompat(serviceNotification("正在连接服务器…"))) {
             AiMonitorState.error.value = "系统不允许后台监控，请检查通知权限"
@@ -306,22 +253,9 @@ class AiTaskMonitorService : Service() {
         scope.launch { AiMonitorState.error.collect { broadcastState() } }
         handler.postDelayed(pollRunnable, 3_000L)
         handler.postDelayed(notificationGuardRunnable, NOTIFICATION_GUARD_INTERVAL)
-        ResidentRuntime.onChange = refreshResident
-        handler.postDelayed(idleRunnable, IDLE_TICK)
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
-
-    private fun refreshResidentPower() {
-        residentPower.update(needsAiMonitorPower(
-            processAuth.aiMonitorEnabled,
-            AppVisibility.foreground,
-        ))
-    }
-
-    private fun markNetworkHealthy() {
-        RootResidentManager.networkHeartbeat(this)
-    }
 
     private fun monitorAuthStore(): AuthStore {
         val target = AuthStore(MonitorMemoryAuthKeyValue())
@@ -356,7 +290,6 @@ class AiTaskMonitorService : Service() {
             return
         }
         runCatching { api.reloadAuthState() }
-        refreshResidentPower()
         if (oldServer != processAuth.serverUrl || oldUser != processAuth.lastUsername) reconnectSocket()
     }
 
@@ -370,7 +303,6 @@ class AiTaskMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val reconnectRequested = intent?.action == ACTION_RECONNECT
         when (intent?.action) {
             ACTION_STOP -> {
                 disableMonitorPreference()
@@ -393,17 +325,7 @@ class AiTaskMonitorService : Service() {
         if (intent?.action == ACTION_START || intent?.action == ACTION_RESTORE_NOTIFICATION) {
             reassertForegroundNotification()
         }
-        if (intent?.action == null || intent.action == ACTION_START) {
-            RootResidentManager.reconcile(this)
-        }
-        RootResidentManager.heartbeat(this)
-        refreshResidentPower()
-        if (reconnectRequested) {
-            reconnectSocket()
-            pollTaskCenter()
-        } else {
-            connect()
-        }
+        connect()
         return START_STICKY
     }
 
@@ -411,11 +333,7 @@ class AiTaskMonitorService : Service() {
         super.onTaskRemoved(rootIntent)
         if (stopping || !processAuth.aiMonitorEnabled) return
         handler.postDelayed({
-            if (!stopping) {
-                reassertForegroundNotification()
-                RootResidentManager.heartbeat(this)
-                RootResidentManager.reconcile(this)
-            }
+            if (!stopping) reassertForegroundNotification()
         }, 300L)
     }
 
@@ -429,29 +347,11 @@ class AiTaskMonitorService : Service() {
         socket = null
         AiMonitorState.running.value = false
         AiMonitorState.connected.value = false
-        if (ResidentRuntime.onChange === refreshResident) ResidentRuntime.onChange = null
-        residentPower.close()
-        ResidentConfig.heartbeat(this).delete()
         NotificationManagerCompat.from(this).cancel(SERVICE_NOTIFICATION_ID)
         super.onDestroy()
     }
 
-    /**
-     * Android 15 caps dataSync foreground services at six hours. Ending
-     * cleanly beats letting the system kill the process mid-alert.
-     */
-    override fun onTimeout(startId: Int, fgsType: Int) {
-        AiMonitorState.error.value = "系统限制了后台运行时长，监控已停止"
-        disableMonitorPreference()
-        shutdown()
-    }
-
     private fun shutdown() {
-        if (!processAuth.aiMonitorEnabled || !processAuth.loggedIn) {
-            RootResidentManager.clearMarker(this)
-            RootResidentManager.reconcile(this)
-        }
-        residentPower.close()
         stopping = true
         handler.removeCallbacksAndMessages(null)
         socket?.close(1000, "service stopped")
@@ -490,7 +390,7 @@ class AiTaskMonitorService : Service() {
 
     private fun startForegroundCompat(notification: Notification): Boolean {
         val type = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && ResidentConfig.enabled(this) ->
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             else -> 0
@@ -535,7 +435,7 @@ class AiTaskMonitorService : Service() {
         )
         return NotificationCompat.Builder(this, AI_TASK_MONITOR_CHANNEL)
             .setSmallIcon(R.drawable.ic_ai_task)
-            .setContentTitle(if (ResidentConfig.enabled(this)) "Jeex 后台常驻" else "AI 后台监控")
+            .setContentTitle("AI 后台监控")
             .setContentText(text)
             .setContentIntent(open)
             .setDeleteIntent(restore)
@@ -610,7 +510,6 @@ class AiTaskMonitorService : Service() {
                 val snapshot = withContext(Dispatchers.IO) { api.aiTasks().map { it.toMonitorTask() } }
                 if (stopping) return@launch
                 if (requestVersion == taskFrameVersion) handleTaskSnapshot(snapshot)
-                markNetworkHealthy()
                 AiMonitorState.connected.value = true
                 AiMonitorState.error.value = null
                 if (socket == null && !connecting) connect()
@@ -657,7 +556,6 @@ class AiTaskMonitorService : Service() {
                     socket = webSocket
                     connecting = false
                     attempt = 0
-                    markNetworkHealthy()
                     AiMonitorState.connected.value = true
                     AiMonitorState.error.value = null
                     updateServiceNotification("已连接，等待任务状态")
@@ -667,7 +565,6 @@ class AiTaskMonitorService : Service() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 handler.post {
                     if (socket === webSocket) {
-                        markNetworkHealthy()
                         handleFrame(text)
                     }
                 }
@@ -737,7 +634,6 @@ class AiTaskMonitorService : Service() {
                     cancelAlert(task.id)
                 }
                 notificationState.observe(task)
-                if (tasks[task.id] != task) lastEventAt = SystemClock.elapsedRealtime()
                 tasks[task.id] = task
                 updateServiceNotification(serviceText())
                 handleTransition(task, frame.previous)
@@ -755,7 +651,6 @@ class AiTaskMonitorService : Service() {
         }.forEach { cancelAlert(it) }
         notificationState.retainTasks(next.keys)
         // Identical reconnect snapshots are not new activity.
-        if (tasks != next) lastEventAt = SystemClock.elapsedRealtime()
         tasks.clear()
         tasks.putAll(next)
         tasks.values.forEach { notificationState.observe(it) }
@@ -855,7 +750,6 @@ class AiTaskMonitorService : Service() {
     }
 
     private fun serviceText(): String {
-        refreshResidentPower()
         val stateMap = tasks.mapValues { it.value.state }
         AiMonitorState.updateStates(stateMap)
         val awaiting = stateMap.values.count { it == "awaiting_input" }

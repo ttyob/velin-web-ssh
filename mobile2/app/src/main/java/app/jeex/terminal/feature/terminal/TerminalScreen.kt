@@ -1,6 +1,5 @@
 package app.jeex.terminal.feature.terminal
 
-import app.jeex.terminal.feature.background.ResidentTerminalTarget
 import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
 import app.jeex.terminal.feature.pip.PictureInPictureTarget
 import app.jeex.terminal.feature.pip.hideInPictureInPicture
@@ -229,7 +228,6 @@ fun TerminalScreen(
     val inPip = pip?.active == true
     val rootView = LocalView.current
     PictureInPictureTarget()
-    ResidentTerminalTarget()
     val sessionState = rememberSaveableStateHolder()
     key(session.id) {
         sessionState.SaveableStateProvider(session.id) {

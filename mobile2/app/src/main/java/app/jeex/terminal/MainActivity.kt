@@ -1,6 +1,5 @@
 package app.jeex.terminal
 
-import app.jeex.terminal.feature.background.ResidentRuntime
 import android.content.res.Configuration
 import androidx.compose.runtime.SideEffect
 import app.jeex.terminal.feature.pip.SessionPictureInPicture
@@ -198,13 +197,11 @@ class MainActivity : FragmentActivity() {
         val app = application as JeexApplication
         if (app.container.authStore.aiMonitorEnabled) AiMonitorProcessBridge.ensureBound(this)
         AiMonitorProcessBridge.setForeground(true)
-        ResidentRuntime.changed()
     }
 
     override fun onStop() {
         AppVisibility.foreground = false
         AiMonitorProcessBridge.setForeground(false)
-        ResidentRuntime.changed()
         super.onStop()
     }
 

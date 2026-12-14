@@ -1,6 +1,5 @@
 package app.jeex.terminal.feature.settings
 
-import app.jeex.terminal.feature.background.ResidentSettingsSection
 import app.jeex.terminal.feature.pip.LocalSessionPictureInPicture
 import app.jeex.terminal.feature.pip.autoPictureInPicture
 import app.jeex.terminal.feature.pip.saveAutoPictureInPicture
@@ -10,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -83,6 +83,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -110,6 +111,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.jeex.terminal.BuildConfig
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
@@ -150,7 +154,7 @@ private enum class SettingsPage(val title: String) {
     Appearance("外观与主题"),
     Background("应用背景图"),
     Terminal("终端显示"),
-    Monitor("后台运行"),
+    Monitor("后台提醒"),
     SmallWindow("会话小窗"),
     Security("启动安全校验"),
     Update("客户端更新"),
@@ -491,7 +495,7 @@ fun SettingsScreen(
                         SettingsListRow(
                             icon = Icons.Rounded.NotificationsActive,
                             iconBg = Color(0xFF8B5CF6),
-                            title = "后台运行",
+                            title = "后台提醒",
                             value = if (monitorRunning) "已开启" else "未开启",
                             onClick = { page = SettingsPage.Monitor },
                         )
@@ -939,7 +943,7 @@ fun SettingsScreen(
                 SettingsPage.Monitor -> {
                     GroupedSection(
                         header = "后台任务提醒",
-                        footer = "开启后通知栏会常驻一条监控通知；锁屏或切到后台仍会收到等待确认、完成和中断提醒。默认关闭；未开启下方持续后台运行时，闲置 30 分钟会自动停止。",
+                        footer = "开启后会以前台服务维持任务连接，并尽量保持一条常驻通知，直到你手动关闭。系统或厂商仍可能根据后台策略停止连接。",
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -963,7 +967,7 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    "保持后台连接",
+                                    "常驻通知与后台提醒",
                                     style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                                 )
                                 Text(
@@ -1048,10 +1052,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    ResidentSettingsSection(auth = auth, onMonitorEnabled = {
-                        monitorEnabled = true
-                        notificationsGranted = notificationsAllowed(context)
-                    })
+                    BatteryOptimizationSection()
 
                     monitorError?.takeIf { it.isNotBlank() }?.let { message ->
                         GroupedSection(header = "状态") {
@@ -1841,6 +1842,64 @@ internal fun InsetRowDivider(startPadding: androidx.compose.ui.unit.Dp = 54.dp) 
         modifier = Modifier.padding(start = startPadding),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
     )
+}
+
+@Composable
+private fun BatteryOptimizationSection() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    var exempt by remember(context) {
+        mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exempt = power.isIgnoringBatteryOptimizations(context.packageName)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    GroupedSection(
+        header = "电池优化",
+        footer = "这里只打开系统设置，不会自动修改 AppOps、网络策略、进程优先级或省电白名单。是否允许后台运行由系统决定。",
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("允许后台运行", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (exempt) "已允许不受电池优化限制" else "未设置；常驻通知可能被系统中断",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = {
+                val request = Intent(
+                    if (exempt) Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                    else Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                )
+                if (!exempt) request.data = Uri.parse("package:${context.packageName}")
+                runCatching { context.startActivity(request) }.onFailure {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            ),
+                        )
+                    }
+                }
+            }) {
+                Text(if (exempt) "查看" else "去设置")
+            }
+        }
+    }
 }
 
 @Composable

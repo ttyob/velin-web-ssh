@@ -4,7 +4,7 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
-## 未发布
+## v0.3.99
 
 - 修复 Windows 桌面版/Web 服务创建本地终端后只显示光标、没有 PowerShell 输出：ConPTY `CreateProcess` 现在设置 `STARTF_USESTDHANDLES`，并让三个标准句柄保持 `NULL`，避免 GUI 或重定向父进程的 stdin/stdout/stderr 被复制给 PowerShell 后绕过伪终端管道。
 

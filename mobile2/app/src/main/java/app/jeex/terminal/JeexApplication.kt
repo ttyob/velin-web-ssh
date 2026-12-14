@@ -3,6 +3,7 @@ package app.jeex.terminal
 import android.app.Application
 import android.os.Build
 import app.jeex.terminal.feature.background.LegacyResidentCleanup
+import app.jeex.terminal.feature.network.TailnetRuntime
 
 class JeexApplication : Application() {
 
@@ -25,6 +26,7 @@ class JeexApplication : Application() {
         if (!processName.endsWith(":monitor")) {
             container = AppContainer(this)
             LegacyResidentCleanup.schedule(this)
+            TailnetRuntime.ensureStarted(this)
         }
     }
 }

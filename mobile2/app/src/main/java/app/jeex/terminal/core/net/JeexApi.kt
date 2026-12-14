@@ -79,6 +79,8 @@ class JeexApi(val auth: AuthStore) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
+        .proxySelector(TailnetProxySelector(auth))
+        .proxyAuthenticator(TailnetProxyAuthenticator(auth))
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(90, TimeUnit.SECONDS)

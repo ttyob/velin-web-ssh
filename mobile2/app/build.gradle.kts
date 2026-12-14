@@ -16,9 +16,33 @@ if (keystoreFile.exists()) {
 // Android ships on its own `android-v*` release line, independent of server
 // releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
 // fall back to the value below, so bump it before tagging.
-val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.17"
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.18"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
+}
+val tailscaleBridgeAar = layout.buildDirectory.file("generated/tsnetbridge/tsnetbridge.aar")
+val buildTailscaleBridge by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build the embedded userspace Tailscale gomobile AAR"
+    val bridgeDir = rootProject.projectDir.resolve("tailscalebridge")
+    workingDir(bridgeDir)
+    commandLine(
+        "bash",
+        bridgeDir.resolve("build-aar.sh").absolutePath,
+        tailscaleBridgeAar.get().asFile.absolutePath,
+    )
+    inputs.files(fileTree(bridgeDir) {
+        include("*.go", "go.mod", "go.sum", "build-aar.sh")
+    })
+    inputs.property(
+        "gomobileTarget",
+        System.getenv("TSNET_GOMOBILE_TARGET")?.takeIf { it.isNotBlank() } ?: "android",
+    )
+    inputs.property(
+        "tailnetBuildTags",
+        System.getenv("TSNET_BUILD_TAGS")?.takeIf { it.isNotBlank() } ?: "default",
+    )
+    outputs.file(tailscaleBridgeAar)
 }
 
 android {
@@ -79,6 +103,8 @@ android {
     }
 }
 
+tasks.named("preBuild").configure { dependsOn(buildTailscaleBridge) }
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
@@ -96,6 +122,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation(files(tailscaleBridgeAar))
     implementation("io.github.Rosemoe.sora-editor:editor:0.23.6")
     implementation("io.github.Rosemoe.sora-editor:language-textmate:0.23.6")
     implementation("com.mikepenz:multiplatform-markdown-renderer:0.35.0")

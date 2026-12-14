@@ -127,6 +127,9 @@ internal object AiMonitorProcessBridge {
             putBoolean("notifyAwaiting", auth.aiNotifyAwaiting)
             putBoolean("notifyFinished", auth.aiNotifyFinished)
             putBoolean("notifyInterrupted", auth.aiNotifyInterrupted)
+            putBoolean("tailnetEnabled", auth.tailnetEnabled)
+            putString("tailnetProxyAddress", auth.tailnetProxyAddress)
+            putString("tailnetProxyToken", auth.tailnetProxyToken)
         }
         publishAuth()
     }

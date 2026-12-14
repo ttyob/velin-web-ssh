@@ -49,6 +49,7 @@ import app.jeex.terminal.feature.files.FilesScreen
 import app.jeex.terminal.feature.files.RemoteEditorScreen
 import app.jeex.terminal.feature.home.HomeScreen
 import app.jeex.terminal.feature.login.LoginScreen
+import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.feature.proxy.WebProxyBrowserScreen
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.AppLockOverlay
@@ -196,6 +197,7 @@ class MainActivity : FragmentActivity() {
         AppVisibility.foreground = true
         val app = application as JeexApplication
         if (app.container.authStore.aiMonitorEnabled) AiMonitorProcessBridge.ensureBound(this)
+        TailnetRuntime.ensureStarted(this)
         AiMonitorProcessBridge.setForeground(true)
     }
 

@@ -37,6 +37,7 @@ export interface TailscaleConfig {
   hostname: string;
   controlURL: string;
   authKeyConfigured: boolean;
+  ingressAddress?: string;
   status: TailscaleStatus;
 }
 export interface TailscaleStatus {
@@ -44,6 +45,7 @@ export interface TailscaleStatus {
   state: string;
   tun: boolean;
   ips?: string[];
+  urls?: string[];
   magicDnsSuffix?: string;
   version?: string;
   authUrl?: string;

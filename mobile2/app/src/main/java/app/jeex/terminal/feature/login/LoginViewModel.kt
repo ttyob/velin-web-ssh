@@ -8,6 +8,7 @@ import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.core.net.ServerProfile
+import app.jeex.terminal.feature.network.TailnetRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,6 +75,10 @@ class LoginViewModel(
         }
         if (current.username.isBlank() || current.password.isEmpty()) {
             _state.update { it.copy(error = "请填写用户名和密码") }
+            return
+        }
+        if (auth.tailnetEnabled && !TailnetRuntime.state.value.connected) {
+            _state.update { it.copy(error = "Tailnet 尚在连接，请等待状态变为已连接") }
             return
         }
         viewModelScope.launch {

@@ -27,6 +27,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.3"
+          cache: false
       - uses: android-actions/setup-android@v4
       - name: Install Android SDK packages
         shell: bash

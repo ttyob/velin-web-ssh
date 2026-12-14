@@ -72,6 +72,7 @@ class AiTaskMonitorService : Service() {
         internal const val ACTION_START = "app.jeex.terminal.action.AI_MONITOR_START"
         private const val ACTION_STOP = "app.jeex.terminal.action.AI_MONITOR_STOP"
         private const val ACTION_MUTE = "app.jeex.terminal.action.AI_MONITOR_MUTE"
+        private const val ACTION_TAILNET_PROXY = "app.jeex.terminal.action.AI_MONITOR_TAILNET_PROXY"
         private const val ACTION_RESTORE_NOTIFICATION = "app.jeex.terminal.action.AI_MONITOR_RESTORE_NOTIFICATION"
         internal const val MSG_REQUEST_STATE = 200
         internal const val MSG_VISIBILITY = 201
@@ -168,6 +169,20 @@ class AiTaskMonitorService : Service() {
         }
 
         fun sendTestNotifications(context: Context): Result<Unit> = sendAiTestNotifications(context)
+
+        internal fun syncTailnetProxy(context: Context, proxyAddress: String, proxyToken: String) {
+            val auth = AuthStore(context)
+            if (!auth.aiMonitorEnabled || !auth.loggedIn) return
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context.applicationContext,
+                    Intent(context.applicationContext, AiTaskMonitorService::class.java)
+                        .setAction(ACTION_TAILNET_PROXY)
+                        .putExtra("tailnetProxyAddress", proxyAddress)
+                        .putExtra("tailnetProxyToken", proxyToken),
+                )
+            }
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -269,6 +284,9 @@ class AiTaskMonitorService : Service() {
         target.aiNotifyAwaiting = source.aiNotifyAwaiting
         target.aiNotifyFinished = source.aiNotifyFinished
         target.aiNotifyInterrupted = source.aiNotifyInterrupted
+        target.tailnetEnabled = source.tailnetEnabled
+        target.tailnetProxyAddress = source.tailnetProxyAddress
+        target.tailnetProxyToken = source.tailnetProxyToken
         return target
     }
 
@@ -285,6 +303,9 @@ class AiTaskMonitorService : Service() {
         processAuth.aiNotifyAwaiting = data.getBoolean("notifyAwaiting", true)
         processAuth.aiNotifyFinished = data.getBoolean("notifyFinished", true)
         processAuth.aiNotifyInterrupted = data.getBoolean("notifyInterrupted", true)
+        processAuth.tailnetEnabled = data.getBoolean("tailnetEnabled", false)
+        processAuth.tailnetProxyAddress = data.getString("tailnetProxyAddress").orEmpty()
+        processAuth.tailnetProxyToken = data.getString("tailnetProxyToken").orEmpty()
         if (!processAuth.aiMonitorEnabled) {
             shutdown()
             return
@@ -303,6 +324,19 @@ class AiTaskMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_TAILNET_PROXY) {
+            val proxy = intent.getStringExtra("tailnetProxyAddress").orEmpty()
+            val proxyToken = intent.getStringExtra("tailnetProxyToken").orEmpty()
+            val changed = processAuth.tailnetProxyAddress != proxy || processAuth.tailnetProxyToken != proxyToken
+            processAuth.tailnetEnabled = proxy.isNotBlank()
+            processAuth.tailnetProxyAddress = proxy
+            processAuth.tailnetProxyToken = proxyToken
+            if (changed && proxy.isNotBlank() && processAuth.aiMonitorEnabled && processAuth.loggedIn) {
+                reconnectSocket()
+                pollTaskCenter()
+            }
+            return START_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 disableMonitorPreference()

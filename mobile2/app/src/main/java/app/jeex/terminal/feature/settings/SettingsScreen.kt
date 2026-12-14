@@ -105,6 +105,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,6 +122,8 @@ import app.jeex.terminal.feature.ai.AiMonitorState
 import app.jeex.terminal.feature.ai.AiMonitorProcessBridge
 import app.jeex.terminal.feature.ai.AiTaskMonitorService
 import app.jeex.terminal.feature.ai.aiNotificationsPermissionGranted
+import app.jeex.terminal.feature.network.TailnetRuntime
+import app.jeex.terminal.feature.network.TailnetUiState
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.RelockPolicy
 import app.jeex.terminal.feature.security.canUseSystemAuth
@@ -154,6 +157,7 @@ private enum class SettingsPage(val title: String) {
     Appearance("外观与主题"),
     Background("应用背景图"),
     Terminal("终端显示"),
+    Tailnet("Tailnet 网络"),
     Monitor("后台提醒"),
     SmallWindow("会话小窗"),
     Security("启动安全校验"),
@@ -164,6 +168,15 @@ private enum class SettingsPage(val title: String) {
 
 private fun notificationsAllowed(context: Context): Boolean {
     return aiNotificationsPermissionGranted(context)
+}
+
+private fun tailnetStatusLabel(enabled: Boolean, state: TailnetUiState): String = when {
+    !enabled -> "未开启"
+    state.connected -> "已连接 ${state.ips.firstOrNull().orEmpty()}".trim()
+    state.authUrl.isNotBlank() -> "等待浏览器登录授权"
+    state.error.isNotBlank() -> state.error
+    state.running -> "正在连接 Tailnet"
+    else -> "准备启动 Tailnet"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -217,20 +230,38 @@ fun SettingsScreen(
     var notifyAwaiting by remember { mutableStateOf(auth.aiNotifyAwaiting) }
     var notifyFinished by remember { mutableStateOf(auth.aiNotifyFinished) }
     var notifyInterrupted by remember { mutableStateOf(auth.aiNotifyInterrupted) }
+    var tailnetEnabled by remember { mutableStateOf(auth.tailnetEnabled) }
+    var tailnetHostname by remember { mutableStateOf(auth.tailnetHostname) }
+    var tailnetControlURL by remember { mutableStateOf(auth.tailnetControlURL) }
+    var tailnetAuthKey by remember { mutableStateOf(auth.tailnetAuthKey) }
+    var showTailnetAuthKey by remember { mutableStateOf(false) }
+    var tailnetSaving by remember { mutableStateOf(false) }
+    val tailnetState by TailnetRuntime.state.collectAsState()
     var notificationsGranted by remember { mutableStateOf(notificationsAllowed(context)) }
     var pendingMonitorEnable by remember { mutableStateOf(false) }
+    var pendingTailnetEnable by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         notificationsGranted = granted
         val shouldStart = pendingMonitorEnable
+        val shouldStartTailnet = pendingTailnetEnable
         pendingMonitorEnable = false
+        pendingTailnetEnable = false
         if (!granted) {
-            Toast.makeText(context, "没有通知权限，后台提醒无法显示", Toast.LENGTH_LONG).show()
+            if (shouldStartTailnet) {
+                auth.tailnetEnabled = false
+                tailnetEnabled = false
+            }
+            Toast.makeText(context, "没有通知权限，后台服务无法保持运行", Toast.LENGTH_LONG).show()
         } else if (shouldStart) {
             monitorEnabled = true
             AiMonitorState.error.value = null
             AiTaskMonitorService.start(context)
+        }
+        if (granted && shouldStartTailnet) {
+            TailnetRuntime.ensureStarted(context)
+            Toast.makeText(context, "已启动内嵌 Tailnet", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -250,6 +281,36 @@ fun SettingsScreen(
         monitorEnabled = true
         AiMonitorState.error.value = null
         AiTaskMonitorService.start(context)
+    }
+
+    fun saveTailnet(nextEnabled: Boolean) {
+        val hostname = tailnetHostname.trim()
+        if (hostname.isBlank()) {
+            Toast.makeText(context, "请填写 Tailnet 节点名称", Toast.LENGTH_SHORT).show()
+            return
+        }
+        auth.tailnetHostname = hostname
+        auth.tailnetControlURL = tailnetControlURL
+        auth.tailnetAuthKey = tailnetAuthKey
+        auth.tailnetEnabled = nextEnabled
+        tailnetEnabled = nextEnabled
+        tailnetSaving = true
+        if (!nextEnabled) {
+            TailnetRuntime.stop(context)
+            tailnetSaving = false
+            Toast.makeText(context, "Tailnet 已停止", Toast.LENGTH_SHORT).show()
+            return
+        }
+        notificationsGranted = notificationsAllowed(context)
+        if (!notificationsGranted && Build.VERSION.SDK_INT >= 33) {
+            pendingTailnetEnable = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            tailnetSaving = false
+            return
+        }
+        TailnetRuntime.ensureStarted(context)
+        tailnetSaving = false
+        Toast.makeText(context, "正在启动内嵌 Tailnet", Toast.LENGTH_SHORT).show()
     }
 
     fun runCheckUpdate() {
@@ -455,6 +516,18 @@ fun SettingsScreen(
                             title = "服务器管理",
                             value = activeServerTitle,
                             onClick = { page = SettingsPage.Servers },
+                        )
+                        InsetRowDivider()
+                        SettingsListRow(
+                            icon = Icons.Rounded.Devices,
+                            iconBg = Color(0xFF14B8A6),
+                            title = "Tailnet 网络",
+                            value = when {
+                                tailnetState.connected -> "已连接"
+                                tailnetEnabled -> "正在连接"
+                                else -> "未开启"
+                            },
+                            onClick = { page = SettingsPage.Tailnet },
                         )
                     }
 
@@ -935,6 +1008,109 @@ fun SettingsScreen(
                                         )
                                     }
                                 }) { Text("系统设置") }
+                            }
+                        }
+                    }
+                }
+
+                SettingsPage.Tailnet -> {
+                    GroupedSection(
+                        header = "内嵌 Tailnet",
+                        footer = "Tailscale 以用户态运行在 Jeex 内，不需要 Root、VPN 权限或公网端口。开启后会以前台服务维持一个私网节点，只把当前服务器域名的 HTTP/WebSocket 请求交给该节点。",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text("启用 Tailnet 连接", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    tailnetStatusLabel(tailnetEnabled, tailnetState),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = tailnetEnabled,
+                                enabled = !tailnetSaving,
+                                onCheckedChange = { saveTailnet(it) },
+                            )
+                        }
+                    }
+
+                    GroupedSection(
+                        header = "节点配置",
+                        footer = "官方 Tailscale 控制面可将控制面地址留空；Headscale 请填写可访问的控制面 URL。Auth Key 会保存在 Android 加密偏好中。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = tailnetHostname,
+                                onValueChange = { tailnetHostname = it.take(63) },
+                                label = { Text("节点名称") },
+                                supportingText = { Text("例如 jeex-android") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = tailnetControlURL,
+                                onValueChange = { tailnetControlURL = it },
+                                label = { Text("控制面地址（可选）") },
+                                supportingText = { Text("官方 Tailscale 留空；Headscale 填写 https://...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = tailnetAuthKey,
+                                onValueChange = { tailnetAuthKey = it },
+                                label = { Text("Auth Key（可选）") },
+                                supportingText = { Text("留空时可在状态区打开 Tailscale 登录授权链接") },
+                                visualTransformation = if (showTailnetAuthKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showTailnetAuthKey = !showTailnetAuthKey }) {
+                                        Icon(Icons.Rounded.Key, contentDescription = if (showTailnetAuthKey) "隐藏 Auth Key" else "显示 Auth Key")
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = { saveTailnet(tailnetEnabled) },
+                                enabled = !tailnetSaving,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (tailnetEnabled) "保存并重新连接" else "保存配置")
+                            }
+                        }
+                    }
+
+                    GroupedSection(
+                        header = "运行状态",
+                        footer = "服务器 Tailscale 开启后，Android 服务器地址可填写 http://$tailnetHostname:8377，或使用服务端返回的 Tailnet IP/MagicDNS 地址。",
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            InfoRow("状态", tailnetState.state.ifBlank { "Stopped" })
+                            InfoRow("Tailnet IP", tailnetState.ips.joinToString(", ").ifBlank { "--" }, mono = true)
+                            InfoRow("本地代理", tailnetState.proxyAddress.ifBlank { "--" }, mono = true)
+                            if (tailnetState.error.isNotBlank()) {
+                                Text(tailnetState.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            if (tailnetState.authUrl.isNotBlank()) {
+                                TextButton(onClick = {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(tailnetState.authUrl))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }) {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text("打开 Tailscale 登录授权")
+                                }
                             }
                         }
                     }

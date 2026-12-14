@@ -190,6 +190,22 @@ Jeex Terminal 默认读取运行目录中的 `.env`，同名系统环境变量�
 
 启用后，在 Jeex Terminal 主机列表中直接填写 Tailnet IP 或 MagicDNS 名称；SSH、SFTP、RDP、Web 代理和端口转发的远端出站连接都会通过内嵌节点。Jeex Terminal 不安装 `tailscaled`、不创建系统 TUN，也不要求容器增加 `NET_ADMIN`。Auth Key 只保存在服务端加密数据中。
 
+启用后服务端还会把同一 HTTP Handler 监听在 Tailnet 的 `:8377`，无需公网 IP、端口映射或 Funnel。状态接口返回 `http://100.x.y.z:8377` 形式的 Android 服务器地址；Tailnet ACL 可只允许指定手机访问该端口。Tailnet 明文 HTTP 只存在于 WireGuard 加密隧道内，登录 Cookie 在该内部监听上按非 Secure Cookie 处理；宿主公网 HTTPS 入口仍维持原 Cookie 策略。
+
+Tailnet 入口使用当前 `VELIN_ADDR` 的端口；无效配置回退到 8377。关闭 Tailscale 或修改节点配置时，旧 `tsnet` 监听会被关闭并在新节点上重建。
+
+### Android 内嵌 Tailnet
+
+Android「设置 → Tailnet 网络」和登录页均可配置内嵌节点。客户端通过 gomobile 构建的 `tsnetbridge` 在独立前台服务中运行用户态 Tailscale 节点，再启动仅监听 `127.0.0.1` 的 HTTP CONNECT 代理。OkHttp 的 HTTP、WebSocket、AI 任务连接仅在当前目标域名匹配服务器地址时使用该代理，不需要 `VpnService`，不会接管其他 App 或其他服务器流量。
+
+本地代理使用每次启动随机生成的能力令牌，代理本身也要求 Proxy-Authorization；令牌只经应用加密偏好和同 UID 的 AI 监控服务同步，避免同机其他 App 扫描 loopback 端口后借用 Tailnet。
+
+节点名称、控制面和 Auth Key 保存在 Android 加密偏好；节点身份保存在应用私有目录。支持官方 Tailscale 控制面与 Headscale，也支持无 Auth Key 时打开交互登录授权链接。服务会接收 `ConnectivityManager` 的默认网络、接口地址和 MTU 变化并注入 `tsnet`，网络切换后主动唤醒 Tailscale 网络监视器。
+
+Android AAR 由 `mobile2/tailscalebridge/build-aar.sh` 使用 Go、gomobile 和 Android NDK 构建，Gradle `:app:buildTailscaleBridge` 会自动生成多 ABI 产物。`TSNET_GOMOBILE_TARGET=android/arm64` 可用于仅验证 arm64 的快速本地构建。
+
+当前 Android Release 是包含四种 ABI 的统一 APK。内嵌 Tailscale/WireGuard/Go 运行时会使安装包显著增大；当前本地 0.4.18 Release 约 87 MiB。若后续需要减小下载体积，应改为按 ABI 拆分 APK 或 AAB，而不是删除 Tailnet 网络接口。
+
 ## 数据与备份
 
 `data/` 目录包含：

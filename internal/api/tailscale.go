@@ -14,6 +14,7 @@ type tailscaleConfigResponse struct {
 	Hostname          string         `json:"hostname"`
 	ControlURL        string         `json:"controlURL"`
 	AuthKeyConfigured bool           `json:"authKeyConfigured"`
+	IngressAddress    string         `json:"ingressAddress,omitempty"`
 	Status            tailnet.Status `json:"status"`
 }
 
@@ -32,7 +33,7 @@ func (a *API) tailscaleStatus(w http.ResponseWriter, r *http.Request) {
 			status = tailnet.Status{State: "error"}
 		}
 	}
-	response := tailscaleConfigResponse{Enabled: settings.Enabled, Hostname: settings.Hostname, ControlURL: settings.ControlURL, AuthKeyConfigured: settings.AuthKey != "", Status: status}
+	response := tailscaleConfigResponse{Enabled: settings.Enabled, Hostname: settings.Hostname, ControlURL: settings.ControlURL, AuthKeyConfigured: settings.AuthKey != "", IngressAddress: a.tailnetAddr, Status: status}
 	if err != nil {
 		response.Status.Enabled = settings.Enabled
 		response.Status.State = "error"
@@ -92,6 +93,7 @@ func (a *API) saveTailscale(w http.ResponseWriter, r *http.Request) {
 			Hostname:          settings.Hostname,
 			ControlURL:        settings.ControlURL,
 			AuthKeyConfigured: settings.AuthKey != "",
+			IngressAddress:    a.tailnetAddr,
 			Status:            tailnet.Status{Enabled: settings.Enabled, State: "error", Error: err.Error()},
 		}
 		writeJSON(w, http.StatusOK, response)
@@ -105,5 +107,5 @@ func (a *API) saveTailscale(w http.ResponseWriter, r *http.Request) {
 	if statusErr != nil {
 		slog.Warn("read Tailscale status after update", "error", statusErr)
 	}
-	writeJSON(w, http.StatusOK, tailscaleConfigResponse{Enabled: settings.Enabled, Hostname: settings.Hostname, ControlURL: settings.ControlURL, AuthKeyConfigured: settings.AuthKey != "", Status: status})
+	writeJSON(w, http.StatusOK, tailscaleConfigResponse{Enabled: settings.Enabled, Hostname: settings.Hostname, ControlURL: settings.ControlURL, AuthKeyConfigured: settings.AuthKey != "", IngressAddress: a.tailnetAddr, Status: status})
 }

@@ -53,14 +53,15 @@ var desktopLauncherHTML []byte
 var desktopWebAssets embed.FS
 
 type desktopServer struct {
-	api       *api.API
-	server    *http.Server
-	store     *store.Store
-	agent     *agent.Manager
-	terminal  *terminal.Manager
-	tailscale *tailnet.Manager
-	done      chan error
-	once      sync.Once
+	api            *api.API
+	server         *http.Server
+	store          *store.Store
+	agent          *agent.Manager
+	terminal       *terminal.Manager
+	tailscale      *tailnet.Manager
+	tailnetIngress *tailnet.Ingress
+	done           chan error
+	once           sync.Once
 }
 
 type desktopApp struct {
@@ -130,6 +131,9 @@ type desktopCredentialNotice struct {
 
 func (d *desktopServer) close(ctx context.Context) {
 	d.once.Do(func() {
+		if d.tailnetIngress != nil {
+			_ = d.tailnetIngress.Close()
+		}
 		if d.api != nil {
 			d.api.Close()
 		}
@@ -309,11 +313,17 @@ func startDesktopServer(cfg config.Config, allowFallback bool) (*desktopServer, 
 	if err = backend.tailscale.Apply(settings); err != nil {
 		slog.Warn("embedded Tailscale unavailable; continuing with direct network access", "state_dir", filepath.Join(cfg.DataDir, "tailscale"), "error", err)
 	}
+	tailscaleAddress := tailnet.IngressAddress(cfg.Addr, 8377)
+	backend.tailscale.SetIngressPort(tailnet.Port(tailscaleAddress))
 	backend.terminal = terminal.NewManager(s, vault, cfg.DeploymentID, backend.tailscale)
 	forwards := forward.NewManager(s, backend.terminal)
 	backend.agent = agent.NewManager(backend.terminal, agent.AIConfig{BaseURL: cfg.AIBaseURL, APIKey: cfg.AIAPIKey, Model: cfg.AIModel})
 	backend.api = api.NewWithTailnet(cfg, s, vault, backend.terminal, forwards, backend.agent, backend.tailscale)
 	handler := backend.api.Router()
+	backend.api.SetTailscaleListenerAddress(tailscaleAddress)
+	tailscaleIngress := tailnet.NewIngress(backend.tailscale, handler, tailscaleAddress)
+	backend.tailnetIngress = tailscaleIngress
+	tailscaleIngress.Start()
 	backend.server = &http.Server{Addr: cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	listener, err := net.Listen("tcp4", cfg.Addr)
 	if err != nil && allowFallback && errors.Is(err, syscall.EADDRINUSE) {

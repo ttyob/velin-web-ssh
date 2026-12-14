@@ -46,13 +46,15 @@ type storedSettings struct {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	dir        string
-	server     *tsnet.Server
-	enabled    bool
-	lastError  string
-	directDial dialFunc
-	tailDial   dialFunc
+	mu          sync.RWMutex
+	dir         string
+	server      *tsnet.Server
+	enabled     bool
+	lastError   string
+	ingressPort int
+	onChange    func()
+	directDial  dialFunc
+	tailDial    dialFunc
 }
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
@@ -62,6 +64,7 @@ type Status struct {
 	State          string   `json:"state"`
 	TUN            bool     `json:"tun"`
 	IPs            []string `json:"ips,omitempty"`
+	URLs           []string `json:"urls,omitempty"`
 	MagicDNSSuffix string   `json:"magicDnsSuffix,omitempty"`
 	Version        string   `json:"version,omitempty"`
 	AuthURL        string   `json:"authUrl,omitempty"`
@@ -114,7 +117,10 @@ func SaveSettings(s *store.Store, vault *security.Vault, settings Settings) erro
 
 func (m *Manager) Apply(settings Settings) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	defer func() {
+		m.mu.Unlock()
+		m.notifyChange()
+	}()
 	if m.server != nil {
 		_ = m.server.Close()
 		m.server = nil
@@ -165,6 +171,40 @@ func (m *Manager) Apply(settings Settings) error {
 	return nil
 }
 
+func (m *Manager) SetIngressPort(port int) {
+	m.mu.Lock()
+	if port > 0 && port <= 65535 {
+		m.ingressPort = port
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) SetOnChange(change func()) {
+	m.mu.Lock()
+	m.onChange = change
+	m.mu.Unlock()
+}
+
+func (m *Manager) notifyChange() {
+	m.mu.RLock()
+	change := m.onChange
+	m.mu.RUnlock()
+	if change != nil {
+		change()
+	}
+}
+
+func (m *Manager) Listen(network, address string) (net.Listener, error) {
+	m.mu.RLock()
+	server := m.server
+	enabled := m.enabled
+	m.mu.RUnlock()
+	if !enabled || server == nil {
+		return nil, errors.New("Tailscale is not running")
+	}
+	return server.Listen(network, address)
+}
+
 func (m *Manager) Enabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -210,7 +250,11 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	}
 	out := Status{Enabled: true, State: value.BackendState, TUN: value.TUN, Version: value.Version, AuthURL: value.AuthURL}
 	for _, ip := range value.TailscaleIPs {
-		out.IPs = append(out.IPs, ip.String())
+		address := ip.String()
+		out.IPs = append(out.IPs, address)
+		if m.ingressPort > 0 {
+			out.URLs = append(out.URLs, "http://"+net.JoinHostPort(address, fmt.Sprint(m.ingressPort)))
+		}
 	}
 	if value.CurrentTailnet != nil {
 		out.MagicDNSSuffix = value.CurrentTailnet.MagicDNSSuffix
@@ -221,8 +265,9 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 
 func (m *Manager) Close() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.server == nil {
+		m.mu.Unlock()
+		m.notifyChange()
 		return nil
 	}
 	err := m.server.Close()
@@ -230,6 +275,8 @@ func (m *Manager) Close() error {
 	m.tailDial = nil
 	m.enabled = false
 	m.lastError = ""
+	m.mu.Unlock()
+	m.notifyChange()
 	if errors.Is(err, net.ErrClosed) {
 		return nil
 	}

@@ -1,5 +1,7 @@
 package app.jeex.terminal.feature.login
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
@@ -41,7 +45,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -66,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.jeex.terminal.core.net.AuthStore
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.ui.theme.LocalAppBackground
 
 @Composable
@@ -75,16 +83,28 @@ fun LoginScreen(
     sessionKey: String = "",
     onSignedIn: () -> Unit,
 ) {
+    val context = LocalContext.current
     val viewModel: LoginViewModel = viewModel(
         key = "login_$sessionKey",
         factory = LoginViewModel.factory(api, auth),
     )
     val state by viewModel.state.collectAsStateWithLifecycle()
     var showPassword by remember { mutableStateOf(false) }
+    var showTailnetConfig by remember { mutableStateOf(false) }
+    var tailnetHostname by remember { mutableStateOf(auth.tailnetHostname) }
+    var tailnetControlURL by remember { mutableStateOf(auth.tailnetControlURL) }
+    var tailnetAuthKey by remember { mutableStateOf(auth.tailnetAuthKey) }
+    var tailnetEnabled by remember { mutableStateOf(auth.tailnetEnabled) }
     val savedServers = remember(sessionKey, state.server, state.busy) { auth.listServers() }
     val activeServerId = remember(sessionKey, state.server, state.busy) { auth.activeServerId() }
+    val tailnetState by TailnetRuntime.state.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { viewModel.resume() }
+    LaunchedEffect(auth.tailnetEnabled) {
+        if (auth.tailnetEnabled) TailnetRuntime.ensureStarted(context)
+    }
+    LaunchedEffect(auth.tailnetEnabled, tailnetState.connected) {
+        if (!auth.tailnetEnabled || tailnetState.connected) viewModel.resume()
+    }
 
     LaunchedEffect(state.signedIn) {
         if (state.signedIn) {
@@ -179,6 +199,46 @@ fun LoginScreen(
                             imeAction = ImeAction.Next,
                         ),
                     )
+                    if (auth.tailnetEnabled) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                Text(
+                                    when {
+                                        tailnetState.connected -> "Tailnet 已连接${tailnetState.ips.firstOrNull()?.let { " · $it" }.orEmpty()}"
+                                        tailnetState.authUrl.isNotBlank() -> "Tailnet 需要登录授权"
+                                        tailnetState.error.isNotBlank() -> tailnetState.error
+                                        else -> "正在连接 Tailnet…"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                if (tailnetState.authUrl.isNotBlank()) {
+                                    TextButton(onClick = {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(tailnetState.authUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    }) {
+                                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("打开授权链接")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = { showTailnetConfig = true },
+                        modifier = Modifier.align(Alignment.Start),
+                    ) {
+                        Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (auth.tailnetEnabled) "Tailnet 设置" else "无法直接访问？配置 Tailnet")
+                    }
                     OutlinedTextField(
                         value = state.username,
                         onValueChange = viewModel::updateUsername,
@@ -403,5 +463,59 @@ fun LoginScreen(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+    if (showTailnetConfig) {
+        AlertDialog(
+            onDismissRequest = { showTailnetConfig = false },
+            title = { Text("内嵌 Tailnet") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("启用 Tailnet", modifier = Modifier.weight(1f))
+                        Switch(checked = tailnetEnabled, onCheckedChange = { tailnetEnabled = it })
+                    }
+                    Text(
+                        "内嵌节点不需要系统 VPN 权限。开启后可使用 http://velin:8377 这类私网地址。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = tailnetHostname,
+                        onValueChange = { tailnetHostname = it.take(63) },
+                        label = { Text("节点名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = tailnetControlURL,
+                        onValueChange = { tailnetControlURL = it },
+                        label = { Text("控制面地址（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = tailnetAuthKey,
+                        onValueChange = { tailnetAuthKey = it },
+                        label = { Text("Auth Key（可留空登录）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    auth.tailnetHostname = tailnetHostname
+                    auth.tailnetControlURL = tailnetControlURL
+                    auth.tailnetAuthKey = tailnetAuthKey
+                    auth.tailnetEnabled = tailnetEnabled
+                    showTailnetConfig = false
+                    if (tailnetEnabled) TailnetRuntime.ensureStarted(context) else TailnetRuntime.stop(context)
+                }) { Text("保存并连接") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTailnetConfig = false }) { Text("取消") }
+            },
+        )
     }
 }

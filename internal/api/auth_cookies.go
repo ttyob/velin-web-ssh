@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ttyob/velin-web-ssh/internal/security"
+	"github.com/ttyob/velin-web-ssh/internal/tailnet"
 )
 
 const httpCookieName = "velin_session_http"
@@ -14,7 +15,7 @@ const httpCSRFCookieName = "velin_csrf_http"
 // the request authority, including its port, without setting a cookie Domain.
 // The v2 namespace also leaves historical path and Secure cookies behind.
 func (a *API) sessionCookieName(r *http.Request) string {
-	if !a.cfg.CookieSecure {
+	if !a.cookieSecure(r) {
 		return a.scopedCookieName(httpCookieName, r)
 	}
 	return a.scopedCookieName(cookieName, r)
@@ -22,10 +23,16 @@ func (a *API) sessionCookieName(r *http.Request) string {
 
 func (a *API) csrfCookieName(r *http.Request) string {
 	name := csrfCookieName
-	if !a.cfg.CookieSecure {
+	if !a.cookieSecure(r) {
 		name = httpCSRFCookieName
 	}
 	return a.scopedCookieName(name, r)
+}
+
+func (a *API) cookieSecure(r *http.Request) bool {
+	// The Tailnet listener carries traffic inside WireGuard and has no TLS
+	// terminator. Marking these cookies Secure would make login impossible.
+	return a.cfg.CookieSecure && !tailnet.IsPlainHTTP(r.Context())
 }
 
 func (a *API) scopedCookieName(name string, r *http.Request) string {
@@ -55,5 +62,5 @@ func (a *API) revokeBrowserSessions(r *http.Request) {
 
 func (a *API) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	// Never clear legacy cookies or cookies owned by another address/instance.
-	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(r), Path: "/", MaxAge: -1, HttpOnly: true, Secure: a.cfg.CookieSecure, SameSite: http.SameSiteStrictMode})
+	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(r), Path: "/", MaxAge: -1, HttpOnly: true, Secure: a.cookieSecure(r), SameSite: http.SameSiteStrictMode})
 }

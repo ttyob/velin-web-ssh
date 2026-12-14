@@ -1,6 +1,13 @@
 -keep class com.termux.terminal.** { *; }
 -keep class com.termux.view.** { *; }
 
+# gomobile's generated Java facade and the embedded userspace Tailscale node.
+-keep class go.** { *; }
+-keep class tsnetbridge.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
+
 # Keep kotlinx.serialization generated serializers and @Serializable models.
 -keepattributes *Annotation*, InnerClasses, Signature, EnclosingMethod
 -keep,includedescriptorclasses class app.jeex.terminal.core.model.** { *; }

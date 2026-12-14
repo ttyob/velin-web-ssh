@@ -31,6 +31,47 @@ func TestManagerIsDisabledUntilApplied(t *testing.T) {
 	}
 }
 
+func TestIngressAddressUsesConfiguredPort(t *testing.T) {
+	for _, test := range []struct {
+		configured string
+		fallback   int
+		want       string
+	}{
+		{"0.0.0.0:8377", 9999, ":8377"},
+		{"127.0.0.1:9443", 9999, ":9443"},
+		{"invalid", 8377, ":8377"},
+		{"invalid", 0, ":8377"},
+	} {
+		if got := IngressAddress(test.configured, test.fallback); got != test.want {
+			t.Errorf("IngressAddress(%q, %d)=%q, want %q", test.configured, test.fallback, got, test.want)
+		}
+	}
+	if got := Port(":8377"); got != 8377 {
+		t.Fatalf("Port(:8377)=%d", got)
+	}
+}
+
+func TestManagerNotifiesOnApplyAndClose(t *testing.T) {
+	manager, err := New(config.Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	manager.SetOnChange(func() { calls++ })
+	if err := manager.Apply(Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("Apply notifications=%d, want 1", calls)
+	}
+	if err := manager.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("Close notifications=%d, want 2", calls)
+	}
+}
+
 type dialCall struct {
 	route   string
 	network string

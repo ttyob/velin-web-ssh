@@ -97,6 +97,8 @@ func main() {
 	if err = tailscaleManager.Apply(tailscaleSettings); err != nil {
 		log.Fatal(err)
 	}
+	tailscaleAddress := tailnet.IngressAddress(cfg.Addr, 8377)
+	tailscaleManager.SetIngressPort(tailnet.Port(tailscaleAddress))
 	defer tailscaleManager.Close()
 	manager := terminal.NewManager(s, vault, cfg.DeploymentID, tailscaleManager)
 	defer manager.CloseAll()
@@ -106,6 +108,10 @@ func main() {
 	apiService := api.NewWithTailnet(cfg, s, vault, manager, forwardManager, agentManager, tailscaleManager)
 	defer apiService.Close()
 	handler := apiService.Router()
+	apiService.SetTailscaleListenerAddress(tailscaleAddress)
+	tailscaleIngress := tailnet.NewIngress(tailscaleManager, handler, tailscaleAddress)
+	tailscaleIngress.Start()
+	defer tailscaleIngress.Close()
 	server := &http.Server{Addr: cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	listener, err := net.Listen("tcp4", cfg.Addr)
 	if err != nil {

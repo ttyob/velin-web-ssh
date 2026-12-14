@@ -16,7 +16,23 @@ import (
 	"github.com/ttyob/velin-web-ssh/internal/config"
 	"github.com/ttyob/velin-web-ssh/internal/security"
 	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/velin-web-ssh/internal/tailnet"
 )
+
+func TestTailnetHTTPUsesNonSecureScopedCookies(t *testing.T) {
+	a := &API{cfg: config.Config{CookieSecure: true, DeploymentID: "tailnet-http"}}
+	r := httptest.NewRequest(http.MethodGet, "/api/csrf", nil)
+	r = r.WithContext(tailnet.WithPlainHTTP(r.Context()))
+	if strings.HasPrefix(a.sessionCookieName(r), cookieName+"_v2_") || !strings.HasPrefix(a.sessionCookieName(r), httpCookieName+"_v2_") {
+		t.Fatal("Tailnet HTTP session cookie must use the non-Secure namespace")
+	}
+	w := httptest.NewRecorder()
+	a.csrfToken(w, r)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Secure {
+		t.Fatalf("Tailnet HTTP CSRF cookie must not be Secure: %+v", cookies)
+	}
+}
 
 func TestCSRFCookieBootstrapAndProtection(t *testing.T) {
 	legacyToken := strings.Repeat("a", 32)

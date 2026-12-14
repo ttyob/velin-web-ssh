@@ -107,6 +107,32 @@ class AuthStore internal constructor(
         get() = prefs.getBoolean(KEY_AI_NOTIFY_INTERRUPTED, true)
         set(value) = prefs.putBoolean(KEY_AI_NOTIFY_INTERRUPTED, value)
 
+    /** Opt-in userspace Tailscale node for private servers without a public IP. */
+    var tailnetEnabled: Boolean
+        get() = prefs.getBoolean(KEY_TAILNET_ENABLED, false)
+        set(value) = prefs.putBoolean(KEY_TAILNET_ENABLED, value)
+
+    var tailnetHostname: String
+        get() = prefs.getString(KEY_TAILNET_HOSTNAME, "jeex-android")
+        set(value) = prefs.putString(KEY_TAILNET_HOSTNAME, value.trim())
+
+    var tailnetControlURL: String
+        get() = prefs.getString(KEY_TAILNET_CONTROL_URL, "")
+        set(value) = prefs.putString(KEY_TAILNET_CONTROL_URL, value.trim().trimEnd('/'))
+
+    var tailnetAuthKey: String
+        get() = prefs.getString(KEY_TAILNET_AUTH_KEY, "")
+        set(value) = prefs.putString(KEY_TAILNET_AUTH_KEY, value.trim())
+
+    /** Runtime endpoint published by TailnetService for every app process. */
+    var tailnetProxyAddress: String
+        get() = prefs.getString(KEY_TAILNET_PROXY_ADDRESS, "")
+        set(value) = prefs.putString(KEY_TAILNET_PROXY_ADDRESS, value.trim())
+
+    var tailnetProxyToken: String
+        get() = prefs.getString(KEY_TAILNET_PROXY_TOKEN, "")
+        set(value) = prefs.putString(KEY_TAILNET_PROXY_TOKEN, value.trim())
+
     val deviceId: String
         get() {
             val existing = prefs.getString(KEY_DEVICE, "")
@@ -390,6 +416,12 @@ class AuthStore internal constructor(
         private const val KEY_AI_NOTIFY_AWAITING = "ai_notify_awaiting"
         private const val KEY_AI_NOTIFY_FINISHED = "ai_notify_finished"
         private const val KEY_AI_NOTIFY_INTERRUPTED = "ai_notify_interrupted"
+        private const val KEY_TAILNET_ENABLED = "tailnet_enabled"
+        private const val KEY_TAILNET_HOSTNAME = "tailnet_hostname"
+        private const val KEY_TAILNET_CONTROL_URL = "tailnet_control_url"
+        private const val KEY_TAILNET_AUTH_KEY = "tailnet_auth_key"
+        private const val KEY_TAILNET_PROXY_ADDRESS = "tailnet_proxy_address"
+        private const val KEY_TAILNET_PROXY_TOKEN = "tailnet_proxy_token"
         const val KEY_SERVERS = "server_profiles"
         const val KEY_ACTIVE_SERVER_ID = "active_server_id"
 

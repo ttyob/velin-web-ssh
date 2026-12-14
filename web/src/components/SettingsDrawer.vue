@@ -1380,7 +1380,11 @@ function forwardBatch(text: string, sessionIDs: string[]) {
                   </div>
                   <p v-if="tailscale.status.ips?.length || tailscale.status.authUrl" class="sx-meta">
                     <span v-if="tailscale.status.ips?.length">IP {{ tailscale.status.ips.join(", ") }}</span>
+                    <span v-if="tailscale.status.urls?.length">Android 服务器地址 {{ tailscale.status.urls.join(", ") }}</span>
                     <a v-if="tailscale.status.authUrl" :href="tailscale.status.authUrl" target="_blank" rel="noreferrer">打开登录链接</a>
+                  </p>
+                  <p v-if="tailscale.enabled && tailscale.ingressAddress" class="sx-desc">
+                    私网 HTTP 入口：Tailnet {{ tailscale.ingressAddress }}，不开放公网端口，也未启用 Funnel。
                   </p>
                   <p v-if="tailscale.status.error" class="sx-meta sx-tailscale-error">
                     {{ tailscale.status.error }}

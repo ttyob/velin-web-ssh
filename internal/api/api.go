@@ -67,6 +67,7 @@ type API struct {
 	webProxies        *webProxyManager
 	desktops          *remotedesktop.Manager
 	tailscale         *tailnet.Manager
+	tailnetAddr       string
 	started           time.Time
 	requests          atomic.Int64
 	websockets        atomic.Int64
@@ -98,6 +99,10 @@ type API struct {
 	sessionAgentLocks sync.Map
 	quickChatLocks    sync.Map
 	symbolCache       sync.Map
+}
+
+func (a *API) SetTailscaleListenerAddress(address string) {
+	a.tailnetAddr = address
 }
 
 type contextKey string
@@ -710,7 +715,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.revokeBrowserSessions(r)
 	a.clearSessionCookie(w, r)
-	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(r), Value: token, Path: "/", HttpOnly: true, Secure: a.cfg.CookieSecure, SameSite: http.SameSiteStrictMode, MaxAge: int(ttl.Seconds())})
+	http.SetCookie(w, &http.Cookie{Name: a.sessionCookieName(r), Value: token, Path: "/", HttpOnly: true, Secure: a.cookieSecure(r), SameSite: http.SameSiteStrictMode, MaxAge: int(ttl.Seconds())})
 	writeJSON(w, 200, map[string]any{"user": u})
 }
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
@@ -2246,7 +2251,7 @@ func (a *API) csrfToken(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cookie, err := r.Cookie(a.csrfCookieName(r)); err != nil || cookie.Value != token {
-		http.SetCookie(w, &http.Cookie{Name: a.csrfCookieName(r), Value: token, Path: "/", Secure: a.cfg.CookieSecure, SameSite: http.SameSiteStrictMode})
+		http.SetCookie(w, &http.Cookie{Name: a.csrfCookieName(r), Value: token, Path: "/", Secure: a.cookieSecure(r), SameSite: http.SameSiteStrictMode})
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"token": token})
 }

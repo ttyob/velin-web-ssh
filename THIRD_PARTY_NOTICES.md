@@ -98,3 +98,16 @@ Markwon is distributed under the Apache License, Version 2.0:
 CommonMark Java is distributed under the BSD 2-Clause license:
 
 - <https://github.com/commonmark/commonmark-java>
+
+---
+
+# Embedded Tailscale and gomobile
+
+The server and Android client optionally embed the userspace Tailscale node
+from `tailscale.com` so private Tailnet connectivity works without a public
+listener, system `tailscaled`, root access, or Android VPN permission. The
+Android bridge is compiled with `golang.org/x/mobile` gomobile bind. Both
+projects are distributed under the BSD 3-Clause license:
+
+- <https://github.com/tailscale/tailscale>
+- <https://github.com/golang/mobile>

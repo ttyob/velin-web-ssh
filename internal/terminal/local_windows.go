@@ -81,6 +81,11 @@ func startLocalProcess(shell string, args []string, directory string) (localProc
 	}
 	startup := windows.StartupInfoEx{}
 	startup.Cb = uint32(unsafe.Sizeof(startup))
+	// Windows may duplicate the GUI/redirected parent's standard handles into
+	// the child when STARTF_USESTDHANDLES is absent. PowerShell then bypasses
+	// the ConPTY output pipe, leaving the web terminal with a cursor but no text.
+	// Keeping all three handles NULL plus this flag forces ConPTY to own them.
+	startup.Flags |= windows.STARTF_USESTDHANDLES
 	startup.ProcThreadAttributeList = attributes.List()
 	parts := []string{syscall.EscapeArg(shell)}
 	for _, arg := range args {

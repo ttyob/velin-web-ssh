@@ -97,6 +97,7 @@ class TailnetService : Service() {
         val request = generation.incrementAndGet()
         startJob = scope.launch {
             closeNode(auth)
+            var created: Node? = null
             try {
                 val networkKey = listOf(tailnet.controlURL, tailnet.hostname)
                     .joinToString("\u0000")
@@ -105,36 +106,43 @@ class TailnetService : Service() {
                 val stateDir = File(noBackupFilesDir, "tailnet/$networkKey").apply { mkdirs() }
                 val bootstrap = networkPayload(null)
                 Tsnetbridge.setAndroidNetwork(bootstrap.first, bootstrap.second)
-                val created = Tsnetbridge.start(
+                val started = Tsnetbridge.start(
                     stateDir.absolutePath,
                     tailnet.hostname.ifBlank { "jeex-android" },
                     tailnet.controlURL,
                     tailnet.authKey,
                 )
+                created = started
                 if (request != generation.get() || !auth.activeTailnetProfile().enabled) {
-                    created.close()
+                    started.close()
                     return@launch
                 }
                 val proxyToken = ByteArray(32).also(SecureRandom()::nextBytes).base64Url()
-                val proxy = created.startProxy(proxyToken)
-                node = created
+                val proxy = started.startProxy(proxyToken)
+                node = started
                 fingerprint = requestedFingerprint
                 auth.tailnetProxyAddress = proxy
                 auth.tailnetProxyToken = proxyToken
                 AiMonitorProcessBridge.syncAuth(this@TailnetService)
                 AiTaskMonitorService.syncTailnetProxy(this@TailnetService, proxy, proxyToken)
-                registerNetworkChanges(created)
-                monitor(created, proxy, request)
+                registerNetworkChanges(started)
+                monitor(started, proxy, request)
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (failure: LinkageError) {
+                if (request != generation.get()) return@launch
+                runCatching { created?.close() }
+                failTailnetStart(
+                    auth,
+                    "Tailnet 原生库加载失败，已自动关闭网络：${failure.message ?: failure.javaClass.simpleName}",
+                )
             } catch (failure: Exception) {
                 if (request != generation.get()) return@launch
-                auth.tailnetProxyAddress = ""
-                auth.tailnetProxyToken = ""
-                AiMonitorProcessBridge.syncAuth(this@TailnetService)
-                AiTaskMonitorService.syncTailnetProxy(this@TailnetService, "", "")
-                TailnetRuntime.failure(failure.message ?: "Tailnet 启动失败", auth.activeServerId())
-                updateNotification("Tailnet 启动失败", error = true)
+                runCatching { created?.close() }
+                failTailnetStart(
+                    auth,
+                    "Tailnet 启动失败，已自动关闭网络：${failure.message ?: failure.javaClass.simpleName}",
+                )
             }
         }
         return START_STICKY
@@ -165,6 +173,14 @@ class TailnetService : Service() {
             updateNotification(text, authUrl = status.authUrl)
             delay(5_000)
         }
+    }
+
+    private fun failTailnetStart(auth: AuthStore, message: String) {
+        val serverId = auth.activeServerId()
+        closeNode(auth)
+        auth.tailnetEnabled = false
+        TailnetRuntime.failure(message, serverId)
+        updateNotification(message, error = true)
     }
 
     private fun NativeTailnetStatus.connected() = state.equals("Running", ignoreCase = true)

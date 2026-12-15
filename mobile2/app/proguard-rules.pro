@@ -1,3 +1,8 @@
+# R8 optimization has produced ART VerifyError failures on older OEM images
+# for large Compose methods. Keep shrinking and obfuscation, but preserve the
+# verifier-friendly bytecode shape for release builds.
+-dontoptimize
+
 -keep class com.termux.terminal.** { *; }
 -keep class com.termux.view.** { *; }
 

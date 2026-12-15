@@ -206,7 +206,7 @@ Android 在「设置 → 服务器管理」的添加/编辑服务器弹窗中配
 
 Android AAR 由 `mobile2/tailscalebridge/build-aar.sh` 使用 Go、gomobile 和 Android NDK 构建，Gradle `:app:buildTailscaleBridge` 会生成 ARM64 ABI 产物。应用和终端原生库也只保留 ARM64，因此不会再生成 32 位 ARM、x86 或 x86_64 安装包。
 
-0.4.18 Release 仍是包含四种 ABI 的历史统一 APK；从下一版本开始只发布 ARM64 APK。内嵌 Tailscale/WireGuard/Go 运行时仍是包体最大的部分。单 ABI 构建约 26 MiB；APK 原生库采用安装时解压后，GitHub 下载包进一步缩小到约 13 MiB，但安装后占用仍约 26 MiB。
+0.4.18 Release 仍是包含四种 ABI 的历史统一 APK；从 0.4.19 起只发布 ARM64 APK。0.4.20 和 0.4.21 曾使用原生库安装时解压以缩小下载包；为降低部分旧版 Android/OEM 系统上的原生库加载与验证兼容问题，后续构建恢复未压缩直加载，APK 约 26 MiB。内嵌 Tailscale/WireGuard/Go 运行时仍是包体最大的部分。
 
 ## 数据与备份
 

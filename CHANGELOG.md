@@ -4,6 +4,11 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## Android v0.4.22
+
+- Android 稳定性修复：Tailnet 原生库加载失败时捕获 `LinkageError` 并自动关闭当前服务器的 Tailnet 配置，避免服务进程直接退出后在重启时反复闪退。
+- Android Release 恢复原生库未压缩直加载，并关闭 R8 优化阶段，降低部分旧版 Android/OEM 系统上的 `UnsatisfiedLinkError` 与 ART `VerifyError` 风险。APK 会回到约 26 MiB。
+
 ## v0.4.1
 
 - 服务端 Tailnet 设置页新增安卓设备配对二维码；二维码优先使用 MagicDNS 地址，只包含服务器和组网参数，不包含账号密码或 Auth Key。

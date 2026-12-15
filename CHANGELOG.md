@@ -4,9 +4,12 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
-## 未发布
+## v0.4.0
 
 - 服务端内嵌 Tailscale 增加私网 HTTP 入口：启用后与宿主监听共用同一 HTTP Handler，在 Tailnet 的配置端口上提供 Web、终端 WebSocket、AI WebSocket 和文件接口，不开放公网端口，也不启用 Funnel。设置页返回可直接使用的 Tailnet URL。
+
+## Android v0.4.18
+
 - Android 客户端新增独立 `tsnet` 用户态节点和带随机能力令牌的本地 HTTP CONNECT 代理，无需 Root、系统 VPN 权限或安装第二个 Tailscale App。Tailnet/Headscale 配置跟随服务器资料保存，可配置多个网络；切换服务器时切换当前网络。代理只接管当前 Jeex 服务器域名的请求，其他服务器、更新和普通网络保持直连。
 - Tailnet 前台服务提供 Auth Key、Headscale 控制面、交互登录链接、节点状态和 Tailnet IP 展示；同时管理网络接口变化并注入 Android `ConnectivityManager` 信息，主进程与 AI 后台监控进程共用本地代理。
 - 新增 `mobile2/tailscalebridge` 源码和可重复的 gomobile AAR 构建任务。正式 Android 构建会生成 armv7、arm64、x86、x86_64 四种 ABI。

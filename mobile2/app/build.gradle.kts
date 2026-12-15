@@ -16,7 +16,7 @@ if (keystoreFile.exists()) {
 // Android ships on its own `android-v*` release line, independent of server
 // releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
 // fall back to the value below, so bump it before tagging.
-val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.20"
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.21"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }
@@ -131,6 +131,7 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.4")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation(files(tailscaleBridgeAar))

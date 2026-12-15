@@ -198,6 +198,8 @@ Tailnet 入口使用当前 `VELIN_ADDR` 的端口；无效配置回退到 8377�
 
 Android 在「设置 → 服务器管理」的添加/编辑服务器弹窗中配置内嵌节点，登录页保留首次连接前的快捷配置。Tailnet 名称、控制面和 Auth Key 属于对应的服务器配置，可保存多个服务器各自的 Tailnet 或 Headscale 网络；同一时间只连接当前服务器所属的一个网络，切换服务器时自动停止旧节点并连接新网络。需要交互授权时，服务器管理页会显示当前网络状态和授权入口。客户端通过 gomobile 构建的 `tsnetbridge` 在独立前台服务中运行用户态 Tailscale 节点，再启动仅监听 `127.0.0.1` 的 HTTP CONNECT 代理。OkHttp 的 HTTP、WebSocket、AI 任务连接仅在当前目标域名匹配服务器地址时使用该代理，不需要 `VpnService`，不会接管其他 App 或其他服务器流量。
 
+服务端 Tailnet 进入 `Running` 后，「组网」设置页会提供“扫码添加安卓设备”。二维码优先使用 `<hostname>.<MagicDNS 后缀>:<入口端口>`，安卓客户端扫码后自动创建服务器并启用 Tailnet。二维码不携带 Jeex 登录密码或 Tailscale Auth Key；首次加入仍需在手机完成一次 Tailscale 授权。服务器应保持 `data/tailscale`，手机应保持应用数据，以保留节点身份和稳定地址；日常连接优先使用 MagicDNS，不要长期写死 `100.x` 地址。
+
 本地代理使用每次启动随机生成的能力令牌，代理本身也要求 Proxy-Authorization；令牌只经应用加密偏好和同 UID 的 AI 监控服务同步，避免同机其他 App 扫描 loopback 端口后借用 Tailnet。
 
 节点名称、控制面和 Auth Key 随服务器资料保存在 Android 加密偏好；每个控制面/节点名称组合使用独立状态目录，节点身份保存在应用私有目录。支持官方 Tailscale 控制面与 Headscale，也支持无 Auth Key 时打开交互登录授权链接。服务会接收 `ConnectivityManager` 的默认网络、接口地址和 MTU 变化并注入 `tsnet`，网络切换后主动唤醒 Tailscale 网络监视器。

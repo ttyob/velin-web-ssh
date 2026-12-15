@@ -3,6 +3,7 @@ package app.jeex.terminal.feature.settings
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,11 +64,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.jeex.terminal.core.net.ApiException
 import app.jeex.terminal.core.net.AuthStore
+import app.jeex.terminal.core.net.ConnectionJoinCode
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.core.net.ServerProfile
 import app.jeex.terminal.core.net.TailnetProfile
 import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.feature.network.TailnetUiState
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -606,6 +611,23 @@ private fun ServerEditorDialog(
     var tailnetControlURL by remember(initial) { mutableStateOf(initial?.tailnet?.controlURL.orEmpty()) }
     var tailnetAuthKey by remember(initial) { mutableStateOf(initial?.tailnet?.authKey.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents ?: return@rememberLauncherForActivityResult
+        runCatching { ConnectionJoinCode.parse(contents, api::normalizeServer) }
+            .onSuccess { joined ->
+                val sameServer = server.trim().trimEnd('/').equals(joined.serverUrl, ignoreCase = true)
+                name = joined.name
+                server = joined.serverUrl
+                tailnetEnabled = joined.tailnetEnabled
+                tailnetHostname = joined.tailnetHostname
+                tailnetControlURL = joined.controlURL
+                if (!sameServer) tailnetAuthKey = ""
+                error = null
+            }
+            .onFailure { failure ->
+                error = failure.message ?: "无法识别服务器二维码"
+            }
+    }
 
     fun validateAndSubmit(switchNow: Boolean) {
         val normalized = api.normalizeServer(server)
@@ -630,6 +652,23 @@ private fun ServerEditorDialog(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                OutlinedButton(
+                    onClick = {
+                        scanLauncher.launch(
+                            ScanOptions().apply {
+                                setPrompt("扫描服务端设置页的 Jeex 二维码")
+                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                setBeepEnabled(false)
+                                setOrientationLocked(true)
+                            },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("扫描服务器二维码")
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it; error = null },

@@ -2,6 +2,8 @@ package app.jeex.terminal.feature.login
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
@@ -73,10 +76,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.jeex.terminal.core.net.AuthStore
+import app.jeex.terminal.core.net.ConnectionJoinCode
 import app.jeex.terminal.core.net.JeexApi
 import app.jeex.terminal.core.net.TailnetProfile
 import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.ui.theme.LocalAppBackground
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 @Composable
 fun LoginScreen(
@@ -102,6 +108,39 @@ fun LoginScreen(
     val savedServers = remember(sessionKey, state.server, state.busy, profileRevision) { auth.listServers() }
     val activeServerId = remember(sessionKey, state.server, state.busy, profileRevision) { auth.activeServerId() }
     val tailnetState by TailnetRuntime.state.collectAsStateWithLifecycle()
+    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents ?: return@rememberLauncherForActivityResult
+        runCatching {
+            ConnectionJoinCode.parse(contents, api::normalizeServer)
+        }.onSuccess { joined ->
+            val existing = auth.listServers().firstOrNull {
+                it.serverUrl.trim().trimEnd('/').equals(joined.serverUrl, ignoreCase = true)
+            }
+            val tailnet = TailnetProfile(
+                enabled = joined.tailnetEnabled,
+                hostname = joined.tailnetHostname,
+                controlURL = joined.controlURL,
+                authKey = existing?.tailnet?.authKey.orEmpty(),
+            )
+            auth.saveTailnetForServer(joined.serverUrl, tailnet, activate = true)
+            api.reloadAuthState()
+            viewModel.updateServer(joined.serverUrl)
+            viewModel.updateUsername("")
+            tailnetEnabled = joined.tailnetEnabled
+            tailnetHostname = joined.tailnetHostname
+            tailnetControlURL = joined.controlURL
+            tailnetAuthKey = tailnet.authKey
+            profileRevision++
+            if (joined.tailnetEnabled) TailnetRuntime.ensureStarted(context) else TailnetRuntime.stop(context)
+            Toast.makeText(
+                context,
+                if (joined.tailnetEnabled) "服务器已添加，请完成 Tailnet 授权" else "服务器已添加",
+                Toast.LENGTH_LONG,
+            ).show()
+        }.onFailure { failure ->
+            Toast.makeText(context, failure.message ?: "无法识别服务器二维码", Toast.LENGTH_LONG).show()
+        }
+    }
 
     LaunchedEffect(auth.tailnetEnabled, state.server) {
         if (auth.tailnetEnabled) TailnetRuntime.ensureStarted(context)
@@ -238,13 +277,29 @@ fun LoginScreen(
                             }
                         }
                     }
-                    TextButton(
-                        onClick = { showTailnetConfig = true },
+                    Row(
                         modifier = Modifier.align(Alignment.Start),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (auth.tailnetEnabled) "Tailnet 设置" else "无法直接访问？配置 Tailnet")
+                        TextButton(onClick = { showTailnetConfig = true }) {
+                            Icon(Icons.Rounded.Dns, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (auth.tailnetEnabled) "Tailnet 设置" else "配置 Tailnet")
+                        }
+                        TextButton(onClick = {
+                            scanLauncher.launch(
+                                ScanOptions().apply {
+                                    setPrompt("扫描服务端设置页的 Jeex 二维码")
+                                    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    setBeepEnabled(false)
+                                    setOrientationLocked(true)
+                                },
+                            )
+                        }) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("扫码添加")
+                        }
                     }
                     OutlinedTextField(
                         value = state.username,

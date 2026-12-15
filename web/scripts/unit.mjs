@@ -26,6 +26,22 @@ const { sessionLinkQuery } = await loadModule(new URL('../src/sessionLink.ts', i
 assert.deepEqual(sessionLinkQuery('session-1'), {session:'session-1'})
 for (const value of ['https://example.com','../other','x?token=secret', ['session-1'], null, '', 'a'.repeat(129)]) assert.deepEqual(sessionLinkQuery(value), {})
 
+const { buildTailnetPairingURL } = await loadModule(new URL('../src/tailnetPairing.ts', import.meta.url))
+const tailnetPairing = buildTailnetPairingURL({
+  enabled: true,
+  state: 'Running',
+  hostname: 'jeexgs',
+  magicDnsSuffix: 'tail16313d.ts.net.',
+  ingressAddress: ':8377',
+  fallbackURL: 'http://100.106.0.51:8377',
+})
+const tailnetPairingURL = new URL(tailnetPairing)
+assert.equal(tailnetPairingURL.protocol, 'jeex:')
+assert.equal(tailnetPairingURL.host, 'join')
+assert.equal(tailnetPairingURL.searchParams.get('url'), 'http://jeexgs.tail16313d.ts.net:8377')
+assert.equal(tailnetPairingURL.searchParams.get('tailnet'), '1')
+assert.equal(buildTailnetPairingURL({ enabled: true, state: 'NoState', hostname: 'jeexgs', magicDnsSuffix: 'tail16313d.ts.net', ingressAddress: ':8377' }), '')
+
 const { gitAIContentMaxBytes, truncateGitAIContent } = await loadModule(new URL('../src/gitAI.ts', import.meta.url))
 assert.equal(truncateGitAIContent('short diff'), 'short diff')
 const longGitAIContent = truncateGitAIContent('中文改动\n'.repeat(30000))

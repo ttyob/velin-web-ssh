@@ -17,6 +17,7 @@ import {
   Network,
   Pencil,
   Plus,
+  QrCode,
   ListTodo,
   RefreshCw,
   Save,
@@ -50,6 +51,7 @@ import SecurityPanel from "./SecurityPanel.vue";
 import SessionBridgePanel from "../features/session-bridge/SessionBridgePanel.vue";
 import TelegramPanel from "../features/telegram/TelegramPanel.vue";
 import DatabaseWorkspaceSettings from "../features/database-workspace/DatabaseWorkspaceSettings.vue";
+import QrcodeVue from "qrcode.vue";
 import {
   accentPresets,
   findInterfaceTheme,
@@ -57,6 +59,7 @@ import {
   interfaceThemePresets,
   terminalThemePresets,
 } from "../themePresets";
+import { buildTailnetPairingURL } from "../tailnetPairing";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -103,6 +106,7 @@ const tab = ref("terminal"),
   aiSubTab = ref<"model" | "prompts">("model"),
   dataSubTab = ref<"backup" | "transfer">("backup"),
   tailscaleAdvancedOpen = ref(false),
+  tailscalePairingOpen = ref(false),
   aiProxyOpen = ref(false),
   users = ref<User[]>([]),
   devices = ref<LoginDevice[]>([]),
@@ -200,6 +204,23 @@ const tailscaleForm = ref({
   clearAuthKey: false,
 });
 const savingTailscale = ref(false);
+const tailscalePairingURL = computed(() => buildTailnetPairingURL({
+  enabled: tailscale.value.enabled,
+  state: tailscale.value.status.state,
+  hostname: tailscale.value.hostname,
+  magicDnsSuffix: tailscale.value.status.magicDnsSuffix || "",
+  ingressAddress: tailscale.value.ingressAddress || "",
+  fallbackURL: tailscale.value.status.urls?.[0],
+  controlURL: tailscale.value.controlURL,
+}));
+const tailscalePairingServerURL = computed(() => {
+  if (!tailscalePairingURL.value) return "";
+  try {
+    return new URL(tailscalePairingURL.value).searchParams.get("url") || "";
+  } catch {
+    return "";
+  }
+});
 const terminalDefaults: Preferences = {
   theme: "dark",
   accentColor: "#5b8cff",
@@ -1383,6 +1404,9 @@ function forwardBatch(text: string, sessionIDs: string[]) {
                     <span v-if="tailscale.status.urls?.length">Android 服务器地址 {{ tailscale.status.urls.join(", ") }}</span>
                     <a v-if="tailscale.status.authUrl" :href="tailscale.status.authUrl" target="_blank" rel="noreferrer">打开登录链接</a>
                   </p>
+                  <div v-if="tailscalePairingURL" class="sx-actions left">
+                    <el-button :icon="QrCode" @click="tailscalePairingOpen = true">扫码添加安卓设备</el-button>
+                  </div>
                   <p v-if="tailscale.enabled && tailscale.ingressAddress" class="sx-desc">
                     私网 HTTP 入口：Tailnet {{ tailscale.ingressAddress }}，不开放公网端口，也未启用 Funnel。
                   </p>
@@ -1633,6 +1657,29 @@ function forwardBatch(text: string, sessionIDs: string[]) {
           </footer>
         </div>
       </div>
+    </div>
+  </el-dialog>
+  <el-dialog
+    v-model="tailscalePairingOpen"
+    title="添加安卓设备"
+    width="min(420px, calc(100vw - 28px))"
+    append-to-body
+  >
+    <div class="tailnet-pairing">
+      <div class="tailnet-pairing-qr">
+        <QrcodeVue
+          v-if="tailscalePairingURL"
+          :value="tailscalePairingURL"
+          :size="220"
+          level="M"
+          render-as="svg"
+          background="#ffffff"
+          foreground="#111817"
+        />
+      </div>
+      <code v-if="tailscalePairingServerURL">{{ tailscalePairingServerURL }}</code>
+      <p>在 Jeex Terminal 安卓客户端点击“扫码添加”，扫描此二维码即可自动填写服务器和 Tailnet 配置。</p>
+      <small>优先使用 MagicDNS，服务端 Tailnet IP 变化时无需重新添加。二维码不包含账号密码或 Auth Key，首次加入仍需在手机完成一次 Tailscale 授权。</small>
     </div>
   </el-dialog>
   <el-dialog

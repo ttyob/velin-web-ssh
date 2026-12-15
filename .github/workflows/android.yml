@@ -90,6 +90,17 @@ jobs:
         env:
           JEEX_VERSION_NAME: ${{ steps.version.outputs.value }}
         run: ./gradlew :app:assembleRelease --no-daemon --console=plain
+      - name: Verify ARM64-only APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="mobile2/app/build/outputs/apk/release/app-release.apk"
+          mapfile -t abis < <(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u)
+          printf 'APK ABIs: %s\n' "${abis[*]:-none}"
+          if [[ ${#abis[@]} -ne 1 || "${abis[0]}" != "arm64-v8a" ]]; then
+            echo "::error title=ABI mismatch::Release APK must contain only arm64-v8a"
+            exit 1
+          fi
       - name: Collect artifacts
         shell: bash
         run: |

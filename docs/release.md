@@ -66,6 +66,8 @@ git push origin android-v0.3.87
 
 [android.yml](../.github/workflows/android.yml) 的步骤：checkout → JDK 17 → Android SDK（`platforms;android-35`、`build-tools;35.0.0`、`ndk;27.0.12077973`）→ 解析版本号 → 写入签名配置 → 单元测试 → Android lint → `assembleRelease` → 改名并生成校验文件 → 发布 `android-v<版本>` Release。
 
+当前 Android 包只包含 ARM64 ABI；终端原生库和 Tailscale gomobile AAR 也会同步按 ARM64 构建。发布工作流会检查 APK 的 `lib/` 目录，发现第二个 ABI 时直接失败。32 位 ARM、x86 与 x86_64 设备或模拟器不再受支持。
+
 发布后的资产：
 
 - `jeex-terminal-0.3.87-release.apk`

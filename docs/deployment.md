@@ -202,9 +202,9 @@ Android 在「设置 → 服务器管理」的添加/编辑服务器弹窗中配
 
 节点名称、控制面和 Auth Key 随服务器资料保存在 Android 加密偏好；每个控制面/节点名称组合使用独立状态目录，节点身份保存在应用私有目录。支持官方 Tailscale 控制面与 Headscale，也支持无 Auth Key 时打开交互登录授权链接。服务会接收 `ConnectivityManager` 的默认网络、接口地址和 MTU 变化并注入 `tsnet`，网络切换后主动唤醒 Tailscale 网络监视器。
 
-Android AAR 由 `mobile2/tailscalebridge/build-aar.sh` 使用 Go、gomobile 和 Android NDK 构建，Gradle `:app:buildTailscaleBridge` 会自动生成多 ABI 产物。`TSNET_GOMOBILE_TARGET=android/arm64` 可用于仅验证 arm64 的快速本地构建。
+Android AAR 由 `mobile2/tailscalebridge/build-aar.sh` 使用 Go、gomobile 和 Android NDK 构建，Gradle `:app:buildTailscaleBridge` 会生成 ARM64 ABI 产物。应用和终端原生库也只保留 ARM64，因此不会再生成 32 位 ARM、x86 或 x86_64 安装包。
 
-当前 Android Release 是包含四种 ABI 的统一 APK。内嵌 Tailscale/WireGuard/Go 运行时会使安装包显著增大；当前本地 0.4.18 Release 约 87 MiB。若后续需要减小下载体积，应改为按 ABI 拆分 APK 或 AAB，而不是删除 Tailnet 网络接口。
+0.4.18 Release 仍是包含四种 ABI 的历史统一 APK；从下一版本开始只发布 ARM64 APK。内嵌 Tailscale/WireGuard/Go 运行时仍是包体最大的部分，但单 ABI 构建会将安装包缩小到约四分之一。
 
 ## 数据与备份
 

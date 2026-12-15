@@ -4,6 +4,10 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## 未发布
+
+- Android 客户端改为仅构建 ARM64 ABI，并同步限制终端原生库和内嵌 Tailscale gomobile AAR，避免通用 APK 同时携带四套大型原生运行时。新包不再支持 32 位 ARM、x86 或 x86_64 设备与模拟器。
+
 ## v0.4.0
 
 - 服务端内嵌 Tailscale 增加私网 HTTP 入口：启用后与宿主监听共用同一 HTTP Handler，在 Tailnet 的配置端口上提供 Web、终端 WebSocket、AI WebSocket 和文件接口，不开放公网端口，也不启用 Funnel。设置页返回可直接使用的 Tailnet URL。

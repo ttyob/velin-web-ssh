@@ -16,7 +16,7 @@ if (keystoreFile.exists()) {
 // Android ships on its own `android-v*` release line, independent of server
 // releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
 // fall back to the value below, so bump it before tagging.
-val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.18"
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.19"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }
@@ -36,7 +36,7 @@ val buildTailscaleBridge by tasks.registering(Exec::class) {
     })
     inputs.property(
         "gomobileTarget",
-        System.getenv("TSNET_GOMOBILE_TARGET")?.takeIf { it.isNotBlank() } ?: "android",
+        "android/arm64",
     )
     inputs.property(
         "tailnetBuildTags",
@@ -58,6 +58,11 @@ android {
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
+        ndk {
+            // The embedded Tailscale runtime is large. Keep release builds to
+            // the native ABI used by current ARM64 Android devices.
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {

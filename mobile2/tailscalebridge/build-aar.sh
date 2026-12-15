@@ -9,7 +9,7 @@ ndk_home="${ANDROID_NDK_HOME:-$android_home/ndk/27.0.12077973}"
 tool_dir="${TSNET_TOOL_DIR:-$repo_root/.tmp/tsnetbridge-tools}"
 go_bin="${GO_BIN:-go}"
 mobile_version="v0.0.0-20261210021432-8278c22f72ca"
-target="${TSNET_GOMOBILE_TARGET:-android}"
+target="android/arm64"
 output="${1:-$mobile_dir/app/build/generated/tsnetbridge/tsnetbridge.aar}"
 tailnet_tags="${TSNET_BUILD_TAGS:-ts_omit_systray,ts_omit_kube,ts_omit_aws,ts_omit_bird,ts_omit_qrcodes,ts_omit_desktop_sessions,ts_omit_dbus,ts_omit_networkmanager,ts_omit_resolved,ts_omit_sdnotify,ts_omit_tpm,ts_omit_logtail,ts_omit_synology,ts_omit_syspolicy,ts_omit_iptables,ts_omit_tap,ts_omit_linuxdnsfight,ts_omit_captiveportal,ts_omit_completion,ts_omit_completion_scripts,ts_omit_oauthkey,ts_omit_syslog,ts_omit_clientupdate,ts_omit_portlist,ts_omit_capture,ts_omit_debugportmapper,ts_omit_wakeonlan,ts_omit_serviceclientprefs,ts_omit_androidbin,ts_omit_androiddns,ts_omit_connreject}"
 

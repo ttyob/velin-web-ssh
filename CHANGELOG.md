@@ -7,6 +7,7 @@
 ## 未发布
 
 - Android 客户端改为仅构建 ARM64 ABI，并同步限制终端原生库和内嵌 Tailscale gomobile AAR，避免通用 APK 同时携带四套大型原生运行时。新包不再支持 32 位 ARM、x86 或 x86_64 设备与模拟器。
+- Android APK 中的原生库改为安装时解压，下载包从约 26 MiB 进一步降到约 13 MiB；安装后占用仍接近 26 MiB。终端 `libtermux.so` 同步改为 16 KB ELF 段对齐。
 
 ## v0.4.0
 

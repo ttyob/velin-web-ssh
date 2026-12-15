@@ -101,6 +101,16 @@ jobs:
             echo "::error title=ABI mismatch::Release APK must contain only arm64-v8a"
             exit 1
           fi
+          python3 - "$apk" <<'PY'
+          import sys
+          from zipfile import ZipFile
+
+          with ZipFile(sys.argv[1]) as apk:
+              gojni = apk.getinfo("lib/arm64-v8a/libgojni.so")
+          if gojni.compress_size >= gojni.file_size:
+              raise SystemExit("Release APK native libraries must use compressed install-time packaging")
+          print(f"libgojni: {gojni.compress_size} compressed / {gojni.file_size} uncompressed")
+          PY
       - name: Collect artifacts
         shell: bash
         run: |

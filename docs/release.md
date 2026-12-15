@@ -68,6 +68,8 @@ git push origin android-v0.3.87
 
 当前 Android 包只包含 ARM64 ABI；终端原生库和 Tailscale gomobile AAR 也会同步按 ARM64 构建。发布工作流会检查 APK 的 `lib/` 目录，发现第二个 ABI 时直接失败。32 位 ARM、x86 与 x86_64 设备或模拟器不再受支持。
 
+APK 中的原生库采用安装时解压的压缩布局，以减小 GitHub 下载体积。所有 ELF 段仍需保持 16 KB 对齐；发布前可用 `zipalign -c -P 16 -v 4` 和 `readelf -lW` 检查。
+
 发布后的资产：
 
 - `jeex-terminal-0.3.87-release.apk`

@@ -32,20 +32,26 @@ internal object TailnetRuntime {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val mutableState = MutableStateFlow(TailnetUiState())
     val state = mutableState.asStateFlow()
+    private var requestedProfile: List<String>? = null
 
-    fun ensureStarted(context: Context) {
+    @Synchronized
+    fun ensureStarted(context: Context, forceRestart: Boolean = false) {
         val auth = app.jeex.terminal.core.net.AuthStore(context.applicationContext)
         if (auth.tailnetEnabled) {
-            mutableState.value = TailnetUiState(
-                running = false,
-                state = "Starting",
-                serverId = auth.activeServerId(),
-            )
+            val profile = auth.activeTailnetProfile()
+            val serverId = auth.activeServerId()
+            val key = listOf(serverId, profile.hostname, profile.controlURL, profile.authKey)
+            val current = mutableState.value
+            if (!forceRestart && requestedProfile == key && current.serverId == serverId &&
+                (current.running || current.state == "Starting" || current.error.isNotBlank())
+            ) return
+            requestedProfile = key
+            starting(serverId)
             runCatching {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
                     Intent(context.applicationContext, TailnetService::class.java)
-                        .setAction(TailnetService.ACTION_START),
+                        .setAction(if (forceRestart) TailnetService.ACTION_RESTART else TailnetService.ACTION_START),
                 )
             }.onFailure { failure ->
                 mutableState.value = mutableState.value.copy(
@@ -56,6 +62,16 @@ internal object TailnetRuntime {
                 )
             }
         }
+    }
+
+    fun disconnect(context: Context) {
+        // Switching away must not disable the saved Tailnet profile.
+        context.applicationContext.stopService(Intent(context.applicationContext, TailnetService::class.java))
+        clear()
+    }
+
+    internal fun starting(serverId: String) {
+        mutableState.value = TailnetUiState(state = "Starting", serverId = serverId)
     }
 
     fun stop(context: Context) {

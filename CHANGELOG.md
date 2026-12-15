@@ -4,6 +4,13 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## Android v0.4.23
+
+- 修复首次启用 Tailnet 后闪退、重开继续闪退：在创建原生节点前，将 `TS_LOGS_DIR` 指向该节点的应用私有日志目录，避免 Tailscale 的 Android socket-statistics 日志初始化触发 `panic: no safe place found to store log state`。创建目录失败会返回可展示的启动错误。
+- 增加 Android 原生启动回归测试，覆盖首次启动、复用节点目录重启及无效状态目录。
+- 冷启动恢复 Tailscale 服务器时增加适配主题的完整连接遮罩，分阶段显示初始化、连接私网及服务器验证。连接完成前延后加载首页、终端和 AI 页面；失败或超时可重试，也可在连接过程中切换已保存的服务器，需要重新授权时可直接打开浏览器并自动继续连接。
+- Tailscale 启动请求去重，重试和服务器切换串行执行原生初始化；不再在主线程读取原生节点状态，启动失败也会保留已保存的网络配置。
+
 ## Android v0.4.22
 
 - Android 稳定性修复：Tailnet 原生库加载失败时捕获 `LinkageError` 并自动关闭当前服务器的 Tailnet 配置，避免服务进程直接退出后在重启时反复闪退。

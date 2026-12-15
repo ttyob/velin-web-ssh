@@ -204,6 +204,10 @@ Android 在「设置 → 服务器管理」的添加/编辑服务器弹窗中配
 
 节点名称、控制面和 Auth Key 随服务器资料保存在 Android 加密偏好；每个控制面/节点名称组合使用独立状态目录，节点身份保存在应用私有目录。支持官方 Tailscale 控制面与 Headscale，也支持无 Auth Key 时打开交互登录授权链接。服务会接收 `ConnectivityManager` 的默认网络、接口地址和 MTU 变化并注入 `tsnet`，网络切换后主动唤醒 Tailscale 网络监视器。
 
+Android 原生桥在启动 `tsnet` 前创建 `<节点状态目录>/logs`，并通过 `TS_LOGS_DIR` 指定 Tailscale 后端日志目录。仅设置 `tsnet.Server.Dir` 不足以覆盖 Android socket-statistics 日志初始化；缺少此配置时，Android 无可写的系统日志目录和 `/tmp` 回退，会触发 Go panic 并终止整个客户端进程，Java/Kotlin 的异常捕获无法拦截。此修复只涉及客户端，覆盖安装即可保留现有服务器配置和节点身份。
+
+冷启动恢复已启用 Tailnet 的服务器时，客户端会先显示完整连接遮罩，依次完成节点初始化、私网连接和 `/api/health/ready` 验证，再恢复首页及上次打开的页面，避免网络未恢复时显示会话或终端错误。普通连接等待最多 45 秒，需交互授权时另提供 180 秒等待窗口，服务器验证请求最多 12 秒。失败后可重新连接；加载期间及失败后均可切换其他已保存服务器，切换会取消旧的验证请求并保留原服务器配置。应用回到前台不会重复初始化已连接的节点。
+
 Android AAR 由 `mobile2/tailscalebridge/build-aar.sh` 使用 Go、gomobile 和 Android NDK 构建，Gradle `:app:buildTailscaleBridge` 会生成 ARM64 ABI 产物。应用和终端原生库也只保留 ARM64，因此不会再生成 32 位 ARM、x86 或 x86_64 安装包。
 
 0.4.18 Release 仍是包含四种 ABI 的历史统一 APK；从 0.4.19 起只发布 ARM64 APK。0.4.20 和 0.4.21 曾使用原生库安装时解压以缩小下载包；为降低部分旧版 Android/OEM 系统上的原生库加载与验证兼容问题，后续构建恢复未压缩直加载，APK 约 26 MiB。内嵌 Tailscale/WireGuard/Go 运行时仍是包体最大的部分。

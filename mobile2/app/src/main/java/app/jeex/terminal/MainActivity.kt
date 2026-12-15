@@ -50,6 +50,7 @@ import app.jeex.terminal.feature.files.RemoteEditorScreen
 import app.jeex.terminal.feature.home.HomeScreen
 import app.jeex.terminal.feature.login.LoginScreen
 import app.jeex.terminal.feature.network.TailnetRuntime
+import app.jeex.terminal.feature.network.TailnetStartupGate
 import app.jeex.terminal.feature.proxy.WebProxyBrowserScreen
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.security.AppLockOverlay
@@ -270,6 +271,11 @@ private fun JeexApp(
 ) {
     var signedIn by remember { mutableStateOf(container.authStore.loggedIn) }
     var workspaceEpoch by remember { mutableIntStateOf(0) }
+    // Deliberately not saveable: a new UI process must verify the private
+    // connection again before restoring any terminal or conversation route.
+    var waitingForTailnet by remember {
+        mutableStateOf(container.authStore.tailnetEnabled && container.authStore.serverUrl.isNotBlank())
+    }
     val stackSaver = remember(container.api.json) {
         Saver<SnapshotStateList<Route>, String>(
             save = { stack ->
@@ -291,12 +297,37 @@ private fun JeexApp(
 
     // The terminal paints its own dark chrome, so system bar icons must stay
     // light there even when the rest of the app follows the light theme.
-    val darkChrome = route is Route.Terminal
+    val darkChrome = route is Route.Terminal && !waitingForTailnet
     LaunchedEffect(dark, darkChrome) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         val lightBars = !dark && !darkChrome
         controller.isAppearanceLightStatusBars = lightBars
         controller.isAppearanceLightNavigationBars = lightBars
+    }
+
+    if (waitingForTailnet) {
+        key(workspaceEpoch) {
+            TailnetStartupGate(
+                api = container.api,
+                auth = container.authStore,
+                onReady = { waitingForTailnet = false },
+                onSelectServer = { profile ->
+                    val selected = container.authStore.switchToServer(profile.id)
+                    if (selected != null) {
+                        container.api.reloadAuthState()
+                        stack.clear()
+                        AiTaskNavigation.consume()
+                        AiMonitorState.clearStates()
+                        AiMonitorProcessBridge.syncAuth(appContext)
+                        workspaceEpoch++
+                        signedIn = container.authStore.loggedIn
+                        waitingForTailnet = selected.tailnet.enabled
+                        if (!selected.tailnet.enabled) TailnetRuntime.disconnect(appContext)
+                    }
+                },
+            )
+        }
+        return
     }
 
     if (!signedIn) {

@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -38,6 +40,18 @@ type statusResult struct {
 func Start(dataDir, hostname, controlURL, authKey string) (*Node, error) {
 	if dataDir == "" {
 		return nil, errors.New("Tailnet 状态目录为空")
+	}
+	// tsnet.Server.Dir only configures the node's state and its own logger.
+	// NewLocalBackend also creates Android's socket-statistics logger, which
+	// independently calls logpolicy.LogsDir. Android has no writable system
+	// state directory, HOME, working directory or /tmp fallback, so leaving
+	// TS_LOGS_DIR unset makes that call panic and abort the entire app.
+	logsDir := filepath.Join(dataDir, "logs")
+	if err := os.MkdirAll(logsDir, 0700); err != nil {
+		return nil, fmt.Errorf("创建 Android Tailnet 日志目录失败: %w", err)
+	}
+	if err := os.Setenv("TS_LOGS_DIR", logsDir); err != nil {
+		return nil, fmt.Errorf("配置 Android Tailnet 日志目录失败: %w", err)
 	}
 	if hostname == "" {
 		hostname = "jeex-android"

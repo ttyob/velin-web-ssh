@@ -327,6 +327,31 @@ class JeexApi(val auth: AuthStore) {
 
     suspend fun me(): User = decode(raw("/api/auth/me", "GET"))
 
+    /** Cancellable reachability check before mounting a restored workspace. */
+    suspend fun checkConnection(): Unit = kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(buildRequest("/api/health/ready", "GET"))
+        call.timeout().timeout(12, TimeUnit.SECONDS)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                continuation.resumeWith(Result.failure(e))
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val result = runCatching {
+                    response.use {
+                        val body = it.body?.string().orEmpty()
+                        if (!it.isSuccessful) throw decodeError(it.code, body)
+                        if (json.parseToJsonElement(body).jsonObject["status"]?.jsonPrimitive?.content != "ok") {
+                            throw ApiException(0, "not_ready", "服务器尚未就绪")
+                        }
+                    }
+                }
+                continuation.resumeWith(result)
+            }
+        })
+    }
+
     suspend fun serverUpdate(refresh: Boolean = false): ServerUpdateInfo =
         decode(raw("/api/system/update" + if (refresh) "?refresh=1" else "", "GET", timeoutMillis = 12_000))
 

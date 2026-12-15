@@ -4,9 +4,16 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
-## 未发布
+## v0.4.1
 
-- 服务端 Tailnet 设置页新增安卓设备配对二维码；二维码优先使用 MagicDNS 地址，只包含服务器和组网参数，不包含账号密码或 Auth Key。安卓客户端登录页与服务器编辑弹窗新增扫码入口，扫码后自动创建服务器并启动 Tailnet，首次加入仍需完成一次 Tailscale 授权。
+- 服务端 Tailnet 设置页新增安卓设备配对二维码；二维码优先使用 MagicDNS 地址，只包含服务器和组网参数，不包含账号密码或 Auth Key。
+
+## Android v0.4.21
+
+- 安卓客户端登录页与服务器编辑弹窗新增二维码扫描入口，扫码后自动创建服务器、启用 Tailnet 并保留已有 Auth Key；首次加入仍需完成一次 Tailscale 授权。
+
+## Android v0.4.20
+
 - Android 客户端改为仅构建 ARM64 ABI，并同步限制终端原生库和内嵌 Tailscale gomobile AAR，避免通用 APK 同时携带四套大型原生运行时。新包不再支持 32 位 ARM、x86 或 x86_64 设备与模拟器。
 - Android APK 中的原生库改为安装时解压，下载包从约 26 MiB 进一步降到约 13 MiB；安装后占用仍接近 26 MiB。终端 `libtermux.so` 同步改为 16 KB ELF 段对齐。
 

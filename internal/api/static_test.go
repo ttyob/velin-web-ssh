@@ -10,7 +10,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/config"
 )
 
 func TestStaticFrontendFromEmbeddedOrDiskFiles(t *testing.T) {

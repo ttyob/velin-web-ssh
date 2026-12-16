@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/agent"
 )
 
 func (a *API) agentGitStatus(w http.ResponseWriter, r *http.Request) {

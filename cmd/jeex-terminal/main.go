@@ -16,15 +16,15 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/adminreset"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/api"
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/forward"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/tailnet"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/adminreset"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/api"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/forward"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/tailnet"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 func main() {

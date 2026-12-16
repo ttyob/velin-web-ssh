@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestAIInteractionRequestOwnerExpiryAndSingleUse(t *testing.T) {

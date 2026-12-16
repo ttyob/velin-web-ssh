@@ -26,16 +26,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
-	"github.com/ttyob/velin-web-ssh/internal/adminreset"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/api"
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/desktopservice"
-	"github.com/ttyob/velin-web-ssh/internal/forward"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/tailnet"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/adminreset"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/api"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/desktopservice"
+	"github.com/ttyob/jeex-terminal/internal/forward"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/tailnet"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -191,11 +191,11 @@ func runDesktop() (runErr error) {
 	if err = godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	explicitAddress := strings.TrimSpace(os.Getenv("VELIN_ADDR")) != ""
+	explicitAddress := strings.TrimSpace(os.Getenv("JEEX_ADDR")) != ""
 	for key, value := range map[string]string{
-		"VELIN_DATA_DIR":      directory,
-		"VELIN_COOKIE_SECURE": "false",
-		"VELIN_RDP_DRIVE_DIR": filepath.Join(os.TempDir(), "velin-rdp-drives"),
+		"JEEX_DATA_DIR":      directory,
+		"JEEX_COOKIE_SECURE": "false",
+		"JEEX_RDP_DRIVE_DIR": filepath.Join(os.TempDir(), "jeex-rdp-drives"),
 	} {
 		if strings.TrimSpace(os.Getenv(key)) == "" {
 			if err = os.Setenv(key, value); err != nil {
@@ -207,7 +207,7 @@ func runDesktop() (runErr error) {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(os.Getenv("VELIN_WEB_DIST")) == "" {
+	if strings.TrimSpace(os.Getenv("JEEX_WEB_DIST")) == "" {
 		cfg.WebFS, err = fs.Sub(desktopWebAssets, "web/dist")
 		if err != nil {
 			return err
@@ -348,8 +348,8 @@ func startDesktopServer(cfg config.Config, allowFallback bool) (*desktopServer, 
 }
 
 func runDesktopWorker(cfg config.Config) error {
-	launcherPID, _ := strconv.Atoi(os.Getenv("VELIN_DESKTOP_LAUNCHER_PID"))
-	launchMode := os.Getenv("VELIN_DESKTOP_LAUNCH_MODE")
+	launcherPID, _ := strconv.Atoi(os.Getenv("JEEX_DESKTOP_LAUNCHER_PID"))
+	launchMode := os.Getenv("JEEX_DESKTOP_LAUNCH_MODE")
 	if launcherPID < 1 || !cfg.SelfUpdate || launchMode != "service" && launchMode != "window" {
 		cfg.SelfUpdate = false
 	}
@@ -364,7 +364,7 @@ func runDesktopWorker(cfg config.Config) error {
 		ready.Credentials = &desktopservice.Credentials{Username: notice.username, Password: notice.password, Reset: notice.reset}
 	}
 	if cfg.SelfUpdate {
-		go watchWindowsSelfUpdate(cfg, url, launcherPID, launchMode, os.Getenv("VELIN_DESKTOP_LAUNCH_MINIMIZED") == "true")
+		go watchWindowsSelfUpdate(cfg, url, launcherPID, launchMode, os.Getenv("JEEX_DESKTOP_LAUNCH_MINIMIZED") == "true")
 	}
 	if err = json.NewEncoder(os.Stdout).Encode(ready); err != nil {
 		return err
@@ -418,8 +418,8 @@ func buildDesktopPage(serviceURL string, notice *desktopCredentialNotice) ([]byt
 			return nil, fmt.Errorf("encode desktop credentials: %w", err)
 		}
 	}
-	page := strings.Replace(desktopIndexHTML, "__VELIN_DESKTOP_URL_JSON__", string(serviceJSON), 1)
-	page = strings.Replace(page, "__VELIN_DESKTOP_CREDENTIALS_JSON__", string(credentialsJSON), 1)
+	page := strings.Replace(desktopIndexHTML, "__JEEX_DESKTOP_URL_JSON__", string(serviceJSON), 1)
+	page = strings.Replace(page, "__JEEX_DESKTOP_CREDENTIALS_JSON__", string(credentialsJSON), 1)
 	return []byte(page), nil
 }
 
@@ -462,7 +462,7 @@ func configureDesktopLogging(logDir string) (func(), error) {
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return func() {}, err
 	}
-	file, err := os.OpenFile(filepath.Join(logDir, "velin-web-ssh.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	file, err := os.OpenFile(filepath.Join(logDir, "jeex-terminal.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return func() {}, err
 	}

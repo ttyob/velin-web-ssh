@@ -13,7 +13,7 @@ packaging/fnos/build.sh
 Build a package for the current host architecture:
 
 ```sh
-VELIN_FNOS_VERSION=0.3.64 packaging/fnos/build.sh
+JEEX_FNOS_VERSION=0.3.64 packaging/fnos/build.sh
 ```
 
 The release workflow builds separate `amd64` and `arm64` packages. The build
@@ -24,13 +24,13 @@ Center.
 Reset a forgotten administrator password over SSH:
 
 ```sh
-sudo -u velin env \
-  TRIM_APPDEST=/var/apps/velin-web-ssh/target \
-  TRIM_PKGVAR=/var/apps/velin-web-ssh/var \
-  /var/apps/velin-web-ssh/target/cmd/main reset-admin-password
+sudo -u jeex env \
+  TRIM_APPDEST=/var/apps/jeex-terminal/target \
+  TRIM_PKGVAR=/var/apps/jeex-terminal/var \
+  /var/apps/jeex-terminal/target/cmd/main reset-admin-password
 ```
 
-Set `VELIN_RESET_PASSWORD` in the command environment to choose the new
+Set `JEEX_RESET_PASSWORD` in the command environment to choose the new
 password instead of generating a temporary one. The command restores the
 service to its previous running state after the reset.
 

@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestResetAdministratorPassword(t *testing.T) {
-	s, err := store.Open(filepath.Join(t.TempDir(), "velin.db"))
+	s, err := store.Open(filepath.Join(t.TempDir(), "jeex.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestResetAdministratorPassword(t *testing.T) {
 }
 
 func TestResetGeneratesPasswordAndRejectsNonAdmin(t *testing.T) {
-	s, err := store.Open(filepath.Join(t.TempDir(), "velin.db"))
+	s, err := store.Open(filepath.Join(t.TempDir(), "jeex.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

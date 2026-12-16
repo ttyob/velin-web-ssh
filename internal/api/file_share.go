@@ -16,8 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 const maxFileShareDownloadBytes = 1 << 30 // 1 GiB
@@ -468,7 +468,7 @@ func (a *API) isFileShareOwner(r *http.Request, share store.FileShare) bool {
 }
 
 func fileShareCookieName(shareID string) string {
-	return "velin_file_share_" + strings.ReplaceAll(shareID, "-", "")
+	return "jeex_terminal_file_share_" + strings.ReplaceAll(shareID, "-", "")
 }
 
 func (a *API) fileShareView(share store.FileShare, owner bool) fileShareView {

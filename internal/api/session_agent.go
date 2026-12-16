@@ -14,7 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 type sessionAgentCommandResult struct {
@@ -79,16 +79,16 @@ func (a *API) runSessionAgentCommand(ctx context.Context, userID, sessionID, com
 	}
 
 	token := strings.ReplaceAll(uuid.NewString(), "-", "")
-	marker := "VELIN_AGENT_" + token
+	marker := "JEEX_AGENT_" + token
 	begin, end := "__"+marker+"_BEGIN__", "__"+marker+"_END__"
 	// The script is transport only. Keep it outside the project so read-only
 	// workspaces continue to work and failed runs cannot pollute Git status.
-	remotePath := ".velin-agent-" + token + ".sh"
+	remotePath := ".jeex-terminal-agent-" + token + ".sh"
 	remoteAbsolutePath := "/tmp/" + remotePath
 	formattedOutput := fmt.Sprintf("%s:%%s\n; printf '__%s_DONE__\\n'", end, marker)
-	formattedSource := fmt.Sprintf("source %s; __velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status; rm -f -- %s", shellQuote(remoteAbsolutePath), shellQuote(formattedOutput), shellQuote(remoteAbsolutePath))
+	formattedSource := fmt.Sprintf("source %s; __jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status; rm -f -- %s", shellQuote(remoteAbsolutePath), shellQuote(formattedOutput), shellQuote(remoteAbsolutePath))
 	redactorSource := "source " + shellQuote(remoteAbsolutePath)
-	script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status", marker, command, shellQuote(formattedOutput))
+	script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status", marker, command, shellQuote(formattedOutput))
 	if err = live.BridgeWriteFile(ctx, remotePath, []byte(script), 0600); err != nil {
 		return sessionAgentCommandResult{}, fmt.Errorf("命令脚本未写入临时目录：%w", err)
 	}

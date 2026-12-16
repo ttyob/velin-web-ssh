@@ -1755,7 +1755,7 @@ async function openHostFiles(host: Host) {
   if ((host.protocol || "ssh") !== "ssh")
     return ElMessage.warning("SFTP 仅支持 SSH 主机");
   if (!hostHasSavedAuth(host))
-    return ElMessage.warning("请先为这台主机保存密码、凭据或选择 Velin 免密认证");
+    return ElMessage.warning("请先为这台主机保存密码、凭据或选择 Jeex Terminal 免密认证");
 
   const session = sessions.value.find(
     (item) => item.hostID === host.id && item.status !== "ended",
@@ -1867,7 +1867,7 @@ function openPaneAgent() {
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
   if (!hostHasSavedAuth(host))
-    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Jeex Terminal 免密认证");
   agentQuotedText.value = selected;
   if (selected) agentQuoteSeq.value++;
   agentHost.value = host;
@@ -1896,7 +1896,7 @@ function openPaneMonitor() {
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
   if (!hostHasSavedAuth(host))
-    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Jeex Terminal 免密认证");
   hostMonitorHost.value = host;
   hostMonitorOpen.value = true;
 }
@@ -1912,7 +1912,7 @@ function openPaneDocker() {
   if (dockerContext.installed === false)
     return ElMessage.warning("当前主机未安装 Docker");
   if (!hostHasSavedAuth(host))
-    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Jeex Terminal 免密认证");
   dockerHost.value = host;
   dockerSessionID.value = session.id;
   dockerOpen.value = true;
@@ -1927,7 +1927,7 @@ async function openPaneGit() {
   if (!session || !host)
     return ElMessage.warning("当前终端没有可用的主机信息");
   if (!hostHasSavedAuth(host))
-    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Velin 免密认证");
+    return ElMessage.warning("请先为当前主机保存密码、凭据或选择 Jeex Terminal 免密认证");
   let current = sessionDirectories[session.id];
   if (!current) {
     try {

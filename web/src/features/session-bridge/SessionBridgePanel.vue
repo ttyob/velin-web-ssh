@@ -28,7 +28,7 @@ const serverOrigin = ref(window.location.origin)
 const endpointURL = computed(() => `${serverOrigin.value.trim().replace(/\/+$/, '')}${endpoint.value}`)
 const form = ref<TokenForm>(emptyForm())
 const sshHosts = computed(() => hosts.value.filter(host => !host.protocol || host.protocol === 'ssh'))
-const config = computed(() => JSON.stringify({ mcp: { servers: { velin: {
+const config = computed(() => JSON.stringify({ mcp: { servers: { jeex: {
   url: endpointURL.value, transport: 'streamable-http', enabled: true,
   headers: { Authorization: `Bearer ${created.value?.secret || '<在此填写专用令牌>'}` },
   requestTimeoutMs: 30000,
@@ -128,7 +128,7 @@ onMounted(load)
         <p>将配置合并到 OpenClaw 的配置文件。创建令牌后，可复制包含令牌的完整配置。</p>
         <pre>{{ config }}</pre>
         <el-button :icon="Copy" size="small" @click="copy(config)">复制配置模板</el-button>
-        <p>保存后执行 <code>openclaw mcp doctor velin --probe</code> 检查连接。</p>
+        <p>保存后执行 <code>openclaw mcp doctor jeex --probe</code> 检查连接。</p>
         <p>读取保留原终端的控制权和尺寸。终端静默不代表任务完成，Agent 需要结合输出判断进度。</p>
       </details>
     </section>
@@ -169,7 +169,7 @@ onMounted(load)
         <label class="bridge-field">OpenClaw 能访问的服务地址<el-input v-model="serverOrigin" /></label>
         <pre>{{ config }}</pre>
         <el-button :icon="Copy" type="primary" @click="copy(config)">复制 OpenClaw 配置</el-button>
-        <small>保存配置后执行 openclaw mcp doctor velin --probe 检查连接。</small>
+        <small>保存配置后执行 openclaw mcp doctor jeex --probe 检查连接。</small>
       </div>
       <template #footer><el-button @click="secretOpen = false">已保存，关闭</el-button></template>
     </el-dialog>

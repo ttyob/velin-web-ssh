@@ -14,7 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 type gitTaskManager struct {
@@ -624,7 +624,7 @@ func (m *gitTaskManager) command(input gitTaskInput) (string, error) {
 		}
 		return prefix + input.Action + " " + shellQuote(input.Commit), nil
 	case "stash":
-		message := "Velin 编辑器：拉取前自动暂存"
+		message := "Jeex Terminal 编辑器：拉取前自动暂存"
 		if strings.TrimSpace(input.Message) != "" && len(input.Message) <= 200 && !strings.ContainsRune(input.Message, 0) {
 			message = input.Message
 		}

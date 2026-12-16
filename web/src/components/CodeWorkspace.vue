@@ -1109,7 +1109,7 @@ async function sync(direction: "pull" | "push") {
       if (direction === "pull" && gitStatus.value?.changes.length) {
         stashChangeCount = gitStatus.value.changes.length;
         gitProgress.value = "正在暂存工作区修改…";
-        stashMessage = `Velin 编辑器：拉取 ${gitStatus.value.tracking || gitStatus.value.branch} 前自动暂存 ${new Date().toISOString()}`;
+        stashMessage = `Jeex Terminal 编辑器：拉取 ${gitStatus.value.tracking || gitStatus.value.branch} 前自动暂存 ${new Date().toISOString()}`;
         await runGitTask("stash", { message: stashMessage }, "正在暂存工作区修改…");
         stashed = true;
         updateGitStatus(await git.status(repository.value));
@@ -1251,7 +1251,7 @@ async function switchWorkspaceBranch(item: GitBranchInfo, mode: "sync" | "plain"
       const fallback = capabilities?.capabilities.switch === false;
       try {
         if (changeCount) {
-          stashMessage = "Velin 编辑器：切换到 " + targetName + " 前自动暂存 " + new Date().toISOString();
+          stashMessage = "Jeex Terminal 编辑器：切换到 " + targetName + " 前自动暂存 " + new Date().toISOString();
           gitProgress.value = "正在暂存工作区修改…";
           await runGitTask("stash", { message: stashMessage }, "正在暂存工作区修改…");
         }

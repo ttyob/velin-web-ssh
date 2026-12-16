@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 )
 
 const (

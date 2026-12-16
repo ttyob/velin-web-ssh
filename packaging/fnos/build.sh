@@ -3,12 +3,12 @@ set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
-VERSION="${VELIN_FNOS_VERSION:-0.3.64}"
+VERSION="${JEEX_FNOS_VERSION:-0.3.64}"
 VERSION="${VERSION#v}"
-ARCH="${VELIN_FNOS_ARCH:-$(uname -m)}"
-GUACD_IMAGE="${VELIN_FNOS_GUACD_IMAGE:-guacamole/guacd:1.6.0}"
-OUTPUT_DIR="${VELIN_FNOS_OUTPUT_DIR:-$REPO_DIR/dist/fnos}"
-PREBUILT_BINARY="${VELIN_FNOS_BINARY:-}"
+ARCH="${JEEX_FNOS_ARCH:-$(uname -m)}"
+GUACD_IMAGE="${JEEX_FNOS_GUACD_IMAGE:-guacamole/guacd:1.6.0}"
+OUTPUT_DIR="${JEEX_FNOS_OUTPUT_DIR:-$REPO_DIR/dist/fnos}"
+PREBUILT_BINARY="${JEEX_FNOS_BINARY:-}"
 FNPACK_BIN="${FNPACK_BIN:-}"
 TMP_DIR=""
 STAGE_DIR=""
@@ -97,7 +97,7 @@ if [ -z "$FNPACK_BIN" ]; then
   chmod 755 "$FNPACK_BIN"
 fi
 
-WEB_DIST="${VELIN_FNOS_WEB_DIST:-$REPO_DIR/web/dist}"
+WEB_DIST="${JEEX_FNOS_WEB_DIST:-$REPO_DIR/web/dist}"
 if [ ! -f "$WEB_DIST/index.html" ]; then
   require_command npm
   (
@@ -118,13 +118,13 @@ if [ -n "$PREBUILT_BINARY" ]; then
     echo "Prebuilt Jeex Terminal binary was not found: $PREBUILT_BINARY" >&2
     exit 1
   fi
-  cp "$PREBUILT_BINARY" "$STAGE_DIR/app/bin/velin"
+  cp "$PREBUILT_BINARY" "$STAGE_DIR/app/bin/jeex-terminal"
 else
   require_command go
   (
     cd "$REPO_DIR"
     CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build \
-      -trimpath -ldflags="-s -w -X github.com/ttyob/velin-web-ssh/internal/version.Current=${VERSION}" -o "$STAGE_DIR/app/bin/velin" ./cmd/velin
+      -trimpath -ldflags="-s -w -X github.com/ttyob/jeex-terminal/internal/version.Current=${VERSION}" -o "$STAGE_DIR/app/bin/jeex-terminal" ./cmd/jeex-terminal
   )
 fi
 
@@ -156,7 +156,7 @@ if [ -z "$LOADER" ]; then
   exit 1
 fi
 
-chmod 755 "$STAGE_DIR/app/bin/velin"
+chmod 755 "$STAGE_DIR/app/bin/jeex-terminal"
 
 cat > "$STAGE_DIR/app/bin/guacd" <<'EOF'
 #!/bin/sh
@@ -171,7 +171,7 @@ fi
 LIBRARY_PATH="$ROOT/opt/guacamole/lib:$ROOT/lib:$ROOT/usr/lib"
 exec "$LOADER" --library-path "$LIBRARY_PATH" \
   "$ROOT/opt/guacamole/sbin/guacd" -f -b 127.0.0.1 \
-  -l "${VELIN_GUACD_PORT:-4822}" -L "${GUACD_LOG_LEVEL:-info}" "$@"
+  -l "${JEEX_GUACD_PORT:-4822}" -L "${GUACD_LOG_LEVEL:-info}" "$@"
 EOF
 chmod 755 "$STAGE_DIR/app/bin/guacd"
 
@@ -227,6 +227,6 @@ if ! tar -xOf "$PACKAGE_FILE" app.tgz | tar -xOzf - ui/config | \
   exit 1
 fi
 
-OUTPUT_FILE="$OUTPUT_DIR/velin-web-ssh-fnos-native-${ARCH}-${VERSION}.fpk"
+OUTPUT_FILE="$OUTPUT_DIR/jeex-terminal-fnos-native-${ARCH}-${VERSION}.fpk"
 cp "$PACKAGE_FILE" "$OUTPUT_FILE"
 printf '%s\n' "$OUTPUT_FILE"

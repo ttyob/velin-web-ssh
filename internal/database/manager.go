@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 type sessionRecord struct {

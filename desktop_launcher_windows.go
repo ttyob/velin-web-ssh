@@ -14,8 +14,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/ttyob/velin-web-ssh/internal/desktopservice"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/desktopservice"
+	"github.com/ttyob/jeex-terminal/internal/store"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
 )
@@ -44,11 +44,11 @@ func (d *desktopApp) workerCommand(mode string) *exec.Cmd {
 	}
 	cmd := exec.Command(d.executable, args...)
 	cmd.Dir = filepath.Dir(d.executable)
-	cmd.Env = withEnvironment(os.Environ(), "VELIN_ADDR", address)
-	cmd.Env = withEnvironment(cmd.Env, "VELIN_SELF_UPDATE", "true")
-	cmd.Env = withEnvironment(cmd.Env, "VELIN_DESKTOP_LAUNCHER_PID", fmt.Sprint(os.Getpid()))
-	cmd.Env = withEnvironment(cmd.Env, "VELIN_DESKTOP_LAUNCH_MODE", mode)
-	cmd.Env = withEnvironment(cmd.Env, "VELIN_DESKTOP_LAUNCH_MINIMIZED", fmt.Sprint(desktopArgumentPresent("--minimized")))
+	cmd.Env = withEnvironment(os.Environ(), "JEEX_ADDR", address)
+	cmd.Env = withEnvironment(cmd.Env, "JEEX_SELF_UPDATE", "true")
+	cmd.Env = withEnvironment(cmd.Env, "JEEX_DESKTOP_LAUNCHER_PID", fmt.Sprint(os.Getpid()))
+	cmd.Env = withEnvironment(cmd.Env, "JEEX_DESKTOP_LAUNCH_MODE", mode)
+	cmd.Env = withEnvironment(cmd.Env, "JEEX_DESKTOP_LAUNCH_MINIMIZED", fmt.Sprint(desktopArgumentPresent("--minimized")))
 	cmd.Stderr = log.Writer()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	return cmd

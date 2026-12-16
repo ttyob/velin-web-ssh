@@ -81,7 +81,7 @@ func (s *Session) ForegroundCommandLines(ctx context.Context) ([]string, error) 
 		script = "root=$(" + root + " '#{pane_pid}' 2>/dev/null); " +
 			"[ -n \"$root\" ] || root=$(" + root + " '#{pane_current_command}' 2>/dev/null); " + script
 	} else {
-		marker := "VELIN_SESSION_ID=" + shellQuote(meta.ID)
+		marker := "JEEX_SESSION_ID=" + shellQuote(meta.ID)
 		script = "self=$$; shell=''; for e in /proc/[0-9]*/environ; do " +
 			"grep -a -F -q -- " + marker + " \"$e\" >/dev/null 2>&1 || continue; " +
 			"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; shell=$p; break; " +

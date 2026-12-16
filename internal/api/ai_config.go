@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/agent"
 )
 
 const aiModelSettingKey = "ai_model_config"

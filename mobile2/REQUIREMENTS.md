@@ -60,11 +60,11 @@ Git、代码编辑器、Docker、Telegram、VNC、Web 服务管理、旧客户�
 
 ```bash
 cd mobile2
-JAVA_HOME=/opt/velin-mobile/java ANDROID_HOME=/opt/velin-mobile/android-sdk \
+JAVA_HOME=/opt/jeex-terminal-mobile/java ANDROID_HOME=/opt/jeex-terminal-mobile/android-sdk \
   ./gradlew :app:assembleRelease --no-daemon
 ```
 
-签名读取 `/root/velin-release/key.properties`，产物复制到 `artifacts/android/jeex-terminal-next-<版本>-<code>.apk`，
+签名读取 `/root/jeex-terminal-release/key.properties`，产物复制到 `artifacts/android/jeex-terminal-next-<版本>-<code>.apk`，
 同目录写 `.sha256`，内网下载 `http://192.168.0.111:8388/<文件名>.apk`。
 
 ## 已知限制

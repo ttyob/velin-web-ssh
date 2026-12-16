@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/agent"
 )
 
 func TestAgentRunApprovalMatchesOnlyCurrentCommand(t *testing.T) {

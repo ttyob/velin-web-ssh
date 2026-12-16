@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,8 +41,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.jeex.terminal.feature.ai.AiMonitorState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -59,6 +63,9 @@ import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import kotlinx.coroutines.CancellationException
 import app.jeex.terminal.feature.hosts.HostsScreen
+import app.jeex.terminal.feature.network.NativeTailnetPeer
+import app.jeex.terminal.feature.network.TailnetRuntime
+import app.jeex.terminal.feature.network.routeLabel
 import app.jeex.terminal.feature.security.AppLockConfig
 import app.jeex.terminal.feature.sessions.SessionListScreen
 import app.jeex.terminal.feature.settings.SettingsScreen
@@ -135,6 +142,10 @@ fun HomeScreen(
     val monitorRunning by AiMonitorState.running.collectAsState()
     val aiAwaitingCount by AiMonitorState.awaiting.collectAsState()
     val aiRunningCount by AiMonitorState.activeRunning.collectAsState()
+    val tailnetState by TailnetRuntime.state.collectAsStateWithLifecycle()
+    val tailnetRoute = tailnetState.targetPeer?.takeIf {
+        auth.tailnetEnabled && tailnetState.connected && tailnetState.serverId == auth.activeServerId()
+    }
 
     // When the background foreground service is off, lightly poll /api/ai/tasks
     // while the app is visible so tab badges and session switcher states stay live.
@@ -175,7 +186,8 @@ fun HomeScreen(
         // Keep every tab clear of the floating bar instead of drawing under it.
         // Visited tabs stay composed with zero measure/layout cost while hidden,
         // avoiding full tree recreation and redundant reloads on tab switch.
-        Box(Modifier.fillMaxSize().padding(bottom = if (conversation) 0.dp else 84.dp)) {
+        val showTailnetRoute = tailnetRoute != null && !conversation && !creating
+        Box(Modifier.fillMaxSize().padding(bottom = if (conversation) 0.dp else if (showTailnetRoute) 122.dp else 84.dp)) {
             visited.forEach { entry ->
                 val active = tab == entry && !creating
                 Box(
@@ -253,6 +265,15 @@ fun HomeScreen(
         }
 
         if (!conversation && !creating) {
+            if (tailnetRoute != null) {
+                TailnetRouteBar(
+                    peer = tailnetRoute,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 20.dp, vertical = 80.dp)
+                        .fillMaxWidth(),
+                )
+            }
             FloatingTabBar(
                 tab = tab,
                 aiAwaitingCount = aiAwaitingCount,
@@ -293,6 +314,44 @@ fun HomeScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TailnetRouteBar(peer: NativeTailnetPeer, modifier: Modifier = Modifier) {
+    val color = when (peer.route) {
+        "direct" -> Color(0xFF1F9D68)
+        "derp" -> Color(0xFFD99124)
+        "peer-relay" -> Color(0xFF4F7FD8)
+        "offline" -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val detail = peer.directAddress.ifBlank { peer.ips.firstOrNull().orEmpty() }
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+        shadowElevation = 3.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Rounded.Hub, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+            Text(
+                text = listOf("Tailscale", peer.routeLabel(), detail)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

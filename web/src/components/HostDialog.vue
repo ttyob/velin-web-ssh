@@ -233,7 +233,7 @@ async function generateSSHKey() {
       method: "POST",
       body: json({}),
     });
-    ElMessage.success("Velin 专用 SSH 密钥已生成");
+    ElMessage.success("Jeex Terminal 专用 SSH 密钥已生成");
   } catch (error) {
     sshKeyError.value = error instanceof Error ? error.message : "生成专用 SSH 密钥失败";
     ElMessage.error(sshKeyError.value);
@@ -502,7 +502,7 @@ function validateForm(): boolean {
     return false;
   }
   if (authMode.value === "managed_key" && !sshKeyInfo.value.available) {
-    errors.auth = "请先生成 Velin 专用 SSH 密钥";
+    errors.auth = "请先生成 Jeex Terminal 专用 SSH 密钥";
     return false;
   }
   return true;
@@ -748,7 +748,7 @@ async function save(connectAfter = false) {
               :class="{ active: authMode === 'managed_key' }"
               @click="authMode = 'managed_key'"
             >
-              Velin 免密
+              Jeex Terminal 免密
             </button>
             <button
               type="button"
@@ -809,7 +809,7 @@ async function save(connectAfter = false) {
         <p v-else-if="authMode === 'prompt'" class="hd-plain-note">每次连接时弹出临时认证框，不保存密码。</p>
         <div v-if="authMode === 'managed_key'" class="hd-managed-key">
           <p v-if="sshKeyInfo.available" class="hd-managed-key-note">
-            私钥保存在 Velin 项目数据目录：<code>{{ sshKeyInfo.location }}</code>。将对应命令复制到目标主机执行后即可免密连接。
+            私钥保存在 Jeex Terminal 项目数据目录：<code>{{ sshKeyInfo.location }}</code>。将对应命令复制到目标主机执行后即可免密连接。
           </p>
           <template v-if="sshKeyInfo.available">
             <section class="hd-key-command">
@@ -839,7 +839,7 @@ async function save(connectAfter = false) {
           </template>
           <div v-else class="hd-managed-key-empty">
             <span v-if="sshKeyError">{{ sshKeyError }}</span>
-            <span v-else>尚未生成 Velin 专用密钥。生成后这里会显示 Windows 和 Linux 的公钥安装命令。</span>
+            <span v-else>尚未生成 Jeex Terminal 专用密钥。生成后这里会显示 Windows 和 Linux 的公钥安装命令。</span>
             <el-button
               v-if="sshKeyError"
               size="small"

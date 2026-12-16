@@ -594,7 +594,7 @@ func resolveAIProcessTranscriptChoosing(ctx context.Context, client *sftp.Client
 			}
 			marked := false
 			for _, value := range strings.Split(environment, "\x00") {
-				if value == "VELIN_SESSION_ID="+sessionID {
+				if value == "JEEX_SESSION_ID="+sessionID {
 					marked = true
 				}
 			}

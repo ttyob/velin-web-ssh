@@ -6,12 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/desktopservice"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/desktopservice"
 )
 
 func TestDesktopWorkerModeAndEnvironment(t *testing.T) {
-	t.Setenv("VELIN_ADDR", "0.0.0.0:9999")
+	t.Setenv("JEEX_ADDR", "0.0.0.0:9999")
 	app := &desktopApp{executable: filepath.Join(t.TempDir(), "directory with spaces", "velin.exe"), cfg: config.Config{Addr: "0.0.0.0:9000"}}
 	for _, test := range []struct {
 		mode, address string
@@ -26,9 +26,9 @@ func TestDesktopWorkerModeAndEnvironment(t *testing.T) {
 		cmd := app.workerCommand(test.mode)
 		count := 0
 		for _, value := range cmd.Env {
-			if strings.HasPrefix(value, "VELIN_ADDR=") {
+			if strings.HasPrefix(value, "JEEX_ADDR=") {
 				count++
-				if value != "VELIN_ADDR="+test.address {
+				if value != "JEEX_ADDR="+test.address {
 					t.Fatalf("unexpected worker address: %q", value)
 				}
 			}

@@ -1,9 +1,20 @@
 #!/bin/sh
 set -eu
 
-REPOSITORY="ttyob/velin-web-ssh"
-IMAGE_REPOSITORY="ghcr.io/ttyob/velin-web-ssh"
-VERSION="${VELIN_VERSION:-latest}"
+REPOSITORY="ttyob/jeex-terminal"
+IMAGE_REPOSITORY="ghcr.io/ttyob/jeex-terminal"
+VERSION="${JEEX_VERSION:-${VELIN_VERSION:-latest}}"
+
+JEEX_INSTALL_DIR="${JEEX_INSTALL_DIR:-${VELIN_INSTALL_DIR:-}}"
+JEEX_ADMIN_USER="${JEEX_ADMIN_USER:-${VELIN_ADMIN_USER:-}}"
+JEEX_ADMIN_PASSWORD="${JEEX_ADMIN_PASSWORD:-${VELIN_ADMIN_PASSWORD:-}}"
+JEEX_ADDR="${JEEX_ADDR:-${VELIN_ADDR:-}}"
+JEEX_COOKIE_SECURE="${JEEX_COOKIE_SECURE:-${VELIN_COOKIE_SECURE:-}}"
+JEEX_EMBED_ORIGINS="${JEEX_EMBED_ORIGINS:-${VELIN_EMBED_ORIGINS:-}}"
+JEEX_TRUSTED_PROXY_CIDRS="${JEEX_TRUSTED_PROXY_CIDRS:-${VELIN_TRUSTED_PROXY_CIDRS:-}}"
+JEEX_HOST_PORT_ADDR="${JEEX_HOST_PORT_ADDR:-${VELIN_HOST_PORT_ADDR:-}}"
+export JEEX_INSTALL_DIR JEEX_ADMIN_USER JEEX_ADMIN_PASSWORD JEEX_ADDR JEEX_COOKIE_SECURE
+export JEEX_EMBED_ORIGINS JEEX_TRUSTED_PROXY_CIDRS JEEX_HOST_PORT_ADDR
 
 if [ "$(uname -s)" != "Linux" ]; then
   echo "Jeex Terminal 快速安装目前仅支持 Linux。" >&2
@@ -11,9 +22,17 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 if [ "$(id -u)" -eq 0 ]; then
-  INSTALL_DIR="${VELIN_INSTALL_DIR:-/opt/velin}"
+  if [ -z "$JEEX_INSTALL_DIR" ] && [ -d /opt/velin ]; then
+    INSTALL_DIR=/opt/velin
+  else
+    INSTALL_DIR="${JEEX_INSTALL_DIR:-/opt/jeex-terminal}"
+  fi
 else
-  INSTALL_DIR="${VELIN_INSTALL_DIR:-${HOME}/.local/share/velin}"
+  if [ -z "$JEEX_INSTALL_DIR" ] && [ -d "${HOME}/.local/share/velin" ]; then
+    INSTALL_DIR="${HOME}/.local/share/velin"
+  else
+    INSTALL_DIR="${JEEX_INSTALL_DIR:-${HOME}/.local/share/jeex-terminal}"
+  fi
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -73,40 +92,45 @@ chmod 755 "$INSTALL_DIR/update.sh"
 
 PASSWORD_CREATED=false
 if [ ! -f "$INSTALL_DIR/.env" ]; then
-  ADMIN_PASSWORD="${VELIN_ADMIN_PASSWORD:-$(generate_password)}"
+  ADMIN_PASSWORD="${JEEX_ADMIN_PASSWORD:-$(generate_password)}"
   umask 077
   {
-    echo "VELIN_IMAGE=${IMAGE_REPOSITORY}:${IMAGE_TAG}"
-    echo "VELIN_INSTALL_DIR=${INSTALL_DIR}"
-    echo "VELIN_ADMIN_USER=${VELIN_ADMIN_USER:-admin}"
-    echo "VELIN_ADMIN_PASSWORD=${ADMIN_PASSWORD}"
-    echo "VELIN_ADDR=${VELIN_ADDR:-0.0.0.0:8377}"
-    echo "VELIN_COOKIE_SECURE=${VELIN_COOKIE_SECURE:-true}"
-    echo "VELIN_EMBED_ORIGINS=${VELIN_EMBED_ORIGINS:-}"
-    echo "VELIN_TRUSTED_PROXY_CIDRS=${VELIN_TRUSTED_PROXY_CIDRS:-}"
-    echo "VELIN_HOST_PORT_ADDR=${VELIN_HOST_PORT_ADDR:-127.0.0.1}"
+    echo "JEEX_IMAGE=${IMAGE_REPOSITORY}:${IMAGE_TAG}"
+    echo "JEEX_INSTALL_DIR=${INSTALL_DIR}"
+    echo "JEEX_ADMIN_USER=${JEEX_ADMIN_USER:-admin}"
+    echo "JEEX_ADMIN_PASSWORD=${ADMIN_PASSWORD}"
+    echo "JEEX_ADDR=${JEEX_ADDR:-0.0.0.0:8377}"
+    echo "JEEX_COOKIE_SECURE=${JEEX_COOKIE_SECURE:-true}"
+    echo "JEEX_EMBED_ORIGINS=${JEEX_EMBED_ORIGINS:-}"
+    echo "JEEX_TRUSTED_PROXY_CIDRS=${JEEX_TRUSTED_PROXY_CIDRS:-}"
+    echo "JEEX_HOST_PORT_ADDR=${JEEX_HOST_PORT_ADDR:-127.0.0.1}"
   } > "$INSTALL_DIR/.env"
   chmod 600 "$INSTALL_DIR/.env"
   PASSWORD_CREATED=true
 else
   ADMIN_PASSWORD=""
-  if grep -q '^VELIN_IMAGE=ghcr.io/ttyob/velinwebssh:' "$INSTALL_DIR/.env"; then
-    sed -i 's#^VELIN_IMAGE=ghcr.io/ttyob/velinwebssh:#VELIN_IMAGE=ghcr.io/ttyob/velin-web-ssh:#' "$INSTALL_DIR/.env"
+  # Keep existing secrets and settings while moving the public configuration
+  # keys to the Jeex Terminal namespace.
+  if grep -q '^VELIN_IMAGE=' "$INSTALL_DIR/.env"; then
+    sed -i 's/^VELIN_/JEEX_/' "$INSTALL_DIR/.env"
+    sed -i "s#^JEEX_IMAGE=.*#JEEX_IMAGE=${IMAGE_REPOSITORY}:${IMAGE_TAG}#" "$INSTALL_DIR/.env"
+  else
+    sed -i 's/^VELIN_/JEEX_/' "$INSTALL_DIR/.env"
   fi
-  if ! grep -q '^VELIN_INSTALL_DIR=' "$INSTALL_DIR/.env"; then
-    printf '\nVELIN_INSTALL_DIR=%s\n' "$INSTALL_DIR" >> "$INSTALL_DIR/.env"
+  if ! grep -q '^JEEX_INSTALL_DIR=' "$INSTALL_DIR/.env"; then
+    printf '\nJEEX_INSTALL_DIR=%s\n' "$INSTALL_DIR" >> "$INSTALL_DIR/.env"
   fi
 fi
 
 cd "$INSTALL_DIR"
 $DOCKER compose pull
-$DOCKER compose run --rm --no-deps --user root --entrypoint sh velin \
-  -c 'chown -R velin:velin /app/data && chmod 700 /app/data'
-$DOCKER compose up -d
+$DOCKER compose run --rm --no-deps --user root --entrypoint sh jeex-terminal \
+  -c 'chown -R jeex:jeex /app/data && chmod 700 /app/data'
+$DOCKER compose up -d --remove-orphans
 
 attempt=0
-until $DOCKER compose exec -T velin sh -c \
-  'port=${VELIN_ADDR##*:}; wget -q -O - "http://127.0.0.1:${port}/api/health/ready"' >/dev/null 2>&1; do
+until $DOCKER compose exec -T jeex-terminal sh -c \
+  'port=${JEEX_ADDR##*:}; wget -q -O - "http://127.0.0.1:${port}/api/health/ready"' >/dev/null 2>&1; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 30 ]; then
     echo "Jeex Terminal 未能在预期时间内启动，请检查：cd $INSTALL_DIR && $DOCKER compose logs" >&2
@@ -115,7 +139,7 @@ until $DOCKER compose exec -T velin sh -c \
   sleep 2
 done
 
-SERVICE_ADDR="$($DOCKER compose exec -T velin sh -c 'printf "%s" "$VELIN_ADDR"')"
+SERVICE_ADDR="$($DOCKER compose exec -T jeex-terminal sh -c 'printf "%s" "$JEEX_ADDR"')"
 SERVICE_PORT="${SERVICE_ADDR##*:}"
 HOST_IP="127.0.0.1"
 case "$SERVICE_ADDR" in
@@ -131,7 +155,7 @@ echo "Jeex Terminal 已安装完成"
 echo "访问地址: http://${HOST_IP}:${SERVICE_PORT}"
 echo "安装目录: ${INSTALL_DIR}"
 if [ "$PASSWORD_CREATED" = true ]; then
-  echo "管理员用户: ${VELIN_ADMIN_USER:-admin}"
+  echo "管理员用户: ${JEEX_ADMIN_USER:-admin}"
   echo "初始密码: ${ADMIN_PASSWORD}"
   echo "请登录后立即修改密码。"
 else

@@ -305,7 +305,7 @@ export function parsePipelineConfig(text: string): { pipeline: Pipeline | null; 
   }
   if (!jobs.length) return { pipeline: null, error: "没有可执行的作业" };
   return {
-    pipeline: { id: "velin", source: "velin", title: "仓库配置", file: ".velin/pipeline.json", jobs, warnings: [] },
+    pipeline: { id: "velin", source: "velin", title: "仓库配置", file: ".jeex/pipeline.json", jobs, warnings: [] },
     error: "",
   };
 }
@@ -493,7 +493,7 @@ export function detectPipeline(names: string[], packageJson?: string): Pipeline 
   }
   if (!jobs.length && has("Makefile")) jobs.push({ id: "detected:make", name: "make", stage: "构建", commands: [{ run: "make" }], notes: ["来自 Makefile 默认目标"], runnable: true });
   if (!jobs.length) return null;
-  return { id: "detected", source: "detected", title: "自动识别", jobs, warnings: ["自动识别只覆盖常见命令，建议在 .velin/pipeline.json 中固定下来"] };
+  return { id: "detected", source: "detected", title: "自动识别", jobs, warnings: ["自动识别只覆盖常见命令，建议在 .jeex/pipeline.json 中固定下来"] };
 }
 
 export function pipelinePath(root: string, relative: string) {

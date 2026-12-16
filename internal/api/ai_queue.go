@@ -15,9 +15,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 func (a *API) registerAIQueueRoutes(r chi.Router) {

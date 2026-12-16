@@ -9,8 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/database"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/database"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 type databaseConnectionRequest struct {

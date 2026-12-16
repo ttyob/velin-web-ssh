@@ -1,9 +1,9 @@
 import { chromium, devices } from 'playwright-core'
 import { mkdir } from 'node:fs/promises'
 
-const baseURL = process.env.VELIN_TEST_URL || 'http://127.0.0.1:8377'
-let password = process.env.VELIN_TEST_PASSWORD
-if (!password) throw new Error('VELIN_TEST_PASSWORD is required')
+const baseURL = process.env.JEEX_TEST_URL || 'http://127.0.0.1:8377'
+let password = process.env.JEEX_TEST_PASSWORD
+if (!password) throw new Error('JEEX_TEST_PASSWORD is required')
 await mkdir('../artifacts', { recursive: true })
 const browser = await chromium.launch({ executablePath: '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] })
 
@@ -25,8 +25,8 @@ async function verify(name, contextOptions, expectedMobile = false) {
   await page.getByRole('button', { name: '登录' }).click()
   await page.waitForURL(url => ['/workspace', '/change-password'].includes(url.pathname))
   if (new URL(page.url()).pathname === '/change-password') {
-    const newPassword = process.env.VELIN_TEST_NEW_PASSWORD
-    if (!newPassword) throw new Error('First login requires VELIN_TEST_NEW_PASSWORD for the isolated test account')
+    const newPassword = process.env.JEEX_TEST_NEW_PASSWORD
+    if (!newPassword) throw new Error('First login requires JEEX_TEST_NEW_PASSWORD for the isolated test account')
     await page.getByLabel('当前密码', { exact: true }).fill(password)
     await page.getByLabel('新密码', { exact: true }).fill(newPassword)
     await page.getByLabel('确认新密码', { exact: true }).fill(newPassword)

@@ -9,13 +9,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -65,11 +68,37 @@ type Status struct {
 	TUN            bool     `json:"tun"`
 	IPs            []string `json:"ips,omitempty"`
 	URLs           []string `json:"urls,omitempty"`
+	TailnetName    string   `json:"tailnetName,omitempty"`
 	MagicDNSSuffix string   `json:"magicDnsSuffix,omitempty"`
+	MagicDNS       bool     `json:"magicDns,omitempty"`
 	Version        string   `json:"version,omitempty"`
 	AuthURL        string   `json:"authUrl,omitempty"`
 	Health         []string `json:"health,omitempty"`
 	Error          string   `json:"error,omitempty"`
+	Self           *Member  `json:"self,omitempty"`
+	Peers          []Member `json:"peers,omitempty"`
+}
+
+// Member is the compact, public view of one node in the current tailnet.
+// Route is one of: self, direct, derp, peer-relay, idle, waiting, offline.
+type Member struct {
+	ID            string     `json:"id,omitempty"`
+	Name          string     `json:"name"`
+	HostName      string     `json:"hostName,omitempty"`
+	DNSName       string     `json:"dnsName,omitempty"`
+	OS            string     `json:"os,omitempty"`
+	User          string     `json:"user,omitempty"`
+	IPs           []string   `json:"ips,omitempty"`
+	Online        bool       `json:"online"`
+	Active        bool       `json:"active"`
+	Route         string     `json:"route"`
+	DirectAddress string     `json:"directAddress,omitempty"`
+	Relay         string     `json:"relay,omitempty"`
+	PeerRelay     string     `json:"peerRelay,omitempty"`
+	LastSeen      *time.Time `json:"lastSeen,omitempty"`
+	LastHandshake *time.Time `json:"lastHandshake,omitempty"`
+	RxBytes       int64      `json:"rxBytes,omitempty"`
+	TxBytes       int64      `json:"txBytes,omitempty"`
 }
 
 func New(cfg config.Config) (*Manager, error) {
@@ -233,14 +262,21 @@ func (m *Manager) DialContext(ctx context.Context, network, address string) (net
 
 func (m *Manager) Status(ctx context.Context) (Status, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.lastError != "" {
-		return Status{State: "error", Error: m.lastError}, errors.New(m.lastError)
+	lastError := m.lastError
+	enabled := m.enabled
+	server := m.server
+	ingressPort := m.ingressPort
+	m.mu.RUnlock()
+	if lastError != "" {
+		return Status{State: "error", Error: lastError}, errors.New(lastError)
 	}
-	if !m.enabled || m.server == nil {
+	if !enabled || server == nil {
 		return Status{State: "disabled"}, nil
 	}
-	lc, err := m.server.LocalClient()
+	// Peer status can perform a control-plane round trip. Do not hold the
+	// manager lock while polling it, otherwise the five-second UI refresh can
+	// block configuration changes and shutdown.
+	lc, err := server.LocalClient()
 	if err != nil {
 		return Status{Enabled: true, State: "error"}, err
 	}
@@ -252,15 +288,112 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	for _, ip := range value.TailscaleIPs {
 		address := ip.String()
 		out.IPs = append(out.IPs, address)
-		if m.ingressPort > 0 {
-			out.URLs = append(out.URLs, "http://"+net.JoinHostPort(address, fmt.Sprint(m.ingressPort)))
+		if ingressPort > 0 {
+			out.URLs = append(out.URLs, "http://"+net.JoinHostPort(address, fmt.Sprint(ingressPort)))
 		}
 	}
 	if value.CurrentTailnet != nil {
+		out.TailnetName = value.CurrentTailnet.Name
 		out.MagicDNSSuffix = value.CurrentTailnet.MagicDNSSuffix
+		out.MagicDNS = value.CurrentTailnet.MagicDNSEnabled
 	}
 	out.Health = append([]string(nil), value.Health...)
+	out.Self = memberFromPeer(value.Self, value.User, true)
+	// Preserve compatibility with Callers expecting the complete member list
+	// even if Self is unavailable.
+	if out.Self != nil {
+		out.Peers = append(out.Peers, *out.Self)
+	}
+	for _, publicKey := range value.Peers() {
+		if peer := memberFromPeer(value.Peer[publicKey], value.User, false); peer != nil {
+			out.Peers = append(out.Peers, *peer)
+		}
+	}
+	sort.SliceStable(out.Peers, func(i, j int) bool {
+		left, right := out.Peers[i], out.Peers[j]
+		if (left.Route == "self") != (right.Route == "self") {
+			return left.Route == "self"
+		}
+		if left.Online != right.Online {
+			return left.Online
+		}
+		return strings.ToLower(left.Name) < strings.ToLower(right.Name)
+	})
 	return out, nil
+}
+
+func memberFromPeer(peer *ipnstate.PeerStatus, users map[tailcfg.UserID]tailcfg.UserProfile, self bool) *Member {
+	if peer == nil {
+		return nil
+	}
+	name := strings.TrimSpace(peer.HostName)
+	if name == "" {
+		name = strings.TrimSuffix(peer.DNSName, ".")
+	}
+	if name == "" && len(peer.TailscaleIPs) > 0 {
+		name = peer.TailscaleIPs[0].String()
+	}
+	if name == "" {
+		name = "未知节点"
+	}
+	ips := make([]string, 0, len(peer.TailscaleIPs))
+	for _, ip := range peer.TailscaleIPs {
+		ips = append(ips, ip.String())
+	}
+	user := ""
+	if profile, ok := users[peer.UserID]; ok {
+		user = profile.LoginName
+		if user == "" {
+			user = profile.DisplayName
+		}
+	}
+	out := &Member{
+		ID:            string(peer.ID),
+		Name:          name,
+		HostName:      peer.HostName,
+		DNSName:       strings.TrimSuffix(peer.DNSName, "."),
+		OS:            peer.OS,
+		User:          user,
+		IPs:           ips,
+		Online:        peer.Online,
+		Active:        peer.Active,
+		Route:         memberRoute(peer, self),
+		DirectAddress: peer.CurAddr,
+		Relay:         peer.Relay,
+		PeerRelay:     peer.PeerRelay,
+		RxBytes:       peer.RxBytes,
+		TxBytes:       peer.TxBytes,
+	}
+	if !peer.LastSeen.IsZero() {
+		lastSeen := peer.LastSeen
+		out.LastSeen = &lastSeen
+	}
+	if !peer.LastHandshake.IsZero() {
+		lastHandshake := peer.LastHandshake
+		out.LastHandshake = &lastHandshake
+	}
+	return out
+}
+
+func memberRoute(peer *ipnstate.PeerStatus, self bool) string {
+	if self {
+		return "self"
+	}
+	if !peer.Online {
+		return "offline"
+	}
+	switch {
+	case peer.CurAddr != "":
+		return "direct"
+	case peer.PeerRelay != "":
+		return "peer-relay"
+	case peer.Relay != "":
+		return "derp"
+	case peer.Active:
+		return "waiting"
+	default:
+		return "idle"
+	}
 }
 
 func (m *Manager) Close() error {

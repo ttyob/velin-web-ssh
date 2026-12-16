@@ -131,7 +131,7 @@ func writeAgyProcFixture(t *testing.T, proc, pid, sessionID, group, tty, foregro
 	for name, value := range map[string]string{
 		"stat":    pid + " (agy) " + strings.Join(fields, " "),
 		"cmdline": "agy\x00",
-		"environ": "VELIN_SESSION_ID=" + sessionID + "\x00",
+		"environ": "JEEX_SESSION_ID=" + sessionID + "\x00",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)

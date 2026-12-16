@@ -99,4 +99,37 @@ class TailnetStartupConnectionTest {
         assertFalse(TailnetStartupStage.Ready in stages)
         assertFalse(TailnetStartupStage.Failed in stages)
     }
+
+    @Test fun targetPeerMatchesMagicDnsAndReportsDirectOrRelay() {
+        val direct = NativeTailnetPeer(
+            name = "jarvis",
+            dnsName = "Jarvis.tail123.ts.net",
+            ips = listOf("100.64.0.1"),
+            online = true,
+            route = "direct",
+            directAddress = "192.168.1.20:41641",
+        )
+        val relay = NativeTailnetPeer(
+            name = "nas",
+            dnsName = "nas.tail123.ts.net",
+            ips = listOf("100.64.0.2"),
+            online = true,
+            route = "derp",
+            relay = "hkg",
+        )
+        assertEquals(direct, matchingPeer(listOf(relay, direct), "http://jarvis.tail123.ts.net:8377"))
+        assertEquals(direct, matchingPeer(listOf(relay, direct), "http://100.64.0.1:8377"))
+        assertEquals("直连", direct.routeLabel())
+        assertEquals("DERP 中转 · hkg", relay.routeLabel())
+        assertEquals(null, matchingPeer(listOf(relay), "https://public.example.com"))
+    }
+
+    @Test fun nativePeerJsonCarriesRouteForTargetMatching() {
+        val status = TailnetRuntime.parseStatus(
+            """{"state":"Running","peers":[{"name":"jarvis","dnsName":"jarvis.tail123.ts.net","ips":["100.64.0.1"],"online":true,"active":true,"route":"derp","relay":"hkg","lastHandshake":"2026-12-15T12:00:00Z"}]}""",
+        )
+        val target = matchingPeer(status.peers, "http://jarvis.tail123.ts.net:8377")
+        assertEquals("hkg", target?.relay)
+        assertEquals("DERP 中转 · hkg", target?.routeLabel())
+    }
 }

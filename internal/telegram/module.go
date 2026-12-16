@@ -17,10 +17,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 var ErrNotBound = errors.New("尚未绑定 Telegram")

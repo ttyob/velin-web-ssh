@@ -60,7 +60,7 @@ database
 
 ```bash
 make server-database
-make install-server-database INSTALL_BIN=/path/to/velin
+make install-server-database INSTALL_BIN=/path/to/jeex-terminal
 ```
 
 默认 `make server` 只编译状态桩和连接管理 UI，不链接 MySQL/PostgreSQL 驱动。启用版编译 `-tags database`。
@@ -68,10 +68,10 @@ make install-server-database INSTALL_BIN=/path/to/velin
 Docker 使用新的显式参数：
 
 ```text
-VELIN_DATABASE=true
+JEEX_DATABASE=true
 ```
 
-旧 `VELIN_DATABASE_ADMIN` 参数已删除；数据库组件只使用 `VELIN_DATABASE=true`。
+旧 `JEEX_DATABASE_ADMIN` 参数已删除；数据库组件只使用 `JEEX_DATABASE=true`。
 
 ## 4. Go 包结构
 

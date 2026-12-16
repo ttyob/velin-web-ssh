@@ -9,14 +9,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestSaveAIModelConfigEncryptsAPIKey(t *testing.T) {
 	dir := t.TempDir()
-	database, err := store.Open(filepath.Join(dir, "velin.db"))
+	database, err := store.Open(filepath.Join(dir, "jeex.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

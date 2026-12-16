@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 )
 
 type action struct {

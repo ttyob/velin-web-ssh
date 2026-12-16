@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 // Antigravity does not append quota failures to its resume transcript.

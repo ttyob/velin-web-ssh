@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 var ErrUnauthorized = errors.New("invalid, disabled or expired agent token")

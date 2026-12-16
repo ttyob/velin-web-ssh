@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/version"
+	"github.com/ttyob/jeex-terminal/internal/version"
 )
 
 const (

@@ -561,7 +561,7 @@ class JeexApi(val auth: AuthStore) {
         val query = "?path=" + encodeQuery(path) + sessionSuffix(sessionId)
         val route = "/api/sftp/$hostId/text$query"
         val body = content.toRequestBody("text/plain; charset=utf-8".toMediaType())
-        val headers = mapOf("If-Match" to version, "X-Velin-Allow-Empty" to "true")
+        val headers = mapOf("If-Match" to version, "X-Jeex Terminal-Allow-Empty" to "true")
         var (code, text) = executeText(buildRequest(route, "PUT", body, headers))
         if (code == 403 && text.contains("csrf_rejected")) {
             ensureCsrf(force = true)

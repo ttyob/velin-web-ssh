@@ -24,4 +24,4 @@
 - 生产前端的 47 个 HTML/JS/CSS 均无工作流入口、文案和接口引用。
 - Web 版本 `v0.3.48+terminal.20261030.4`，镜像 `sha256:c15dbb5062872295ffbe4291179614de1fc14691751a6fed6a37e50af9728447`。容器 healthy、readiness 返回 ok，线上 47 个资源与构建逐字节一致，原三个工作流 GET 接口返回 404。
 - 内网访问地址：`http://192.168.0.111:8377`。仅更新 velin，guacd 沿用原镜像和启动时间。
-- Windows 单 EXE：`artifacts/windows-v0.3.48/velin-web-ssh-windows-gui-amd64-v0.3.48-no-workflow.exe`，38.02 MiB，SHA-256 `4cbcbe2ac01f5bdd727641cda2779a383da112c07a0d591c6667aefef5934068`。已校验 x64 GUI、版本、工作流接口/包缺席及全部 47 个资源内嵌；未进行 Windows 实机验证。
+- Windows 单 EXE：`artifacts/windows-v0.3.48/jeex-terminal-windows-gui-amd64-v0.3.48-no-workflow.exe`，38.02 MiB，SHA-256 `4cbcbe2ac01f5bdd727641cda2779a383da112c07a0d591c6667aefef5934068`。已校验 x64 GUI、版本、工作流接口/包缺席及全部 47 个资源内嵌；未进行 Windows 实机验证。

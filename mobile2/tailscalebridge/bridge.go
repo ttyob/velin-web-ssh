@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
@@ -30,11 +33,29 @@ type Node struct {
 }
 
 type statusResult struct {
-	State   string   `json:"state"`
-	AuthURL string   `json:"authUrl,omitempty"`
-	IPs     []string `json:"ips,omitempty"`
-	Health  []string `json:"health,omitempty"`
-	Error   string   `json:"error,omitempty"`
+	State   string             `json:"state"`
+	AuthURL string             `json:"authUrl,omitempty"`
+	IPs     []string           `json:"ips,omitempty"`
+	Health  []string           `json:"health,omitempty"`
+	Error   string             `json:"error,omitempty"`
+	Peers   []peerStatusResult `json:"peers,omitempty"`
+}
+
+type peerStatusResult struct {
+	ID            string     `json:"id,omitempty"`
+	Name          string     `json:"name"`
+	HostName      string     `json:"hostName,omitempty"`
+	DNSName       string     `json:"dnsName,omitempty"`
+	OS            string     `json:"os,omitempty"`
+	IPs           []string   `json:"ips,omitempty"`
+	Online        bool       `json:"online"`
+	Active        bool       `json:"active"`
+	Route         string     `json:"route"`
+	DirectAddress string     `json:"directAddress,omitempty"`
+	Relay         string     `json:"relay,omitempty"`
+	PeerRelay     string     `json:"peerRelay,omitempty"`
+	LastSeen      *time.Time `json:"lastSeen,omitempty"`
+	LastHandshake *time.Time `json:"lastHandshake,omitempty"`
 }
 
 func Start(dataDir, hostname, controlURL, authKey string) (*Node, error) {
@@ -123,8 +144,79 @@ func (n *Node) StatusJSON() string {
 	for _, address := range status.TailscaleIPs {
 		result.IPs = append(result.IPs, address.String())
 	}
+	for _, publicKey := range status.Peers() {
+		peer := status.Peer[publicKey]
+		if peer == nil || peer.ShareeNode {
+			continue
+		}
+		result.Peers = append(result.Peers, peerResult(peer))
+	}
+	sort.SliceStable(result.Peers, func(i, j int) bool {
+		if result.Peers[i].Online != result.Peers[j].Online {
+			return result.Peers[i].Online
+		}
+		return strings.ToLower(result.Peers[i].Name) < strings.ToLower(result.Peers[j].Name)
+	})
 	value, _ := json.Marshal(result)
 	return string(value)
+}
+
+func peerResult(peer *ipnstate.PeerStatus) peerStatusResult {
+	name := strings.TrimSpace(peer.HostName)
+	if name == "" {
+		name = strings.TrimSuffix(peer.DNSName, ".")
+	}
+	if name == "" && len(peer.TailscaleIPs) > 0 {
+		name = peer.TailscaleIPs[0].String()
+	}
+	if name == "" {
+		name = "未知节点"
+	}
+	ips := make([]string, 0, len(peer.TailscaleIPs))
+	for _, ip := range peer.TailscaleIPs {
+		ips = append(ips, ip.String())
+	}
+	result := peerStatusResult{
+		ID:            string(peer.ID),
+		Name:          name,
+		HostName:      peer.HostName,
+		DNSName:       strings.TrimSuffix(peer.DNSName, "."),
+		OS:            peer.OS,
+		IPs:           ips,
+		Online:        peer.Online,
+		Active:        peer.Active,
+		Route:         peerRoute(peer),
+		DirectAddress: peer.CurAddr,
+		Relay:         peer.Relay,
+		PeerRelay:     peer.PeerRelay,
+	}
+	if !peer.LastSeen.IsZero() {
+		lastSeen := peer.LastSeen
+		result.LastSeen = &lastSeen
+	}
+	if !peer.LastHandshake.IsZero() {
+		lastHandshake := peer.LastHandshake
+		result.LastHandshake = &lastHandshake
+	}
+	return result
+}
+
+func peerRoute(peer *ipnstate.PeerStatus) string {
+	if !peer.Online {
+		return "offline"
+	}
+	switch {
+	case peer.CurAddr != "":
+		return "direct"
+	case peer.PeerRelay != "":
+		return "peer-relay"
+	case peer.Relay != "":
+		return "derp"
+	case peer.Active:
+		return "waiting"
+	default:
+		return "idle"
+	}
 }
 
 func (n *Node) Close() error {

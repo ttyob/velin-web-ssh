@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/ttyob/velin-web-ssh/internal/tailnet"
+	"github.com/ttyob/jeex-terminal/internal/tailnet"
 )
 
 type tailscaleConfigResponse struct {

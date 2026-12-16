@@ -98,7 +98,7 @@ Web Agent 的前端位于 `web/src/components/AgentDialog.vue`，服务端入口
 
 ```bash
 cp .env.example .env
-VELIN_ADDR=127.0.0.1:8080 go run ./cmd/velin
+JEEX_ADDR=127.0.0.1:8080 go run ./cmd/jeex-terminal
 ```
 
 在另一个终端启动前端，访问 Vite 输出的地址：
@@ -108,7 +108,7 @@ npm --prefix web ci
 npm --prefix web run dev
 ```
 
-纯 HTTP 本地开发需在 `.env` 中设置 `VELIN_COOKIE_SECURE=false`。首次启动的管理员凭据由启动日志说明，首次登录需修改密码。
+纯 HTTP 本地开发需在 `.env` 中设置 `JEEX_COOKIE_SECURE=false`。首次启动的管理员凭据由启动日志说明，首次登录需修改密码。
 
 ## 检查与构建
 
@@ -161,7 +161,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.2
 wails build -platform windows/amd64 -clean -m -s -skipbindings -skipembedcreate
 ```
 
-产物为 `build/bin/velin-web-ssh.exe`。
+产物为 `build/bin/jeex-terminal.exe`。
 
 Windows 客户端使用同一个 EXE：启动选择页及服务管理面板位于 `desktop/dist/launcher.html`，完整工作区继续使用现有网页，初始凭据页保留在 `desktop/dist/index.html`。服务管理逻辑在 `internal/desktopservice`，Wails 绑定及当前用户开机自启在 `desktop_launcher_windows.go`。
 
@@ -169,7 +169,7 @@ Windows 客户端使用同一个 EXE：启动选择页及服务管理面板位�
 
 ```powershell
 go test -tags desktop,production .
-.\packaging\windows\smoke-desktop-worker.ps1 -Executable (Get-Item build/bin/velin-web-ssh.exe).FullName
+.\packaging\windows\smoke-desktop-worker.ps1 -Executable (Get-Item build/bin/jeex-terminal.exe).FullName
 ```
 
 `go test -race ./internal/desktopservice` 验证进程启停、重启、启动超时、异常退出、退出清理、初始凭据失效、密码策略与登录会话撤销。`npm --prefix web run test:launcher` 验证实际管理页面的模式选择、启停、失败重试、自启设置回滚、密码表单、最小化和退出确认。Windows CI 使用实际 GUI EXE 以内部工作进程模式检查内嵌网页、HTTP 登录、端口冲突、密码重置和管道退出，同时验证 Windows 启动项的保存与删除。
@@ -183,15 +183,15 @@ fnOS 原生包构建见 [fnOS 打包说明](../packaging/fnos/README.md)。
 在项目根目录执行（Bash）：
 
 ```bash
-export VELIN_SCREENSHOT_URL=http://127.0.0.1:8377
-export VELIN_SCREENSHOT_USER=demo
-read -rs -p '演示账号密码: ' VELIN_SCREENSHOT_PASSWORD
-export VELIN_SCREENSHOT_PASSWORD
+export JEEX_SCREENSHOT_URL=http://127.0.0.1:8377
+export JEEX_SCREENSHOT_USER=demo
+read -rs -p '演示账号密码: ' JEEX_SCREENSHOT_PASSWORD
+export JEEX_SCREENSHOT_PASSWORD
 npm --prefix web run screenshot:readme
-unset VELIN_SCREENSHOT_PASSWORD
+unset JEEX_SCREENSHOT_PASSWORD
 ```
 
-需要 Chromium，可用 `CHROMIUM_PATH` 指定路径。默认生成 `.github/assets/velin-workspace.png`（1600 × 960）；用 `VELIN_SCREENSHOT_OUTPUT` 可修改输出位置。
+需要 Chromium，可用 `CHROMIUM_PATH` 指定路径。默认生成 `.github/assets/jeex-workspace.png`（1600 × 960）；用 `JEEX_SCREENSHOT_OUTPUT` 可修改输出位置。
 
 ## 发布
 
@@ -210,7 +210,7 @@ cd mobile2
 ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 ```
 
-产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`（R8 混淆 + 资源压缩），交付副本和校验文件放在 `dist/android/`。签名从 `JEEX_KEY_PROPERTIES` 指向的属性文件读取，默认 `/root/velin-release/key.properties`（证书 `CN=Jeex Terminal`）；文件缺失时会退回调试签名，只适合本机验证。正式签名与调试签名不同，旧安装首次切换正式包要先卸载。验证 release 运行时可以先复制一份重新用调试证书签名安装，这样不影响已登录的数据。
+产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`（R8 混淆 + 资源压缩），交付副本和校验文件放在 `dist/android/`。签名从 `JEEX_KEY_PROPERTIES` 指向的属性文件读取，默认 `/root/jeex-terminal-release/key.properties`（证书 `CN=Jeex Terminal`）；文件缺失时会退回调试签名，只适合本机验证。正式签名与调试签名不同，旧安装首次切换正式包要先卸载。验证 release 运行时可以先复制一份重新用调试证书签名安装，这样不影响已登录的数据。
 
 真机联调时 ADB 可能被 scrcpy-web 占用（默认 5037 看不到设备），改用 `ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 adb ...`。截图、日志和测试库副本留在 `artifacts/tmp/mobile2-terminal-crash/`。
 
@@ -289,12 +289,12 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 make server-database
 ```
 
-产物为 `dist/server/velin-database-<os>-<arch>`。替换当前服务端二进制并重启后，左侧导航会出现“数据库”入口，也可以在代码编辑器顶栏直接打开“我的连接”。连接记录持久化在应用 SQLite 数据库中，支持保存多个 MySQL/MariaDB、PostgreSQL 连接；每条连接单独选择当前用户拥有的 SSH 跳板主机，并沿用该主机自身的直接连接或跳板链路。数据库名称可以留空，展开连接时原生界面会实时读取可访问数据库列表，点击具体数据库后再按当前库加载对象。
+产物为 `dist/server/jeex-terminal-database-<os>-<arch>`。替换当前服务端二进制并重启后，左侧导航会出现“数据库”入口，也可以在代码编辑器顶栏直接打开“我的连接”。连接记录持久化在应用 SQLite 数据库中，支持保存多个 MySQL/MariaDB、PostgreSQL 连接；每条连接单独选择当前用户拥有的 SSH 跳板主机，并沿用该主机自身的直接连接或跳板链路。数据库名称可以留空，展开连接时原生界面会实时读取可访问数据库列表，点击具体数据库后再按当前库加载对象。
 
 也可以直接安装到现有服务端路径：
 
 ```bash
-make install-server-database INSTALL_BIN=/path/to/velin
+make install-server-database INSTALL_BIN=/path/to/jeex-terminal
 ```
 
 数据库密码保存时使用现有 Vault 加密，列表和编辑接口只返回“是否已保存密码”；打开连接时才解密到进程内存。每个会话最长 2 小时，关闭面板、退出登录或锁定工作区会立即释放连接；同一用户最多同时打开 8 个会话。连接默认只读，可在每条连接中显式开启写入。原生 API 使用 `/api/databases/v1`；新旧数据库 API 都经过 Jeex Terminal 的登录、工作区锁定、CSRF 和同源检查。
@@ -310,7 +310,7 @@ Go 是静态链接二进制，不支持在运行中的服务端热加载数据�
 容器部署需要显式启用：
 
 ```bash
-docker build --build-arg VELIN_DATABASE=true -t jeex-terminal:database .
+docker build --build-arg JEEX_DATABASE=true -t jeex-terminal:database .
 ```
 
 

@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 type fakeBackend struct {
@@ -264,32 +264,36 @@ func TestMCPToolsAuthorizationAndInputReceipts(t *testing.T) {
 	token, secret := makeToken(t, m, fullInput())
 	client, ctx := mcpClient(t, m, secret)
 	tools, err := client.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 8 {
+	if err != nil || len(tools.Tools) != 16 {
 		t.Fatal(tools, err)
 	}
-	listed := decodeResult[sessionsResult](t, call(t, client, ctx, "velin_list_sessions", emptyArgs{}))
+	listed := decodeResult[sessionsResult](t, call(t, client, ctx, "jeex_list_sessions", emptyArgs{}))
 	if len(listed.Sessions) != 1 || listed.Sessions[0].ID != "s1" {
 		t.Fatal(listed)
 	}
-	denied := call(t, client, ctx, "velin_read_session", readArgs{SessionID: "s2"})
+	legacyListed := decodeResult[sessionsResult](t, call(t, client, ctx, "velin_list_sessions", emptyArgs{}))
+	if len(legacyListed.Sessions) != 1 || legacyListed.Sessions[0].ID != "s1" {
+		t.Fatal("legacy tool alias is not available")
+	}
+	denied := call(t, client, ctx, "jeex_read_session", readArgs{SessionID: "s2"})
 	if !denied.IsError {
 		t.Fatal("out of scope read succeeded")
 	}
-	read := decodeResult[readResult](t, call(t, client, ctx, "velin_read_session", readArgs{SessionID: "s1"}))
+	read := decodeResult[readResult](t, call(t, client, ctx, "jeex_read_session", readArgs{SessionID: "s1"}))
 	if !strings.Contains(read.Text, "中文输出") || strings.Contains(read.Text, "\x1b") || read.TaskState != "unknown" || !read.Changed {
 		t.Fatal(read)
 	}
 	args := inputArgs{SessionID: "s1", RequestID: uuid.NewString(), Text: "echo secret-input-for-test", Submit: true}
-	first := decodeResult[mutationResult](t, call(t, client, ctx, "velin_send_input", args))
+	first := decodeResult[mutationResult](t, call(t, client, ctx, "jeex_send_input", args))
 	if first.Status != "written" {
 		t.Fatal(first)
 	}
-	duplicate := decodeResult[mutationResult](t, call(t, client, ctx, "velin_send_input", args))
+	duplicate := decodeResult[mutationResult](t, call(t, client, ctx, "jeex_send_input", args))
 	if !duplicate.Duplicate || duplicate.Status != "written" {
 		t.Fatal(duplicate)
 	}
 	args.Text = "different"
-	if !call(t, client, ctx, "velin_send_input", args).IsError {
+	if !call(t, client, ctx, "jeex_send_input", args).IsError {
 		t.Fatal("conflicting requestID accepted")
 	}
 	b.mu.Lock()
@@ -305,22 +309,22 @@ func TestMCPToolsAuthorizationAndInputReceipts(t *testing.T) {
 	if strings.Contains(audit, "secret-input-for-test") || !strings.Contains(audit, "s1") {
 		t.Fatal("incorrect audit", audit)
 	}
-	created := decodeResult[mutationResult](t, call(t, client, ctx, "velin_create_session", createArgs{HostID: "h1", Name: "new Codex", RequestID: uuid.NewString()}))
+	created := decodeResult[mutationResult](t, call(t, client, ctx, "jeex_create_session", createArgs{HostID: "h1", Name: "new Codex", RequestID: uuid.NewString()}))
 	if created.Status != "accepted" || created.Session == nil {
 		t.Fatal(created)
 	}
-	renamed := decodeResult[Session](t, call(t, client, ctx, "velin_rename_session", renameArgs{SessionID: "s1", Name: "renamed"}))
+	renamed := decodeResult[Session](t, call(t, client, ctx, "jeex_rename_session", renameArgs{SessionID: "s1", Name: "renamed"}))
 	if renamed.Name != "renamed" {
 		t.Fatal(renamed)
 	}
-	restored := decodeResult[mutationResult](t, call(t, client, ctx, "velin_restore_session", restoreArgs{SessionID: "s1", RequestID: uuid.NewString()}))
+	restored := decodeResult[mutationResult](t, call(t, client, ctx, "jeex_restore_session", restoreArgs{SessionID: "s1", RequestID: uuid.NewString()}))
 	if restored.Status != "restored" {
 		t.Fatal(restored)
 	}
-	if !call(t, client, ctx, "velin_terminate_session", terminateArgs{SessionID: "s1", RequestID: uuid.NewString()}).IsError {
+	if !call(t, client, ctx, "jeex_terminate_session", terminateArgs{SessionID: "s1", RequestID: uuid.NewString()}).IsError {
 		t.Fatal("termination lacked confirmation")
 	}
-	terminated := decodeResult[mutationResult](t, call(t, client, ctx, "velin_terminate_session", terminateArgs{SessionID: "s1", RequestID: uuid.NewString(), Confirm: true}))
+	terminated := decodeResult[mutationResult](t, call(t, client, ctx, "jeex_terminate_session", terminateArgs{SessionID: "s1", RequestID: uuid.NewString(), Confirm: true}))
 	if terminated.Termination == nil || terminated.Termination.RemoteTerminated || terminated.Termination.Warning == "" {
 		t.Fatal(terminated)
 	}
@@ -332,10 +336,10 @@ func TestMCPToolsAuthorizationAndInputReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools, err = client.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 3 {
+	if err != nil || len(tools.Tools) != 6 {
 		t.Fatal("live permission change", tools, err)
 	}
-	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "velin_send_input", Arguments: inputArgs{SessionID: "s1", RequestID: uuid.NewString(), Key: "Enter"}}); err == nil && !result.IsError {
+	if result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "jeex_send_input", Arguments: inputArgs{SessionID: "s1", RequestID: uuid.NewString(), Key: "Enter"}}); err == nil && !result.IsError {
 		t.Fatal("revoked permission remained accessible")
 	}
 	if err = m.DeleteToken("u1", token.ID); err != nil {
@@ -441,7 +445,7 @@ func TestMCPHTTPRejectsCookieOnlyAndCrossOrigin(t *testing.T) {
 		status       int
 	}{{"", "", 401}, {"Bearer wrong", "", 401}, {"Bearer " + secret, "https://evil.example", 403}, {"Bearer " + secret, "null", 403}} {
 		req := httptest.NewRequest("POST", "http://localhost/mcp/sessions", strings.NewReader(`{}`))
-		req.Header.Set("Cookie", "velin_session=anything")
+		req.Header.Set("Cookie", "jeex_session=anything")
 		req.Header.Set("Authorization", tc.auth)
 		req.Header.Set("Origin", tc.origin)
 		res := httptest.NewRecorder()

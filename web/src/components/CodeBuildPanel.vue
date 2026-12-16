@@ -158,11 +158,16 @@ async function load() {
       return undefined;
     }
   };
-  const customText = await readOptional(root + "/.velin/pipeline.json");
+  let customPath = ".jeex/pipeline.json";
+  let customText = await readOptional(root + "/" + customPath);
+  if (customText === undefined) {
+    customPath = ".velin/pipeline.json";
+    customText = await readOptional(root + "/" + customPath);
+  }
   if (customText !== undefined) {
     const parsed = parsePipelineConfig(customText);
     if (parsed.pipeline) found.push(parsed.pipeline);
-    else problems.push(".velin/pipeline.json：" + parsed.error);
+    else problems.push(customPath + "：" + parsed.error);
   }
   try {
     const directory = await api.list(root + "/.github/workflows");
@@ -197,7 +202,7 @@ async function load() {
   pipelineProblems.value = problems;
   loaded.value = true;
   loading.value = false;
-  if (!found.length) error.value = "未发现构建配置。可在仓库根目录添加 .velin/pipeline.json，或提交 GitHub Actions / GitLab CI 配置。";
+  if (!found.length) error.value = "未发现构建配置。可在仓库根目录添加 .jeex/pipeline.json，或提交 GitHub Actions / GitLab CI 配置。";
 }
 
 function stateOf(id: string): RunState {

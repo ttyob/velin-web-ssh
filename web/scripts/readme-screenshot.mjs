@@ -5,13 +5,13 @@ import { chromium } from 'playwright-core'
 
 // Capture a running instance with real SSH sessions. Prepare an isolated demo
 // workspace first: this script does not replace API responses or terminal output.
-const baseURL = process.env.VELIN_SCREENSHOT_URL
-const username = process.env.VELIN_SCREENSHOT_USER
-const password = process.env.VELIN_SCREENSHOT_PASSWORD
-const output = process.env.VELIN_SCREENSHOT_OUTPUT ||
-  fileURLToPath(new URL('../../.github/assets/velin-workspace.png', import.meta.url))
+const baseURL = process.env.JEEX_SCREENSHOT_URL
+const username = process.env.JEEX_SCREENSHOT_USER
+const password = process.env.JEEX_SCREENSHOT_PASSWORD
+const output = process.env.JEEX_SCREENSHOT_OUTPUT ||
+  fileURLToPath(new URL('../../.github/assets/jeex-workspace.png', import.meta.url))
 if (!baseURL || !username || !password) {
-  throw new Error('Set VELIN_SCREENSHOT_URL, VELIN_SCREENSHOT_USER and VELIN_SCREENSHOT_PASSWORD for a prepared demo workspace')
+  throw new Error('Set JEEX_SCREENSHOT_URL, JEEX_SCREENSHOT_USER and JEEX_SCREENSHOT_PASSWORD for a prepared demo workspace')
 }
 
 const browser = await chromium.launch({

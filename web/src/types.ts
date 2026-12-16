@@ -46,11 +46,34 @@ export interface TailscaleStatus {
   tun: boolean;
   ips?: string[];
   urls?: string[];
+  tailnetName?: string;
   magicDnsSuffix?: string;
+  magicDns?: boolean;
   version?: string;
   authUrl?: string;
   health?: string[];
   error?: string;
+  self?: TailscalePeer;
+  peers?: TailscalePeer[];
+}
+export interface TailscalePeer {
+  id?: string;
+  name: string;
+  hostName?: string;
+  dnsName?: string;
+  os?: string;
+  user?: string;
+  ips?: string[];
+  online: boolean;
+  active: boolean;
+  route: "self" | "direct" | "derp" | "peer-relay" | "idle" | "waiting" | "offline";
+  directAddress?: string;
+  relay?: string;
+  peerRelay?: string;
+  lastSeen?: string;
+  lastHandshake?: string;
+  rxBytes?: number;
+  txBytes?: number;
 }
 export interface UpdateCheck {
   currentVersion: string;

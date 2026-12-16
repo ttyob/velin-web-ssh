@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestAgentWSReusesConnectionForMultipleRequests(t *testing.T) {

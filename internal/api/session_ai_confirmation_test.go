@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 )
 
 func TestAgyTerminalConfirmation(t *testing.T) {

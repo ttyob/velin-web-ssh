@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -67,7 +67,7 @@ func TestNormalShellDirectoryUsesMarkerWithoutInjectingShellInput(t *testing.T) 
 	id := uuid.NewString()
 	process := exec.Command("sh", "-c", "exec sleep 30")
 	process.Dir = directory
-	process.Env = append(os.Environ(), "VELIN_SESSION_ID="+id)
+	process.Env = append(os.Environ(), "JEEX_SESSION_ID="+id)
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestNormalShellDirectoryUsesMarkerWithoutInjectingShellInput(t *testing.T) 
 
 func TestNormalShellForegroundCommand(t *testing.T) {
 	command := normalShellForegroundCommand("session-id")
-	for _, part := range []string{"VELIN_SESSION_ID='session-id'", "/proc/$shell/stat", "tty_nr", "/proc/$shell/comm"} {
+	for _, part := range []string{"JEEX_SESSION_ID='session-id'", "/proc/$shell/stat", "tty_nr", "/proc/$shell/comm"} {
 		if !strings.Contains(command, part) {
 			t.Fatalf("normalShellForegroundCommand missing %q: %s", part, command)
 		}
@@ -229,7 +229,7 @@ func TestIsTmuxTargetMissing(t *testing.T) {
 		"tmux session not found: no server running on /tmp/tmux-0/velin",
 		"can't find session: ws_missing",
 		"tmux session not found: no such session: ws_missing",
-		"tmux session not found: error connecting to /tmp/tmux-0/velin-webssh-04c27398055f (No such file or directory)",
+		"tmux session not found: error connecting to /tmp/tmux-0/jeex-terminal-04c27398055f (No such file or directory)",
 	} {
 		if !isTmuxTargetMissing(message) {
 			t.Fatalf("isTmuxTargetMissing(%q)=false", message)

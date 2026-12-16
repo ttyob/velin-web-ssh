@@ -28,7 +28,7 @@ dist/
 *.log
 .env
 .DS_Store
-/velin
+/jeex-terminal
 /build/bin/
 /desktop/wailsjs/
 .well-known/acme-challenge/

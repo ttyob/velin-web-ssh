@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 func (a *API) localTerminalInfo(w http.ResponseWriter, r *http.Request) {

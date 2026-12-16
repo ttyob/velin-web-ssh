@@ -15,9 +15,9 @@ import (
 )
 
 func TestMySQLCatalogIntegration(t *testing.T) {
-	dsn := os.Getenv("VELIN_TEST_MYSQL_DSN")
+	dsn := os.Getenv("JEEX_TEST_MYSQL_DSN")
 	if dsn == "" {
-		t.Skip("VELIN_TEST_MYSQL_DSN is not set")
+		t.Skip("JEEX_TEST_MYSQL_DSN is not set")
 	}
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {

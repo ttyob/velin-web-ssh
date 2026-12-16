@@ -1321,7 +1321,7 @@ fun SettingsScreen(
                 SettingsPage.Update -> {
                     GroupedSection(
                         header = "GitHub Release 在线更新",
-                        footer = "版本来源：github.com/ttyob/velin-web-ssh/releases。若新旧安装包签名不同，系统可能会提示先卸载旧版。",
+                        footer = "版本来源：github.com/ttyob/jeex-terminal/releases。若新旧安装包签名不同，系统可能会提示先卸载旧版。",
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),

@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/netdial"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/sshkey"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/netdial"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/sshkey"
+	"github.com/ttyob/jeex-terminal/internal/store"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -332,7 +332,7 @@ func (m *Manager) CloseAll() {
 func (m *Manager) Create(ctx context.Context, userID string, req CreateRequest) (store.TerminalSession, error) {
 	id := uuid.NewString()
 	mode := sessionModeForHost(req.SessionMode, req.Host.SessionMode, req.Host)
-	meta := store.TerminalSession{ID: id, UserID: userID, HostID: req.Host.ID, CredentialID: req.Credential.ID, Name: req.Name, RemoteUser: req.Host.Username, SessionMode: mode, TmuxSocket: "velin-webssh-" + m.deploymentID, TmuxName: "ws_" + strings.ReplaceAll(id, "-", ""), OwnerMarker: m.deploymentID + ":" + userID + ":" + id, Status: "creating"}
+	meta := store.TerminalSession{ID: id, UserID: userID, HostID: req.Host.ID, CredentialID: req.Credential.ID, Name: req.Name, RemoteUser: req.Host.Username, SessionMode: mode, TmuxSocket: "jeex-terminal-" + m.deploymentID, TmuxName: "ws_" + strings.ReplaceAll(id, "-", ""), OwnerMarker: m.deploymentID + ":" + userID + ":" + id, Status: "creating"}
 	if meta.Name == "" {
 		meta.Name = req.Host.Name
 	}
@@ -634,7 +634,7 @@ func (s *Session) normalShellDirectory(client *ssh.Client, meta store.TerminalSe
 }
 
 func normalShellDirectoryCommand(id string) string {
-	marker := "VELIN_SESSION_ID=" + shellQuote(id)
+	marker := "JEEX_SESSION_ID=" + shellQuote(id)
 	command := "directory=''; self=$$; for e in /proc/[0-9]*/environ; do " +
 		// /proc/environ is a NUL-delimited byte string. BusyBox grep treats
 		// NUL as a line terminator while GNU grep treats the file as one
@@ -691,7 +691,7 @@ func (s *Session) ForegroundCommand() (string, error) {
 }
 
 func normalShellForegroundCommand(id string) string {
-	marker := "VELIN_SESSION_ID=" + shellQuote(id)
+	marker := "JEEX_SESSION_ID=" + shellQuote(id)
 	// Find the interactive shell by its unique environment marker, then read
 	// the foreground process from tty_nr. Login shells without /proc support
 	// return no value, which callers treat as an unconfirmed foreground state.
@@ -884,10 +884,10 @@ func (s *Session) connect(ctx context.Context, host store.Host, cred store.Crede
 	} else if platform == "windows" {
 		err = s.startWindowsShell(sshSess, host)
 	} else if strings.TrimSpace(host.InitialDir) != "" {
-		start := fmt.Sprintf("cd %s && exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(strings.TrimSpace(host.InitialDir)), shellQuote(s.meta.ID))
+		start := fmt.Sprintf("cd %s && exec env JEEX_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(strings.TrimSpace(host.InitialDir)), shellQuote(s.meta.ID))
 		err = sshSess.Start(start)
 	} else {
-		start := fmt.Sprintf("exec env VELIN_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(s.meta.ID))
+		start := fmt.Sprintf("exec env JEEX_SESSION_ID=%s ${SHELL:-/bin/sh} -l", shellQuote(s.meta.ID))
 		err = sshSess.Start(start)
 	}
 	if err != nil {
@@ -951,7 +951,7 @@ func (m *Manager) dialHost(ctx context.Context, userID string, host store.Host, 
 	var auth ssh.AuthMethod
 	if host.AuthMode == "managed_key" {
 		if m.sshKeys == nil {
-			return nil, errors.New("Velin 专用 SSH 密钥管理未初始化")
+			return nil, errors.New("Jeex Terminal 专用 SSH 密钥管理未初始化")
 		}
 		signer, err := m.sshKeys.Signer()
 		if err != nil {

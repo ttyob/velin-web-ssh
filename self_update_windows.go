@@ -25,8 +25,8 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/windows"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/version"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/version"
 )
 
 const (
@@ -263,7 +263,7 @@ func downloadWindowsRelease(tag string) (string, error) {
 	if release.TagName != tag {
 		return "", errors.New("Release 版本与更新目标不一致")
 	}
-	executableName := "velin-web-ssh-windows-gui-amd64-" + tag + ".exe"
+	executableName := "jeex-terminal-windows-gui-amd64-" + tag + ".exe"
 	assetURLs := make(map[string]string, 2)
 	for _, asset := range release.Assets {
 		if asset.Name == executableName || asset.Name == "checksums.txt" {
@@ -286,7 +286,7 @@ func downloadWindowsRelease(tag string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(os.TempDir(), "velin-web-ssh-update-*.exe")
+	file, err := os.CreateTemp(os.TempDir(), "jeex-terminal-update-*.exe")
 	if err != nil {
 		return "", fmt.Errorf("创建更新临时文件失败: %w", err)
 	}
@@ -424,7 +424,7 @@ func checksumForAsset(checksums []byte, name string) (string, error) {
 }
 
 func stageWindowsUpdateHelper(executable string) (string, error) {
-	helper, err := os.CreateTemp(os.TempDir(), "velin-web-ssh-update-helper-*.exe")
+	helper, err := os.CreateTemp(os.TempDir(), "jeex-terminal-update-helper-*.exe")
 	if err != nil {
 		return "", err
 	}
@@ -625,7 +625,7 @@ func startWindowsLauncher(executable, mode string, minimized bool, addr string) 
 	}
 	command := exec.Command(executable, args...)
 	command.Dir = filepath.Dir(executable)
-	command.Env = withEnvironment(os.Environ(), "VELIN_ADDR", addr)
+	command.Env = withEnvironment(os.Environ(), "JEEX_ADDR", addr)
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000008 | 0x00000200}
 	if err := command.Start(); err != nil {
 		return 0, err
@@ -653,7 +653,7 @@ func waitWindowsService(serviceURL string, timeout time.Duration) bool {
 
 func cleanupWindowsUpdateHelpers() {
 	go func() {
-		pattern := filepath.Join(os.TempDir(), "velin-web-ssh-update-helper-*.exe")
+		pattern := filepath.Join(os.TempDir(), "jeex-terminal-update-helper-*.exe")
 		for attempt := 0; attempt < 12; attempt++ {
 			time.Sleep(30 * time.Second)
 			files, _ := filepath.Glob(pattern)

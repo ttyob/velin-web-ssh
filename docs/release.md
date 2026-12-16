@@ -13,7 +13,7 @@
 
 ## 版本号规则
 
-- 服务端：`v<major>.<minor>.<patch>`，必须是三段纯数字，例如 `v0.3.87`。构建时通过 `VELIN_VERSION` 注入 `internal/version.Current`，一键更新依赖这个值判断能否升级。
+- 服务端：`v<major>.<minor>.<patch>`，必须是三段纯数字，例如 `v0.3.87`。构建时通过 `JEEX_VERSION` 注入 `internal/version.Current`，一键更新依赖这个值判断能否升级。
 - Android：同样是三段数字，`versionCode = major * 10000 + minor * 100 + patch`（`0.3.87` → `387`）。CI 用 `JEEX_VERSION_NAME` 注入；本地构建读 [build.gradle.kts](../mobile2/app/build.gradle.kts) 里的默认值，发版前先改这一行。
 - Docker 标签由 `docker/metadata-action` 派生：`v0.3.87`、`0.3.87`、`0.3` 与 `latest` 指向同一镜像；`main` 分支构建发布为 `edge`。
 
@@ -41,17 +41,17 @@ git push origin v0.3.87
 [container.yml](../.github/workflows/container.yml) 依次执行：
 
 1. `test`：Go 测试、`go vet`、fnOS 配置校验、前端测试与构建、launcher 与 Telegram 回归。
-2. `publish`：推送多架构镜像 `ghcr.io/ttyob/velin-web-ssh`。
+2. `publish`：推送多架构镜像 `ghcr.io/ttyob/jeex-terminal`。
 3. `windows-desktop`：Wails 构建窗口 / 服务双模式 EXE，并以内部工作进程做冒烟测试。
 4. `release`（仅标签触发）：下载 EXE，生成只含 EXE 一行的 `checksums.txt`，创建 GitHub Release。
 
 发布后的资产：
 
-- `velin-web-ssh-windows-gui-amd64-v0.3.87.exe`
+- `jeex-terminal-windows-gui-amd64-v0.3.87.exe`
 - `checksums.txt`
-- 镜像 `ghcr.io/ttyob/velin-web-ssh:0.3.87`（同时带 `v0.3.87`、`0.3`、`latest`）
+- 镜像 `ghcr.io/ttyob/jeex-terminal:0.3.87`（同时带 `v0.3.87`、`0.3`、`latest`）
 
-fnOS 不参与自动发布。需要时执行 `VELIN_FNOS_VERSION=0.3.87 packaging/fnos/build.sh`，产物在 `dist/fnos/`，通过飞牛应用中心手动安装。
+fnOS 不参与自动发布。需要时执行 `JEEX_FNOS_VERSION=0.3.87 packaging/fnos/build.sh`，产物在 `dist/fnos/`，通过飞牛应用中心手动安装。
 
 ## Android 发布
 
@@ -80,7 +80,7 @@ APK 中的原生库采用未压缩直加载布局，并关闭 R8 优化阶段，
 
 ### 签名密钥
 
-正式包用 `CN=Jeex Terminal` 证书签名，本地文件在 `/root/velin-release/jeex-release.jks`，口令在同目录的 `key.properties`（`keyAlias=jeex`）。工作流从仓库 Secrets 读取：
+正式包用 `CN=Jeex Terminal` 证书签名，本地文件在 `/root/jeex-terminal-release/jeex-release.jks`，口令在同目录的 `key.properties`（`keyAlias=jeex`）。工作流从仓库 Secrets 读取：
 
 | Secret | 内容 |
 | --- | --- |
@@ -98,7 +98,7 @@ cd mobile2
 JEEX_VERSION_NAME=0.3.87 ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 ```
 
-产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`，签名配置来自 `JEEX_KEY_PROPERTIES` 指向的属性文件（默认 `/root/velin-release/key.properties`）。用 `make android-release VERSION=0.3.87` 可同时把 APK 与 `.sha256` 复制到 `dist/android/`。
+产物为 `mobile2/app/build/outputs/apk/release/app-release.apk`，签名配置来自 `JEEX_KEY_PROPERTIES` 指向的属性文件（默认 `/root/jeex-terminal-release/key.properties`）。用 `make android-release VERSION=0.3.87` 可同时把 APK 与 `.sha256` 复制到 `dist/android/`。
 
 ## 发布后校验
 
@@ -118,11 +118,11 @@ $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs app-release.apk 
 项目约定每个通道只保留最新一个 Release 与标签，历史版本一律清掉：
 
 ```bash
-# 删除旧 Release（DELETE /repos/ttyob/velin-web-ssh/releases/<id>）
-curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/ttyob/velin-web-ssh/releases/<id>
+# 删除旧 Release（DELETE /repos/ttyob/jeex-terminal/releases/<id>）
+curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/ttyob/jeex-terminal/releases/<id>
 
 # 删除远端与本地标签
-curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/ttyob/velin-web-ssh/git/refs/tags/<tag>
+curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/ttyob/jeex-terminal/git/refs/tags/<tag>
 git tag -d <tag>
 ```
 

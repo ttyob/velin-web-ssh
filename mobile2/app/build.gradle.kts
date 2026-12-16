@@ -8,7 +8,7 @@ plugins {
 }
 
 val keystoreProperties = Properties()
-val keystoreFile = file(System.getenv("JEEX_KEY_PROPERTIES") ?: "/root/velin-release/key.properties")
+val keystoreFile = file(System.getenv("JEEX_KEY_PROPERTIES") ?: "/root/jeex-terminal-release/key.properties")
 if (keystoreFile.exists()) {
     keystoreFile.inputStream().use { keystoreProperties.load(it) }
 }
@@ -16,7 +16,7 @@ if (keystoreFile.exists()) {
 // Android ships on its own `android-v*` release line, independent of server
 // releases. CI passes the tag version through JEEX_VERSION_NAME; local builds
 // fall back to the value below, so bump it before tagging.
-val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.23"
+val appVersionName = System.getenv("JEEX_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.4.24"
 val appVersionCode = appVersionName.split(".").let { parts ->
     parts[0].toInt() * 10_000 + parts[1].toInt() * 100 + parts[2].toInt()
 }

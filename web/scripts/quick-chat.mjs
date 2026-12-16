@@ -45,11 +45,11 @@ const portFinder = createServer(); await new Promise(resolve => portFinder.liste
 const port = portFinder.address().port; await new Promise(resolve => portFinder.close(resolve));
 const base = `http://127.0.0.1:${port}`;
 const password = `ChatTest-${randomBytes(12).toString('hex')}!`;
-const server = spawn(`${root}dist/server/velin-linux-amd64`, [], { cwd: fixture, stdio: 'pipe', env: {
+const server = spawn(`${root}dist/server/jeex-terminal-linux-amd64`, [], { cwd: fixture, stdio: 'pipe', env: {
   ...process.env, HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '*',
-  VELIN_ADDR: `127.0.0.1:${port}`, VELIN_DATA_DIR: `${fixture}/data`, VELIN_WEB_DIST: `${root}web/dist`,
-  VELIN_ADMIN_USER: 'chat-test', VELIN_ADMIN_PASSWORD: password, VELIN_COOKIE_SECURE: 'false',
-  VELIN_AI_BASE_URL: providerURL, VELIN_AI_MODEL: 'test-model', VELIN_AI_API_KEY: '',
+  JEEX_ADDR: `127.0.0.1:${port}`, JEEX_DATA_DIR: `${fixture}/data`, JEEX_WEB_DIST: `${root}web/dist`,
+  JEEX_ADMIN_USER: 'chat-test', JEEX_ADMIN_PASSWORD: password, JEEX_COOKIE_SECURE: 'false',
+  JEEX_AI_BASE_URL: providerURL, JEEX_AI_MODEL: 'test-model', JEEX_AI_API_KEY: '',
 } });
 let output = ''; server.stdout.on('data', chunk => { output += chunk; }); server.stderr.on('data', chunk => { output += chunk; });
 let browser;

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 const fixtureToken = "123456:abcdefghijklmnopqrstuvwxyz_123456789"

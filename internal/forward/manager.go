@@ -10,9 +10,9 @@ import (
 
 	"github.com/armon/go-socks5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/netdial"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/netdial"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 

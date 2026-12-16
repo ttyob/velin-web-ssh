@@ -1,12 +1,12 @@
 param([Parameter(Mandatory = $true)][string]$Executable)
 
 $ErrorActionPreference = "Stop"
-$temporary = Join-Path ([IO.Path]::GetTempPath()) ("velin desktop smoke " + [guid]::NewGuid())
+$temporary = Join-Path ([IO.Path]::GetTempPath()) ("jeex-terminal desktop smoke " + [guid]::NewGuid())
 $portable = Join-Path $temporary "portable application"
 $launchDirectory = Join-Path $temporary "unrelated working directory"
 $worker = $null
 $occupied = $null
-$keys = @("VELIN_ADDR", "VELIN_DATA_DIR", "VELIN_WEB_DIST", "VELIN_COOKIE_SECURE", "VELIN_ADMIN_USER", "VELIN_ADMIN_PASSWORD")
+$keys = @("JEEX_ADDR", "JEEX_DATA_DIR", "JEEX_WEB_DIST", "JEEX_COOKIE_SECURE", "JEEX_ADMIN_USER", "JEEX_ADMIN_PASSWORD")
 $previous = @{}
 foreach ($key in $keys) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key, "Process")
@@ -46,13 +46,13 @@ function Stop-Worker($Value) {
 
 try {
     New-Item -ItemType Directory -Path $portable, $launchDirectory | Out-Null
-    $binary = Join-Path $portable "velin-web-ssh.exe"
+    $binary = Join-Path $portable "jeex-terminal.exe"
     Copy-Item -LiteralPath $Executable -Destination $binary
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
     $listener.Stop()
-    $env:VELIN_ADDR = "127.0.0.1:$port"
+    $env:JEEX_ADDR = "127.0.0.1:$port"
     $base = "http://127.0.0.1:$port"
     $worker = Start-Worker
     if ($worker.Ready.error -or $worker.Ready.url -ne "$base/") { throw "Worker failed to bind the configured port" }
@@ -61,7 +61,7 @@ try {
     if (-not $script) { throw "Embedded login page is missing its application script" }
     $asset = Invoke-WebRequest "$base$script"
     if ($asset.StatusCode -ne 200 -or $asset.Content.Length -lt 1000 -or $asset.Headers['Content-Type'] -notmatch 'javascript') { throw "Embedded frontend is unavailable" }
-    foreach ($name in @("velin.db", "master.key", "initial-admin-credentials.txt")) {
+    foreach ($name in @("jeex.db", "master.key", "initial-admin-credentials.txt")) {
         if (-not (Test-Path (Join-Path $portable $name))) { throw "Missing portable file: $name" }
     }
     if (Test-Path (Join-Path $portable "web")) { throw "Test must not have external frontend files" }
@@ -98,7 +98,7 @@ try {
     $worker = $null
     Write-Host "Managed desktop service passed: embedded UI, portable data, login, stop, restart, password reset, owner exit and occupied port."
 } catch {
-    $logPath = Join-Path $portable "velin-web-ssh.log"
+    $logPath = Join-Path $portable "jeex-terminal.log"
     if (Test-Path $logPath) { Get-Content $logPath -Tail 30 | Write-Host }
     throw
 } finally {

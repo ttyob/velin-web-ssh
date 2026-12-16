@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/database"
+	"github.com/ttyob/jeex-terminal/internal/database"
 )
 
 func TestDatabaseWorkspaceEnabledBuildStatus(t *testing.T) {

@@ -17,4 +17,4 @@
 - 源码及生产前端均不再包含检测入口、文案或接口引用。旧提醒表未删除。
 - Web 已部署 `v0.3.48+terminal.20261030.3`，镜像 `sha256:236001c3c20190d58c072841a1f6032f972706336fd7debc0b931e8447e03b05`，readiness 为 ok，线上 53 个 HTML/JS/CSS 与本地构建逐字节一致；内网地址 `http://192.168.0.111:8377`。
 - 同时修复工作流清理遇到未提交改动即拒绝的问题：先归档文件、暂存与冲突元数据，再清理本模块拥有的 worktree，页面和活动记录提供远程归档路径。归档失败保留所有工作目录；Git 分支、报告和已有项目文件保留。已用隔离仓库验证，不对生产项目执行清理。部署前后均只有 1 个 canceled 工作流，没有重试或调用用户模型；guacd 未重建。
-- Windows 单 EXE：`artifacts/windows-v0.3.48/velin-web-ssh-windows-gui-amd64-v0.3.48-terminal-cleanup.exe`，38.83 MiB，SHA-256 `774b9d127cda700b8e1118e150530b09c96c64c253d3c5a309bab2f04f4d96d3`。已验证 x64 GUI、版本和 53 个前端资源内嵌；未进行 Win11 实机验证。
+- Windows 单 EXE：`artifacts/windows-v0.3.48/jeex-terminal-windows-gui-amd64-v0.3.48-terminal-cleanup.exe`，38.83 MiB，SHA-256 `774b9d127cda700b8e1118e150530b09c96c64c253d3c5a309bab2f04f4d96d3`。已验证 x64 GUI、版本和 53 个前端资源内嵌；未进行 Win11 实机验证。

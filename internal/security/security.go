@@ -24,7 +24,8 @@ type Vault struct {
 }
 
 const (
-	backupMagic         = "VELIN-ENCRYPTED-BACKUP\x00"
+	backupMagic         = "JEEX-ENCRYPTED-BACKUP\x00"
+	legacyBackupMagic   = "VELIN-ENCRYPTED-BACKUP\x00"
 	backupVersion       = byte(1)
 	backupBundleVersion = byte(2)
 	backupSaltSize      = 16
@@ -185,14 +186,15 @@ func DecryptBackupFile(inputPath, outputPath, password string) error {
 	if err != nil {
 		return err
 	}
-	headerSize := len(backupMagic) + 1 + backupSaltSize + 12
-	if len(data) <= headerSize || !bytes.Equal(data[:len(backupMagic)], []byte(backupMagic)) {
+	magic := detectBackupMagic(data)
+	headerSize := len(magic) + 1 + backupSaltSize + 12
+	if magic == "" || len(data) <= headerSize {
 		return errors.New("invalid encrypted backup")
 	}
-	if data[len(backupMagic)] != backupVersion {
+	if data[len(magic)] != backupVersion {
 		return errors.New("unsupported encrypted backup version")
 	}
-	saltStart := len(backupMagic) + 1
+	saltStart := len(magic) + 1
 	salt := data[saltStart : saltStart+backupSaltSize]
 	nonceStart := saltStart + backupSaltSize
 	nonce := data[nonceStart : nonceStart+12]
@@ -204,14 +206,15 @@ func DecryptBackupFile(inputPath, outputPath, password string) error {
 	if err != nil {
 		return err
 	}
-	plain, err := aead.Open(nil, nonce, data[nonceStart+12:], []byte(backupMagic))
+	plain, err := aead.Open(nil, nonce, data[nonceStart+12:], []byte(magic))
 	if err != nil {
 		return errors.New("backup key is incorrect or backup is damaged")
 	}
 	return writeBackupData(outputPath, plain)
 }
 
-const backupPayloadMagic = "VELIN-DATABASE-BUNDLE\x00"
+const backupPayloadMagic = "JEEX-DATABASE-BUNDLE\x00"
+const legacyBackupPayloadMagic = "VELIN-DATABASE-BUNDLE\x00"
 
 func EncryptBackupBundle(databasePath, masterKeyPath, outputPath, password string) error {
 	if err := ValidateBackupKey(password); err != nil {
@@ -247,10 +250,14 @@ func DecryptBackupBundle(inputPath, databasePath, masterKeyPath, password string
 	if err != nil {
 		return err
 	}
-	if version != backupBundleVersion || len(payload) < len(backupPayloadMagic)+8+4 || !bytes.Equal(payload[:len(backupPayloadMagic)], []byte(backupPayloadMagic)) {
+	payloadMagic := backupPayloadMagic
+	if !bytes.HasPrefix(payload, []byte(payloadMagic)) {
+		payloadMagic = legacyBackupPayloadMagic
+	}
+	if version != backupBundleVersion || len(payload) < len(payloadMagic)+8+4 || !bytes.HasPrefix(payload, []byte(payloadMagic)) {
 		return errors.New("unsupported encrypted backup format")
 	}
-	offset := len(backupPayloadMagic)
+	offset := len(payloadMagic)
 	databaseSize := binary.BigEndian.Uint64(payload[offset:])
 	offset += 8
 	if databaseSize > uint64(maxBackupDataSize) || databaseSize > uint64(len(payload)-offset) {
@@ -333,12 +340,13 @@ func decryptBackupPayload(inputPath, password string) ([]byte, byte, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	headerSize := len(backupMagic) + 1 + backupSaltSize + 12
-	if len(data) <= headerSize || !bytes.Equal(data[:len(backupMagic)], []byte(backupMagic)) {
+	magic := detectBackupMagic(data)
+	headerSize := len(magic) + 1 + backupSaltSize + 12
+	if magic == "" || len(data) <= headerSize {
 		return nil, 0, errors.New("invalid encrypted backup")
 	}
-	version := data[len(backupMagic)]
-	saltStart := len(backupMagic) + 1
+	version := data[len(magic)]
+	saltStart := len(magic) + 1
 	salt := data[saltStart : saltStart+backupSaltSize]
 	nonceStart := saltStart + backupSaltSize
 	nonce := data[nonceStart : nonceStart+12]
@@ -350,11 +358,22 @@ func decryptBackupPayload(inputPath, password string) ([]byte, byte, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	plain, err := aead.Open(nil, nonce, data[nonceStart+12:], []byte(backupMagic))
+	plain, err := aead.Open(nil, nonce, data[nonceStart+12:], []byte(magic))
 	if err != nil {
 		return nil, 0, errors.New("backup key is incorrect or backup is damaged")
 	}
 	return plain, version, nil
+}
+
+func detectBackupMagic(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte(backupMagic)):
+		return backupMagic
+	case bytes.HasPrefix(data, []byte(legacyBackupMagic)):
+		return legacyBackupMagic
+	default:
+		return ""
+	}
 }
 
 func readBackupData(path string) ([]byte, error) {

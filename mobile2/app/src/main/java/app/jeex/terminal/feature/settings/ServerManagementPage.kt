@@ -70,6 +70,7 @@ import app.jeex.terminal.core.net.ServerProfile
 import app.jeex.terminal.core.net.TailnetProfile
 import app.jeex.terminal.feature.network.TailnetRuntime
 import app.jeex.terminal.feature.network.TailnetUiState
+import app.jeex.terminal.feature.network.routeLabel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.flow.first
@@ -389,9 +390,14 @@ private fun TailnetConnectionCard(
     onOpenAuth: () -> Unit,
 ) {
     val belongsToProfile = state.serverId == profile.id
+    val route = state.targetPeer?.routeLabel()
     val status = when {
         !belongsToProfile -> "正在为当前服务器准备网络"
-        state.connected -> state.ips.firstOrNull()?.let { "已连接 · $it" } ?: "已连接"
+        state.connected -> listOfNotNull(
+            "已连接",
+            route,
+            state.targetPeer?.ips?.firstOrNull() ?: state.ips.firstOrNull(),
+        ).joinToString(" · ")
         state.authUrl.isNotBlank() -> "等待浏览器登录授权"
         state.error.isNotBlank() -> state.error
         state.running -> "正在连接 Tailnet"

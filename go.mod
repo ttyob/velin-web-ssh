@@ -1,4 +1,4 @@
-module github.com/ttyob/velin-web-ssh
+module github.com/ttyob/jeex-terminal
 
 go 1.27.3
 

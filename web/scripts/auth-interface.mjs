@@ -240,8 +240,8 @@ try {
 
   // The Windows bootstrap uses only inline assets, so it can be rendered here.
   const bootstrap = (await readFile(new URL('../../desktop/dist/index.html', import.meta.url), 'utf8'))
-    .replace('__VELIN_DESKTOP_URL_JSON__', JSON.stringify(`${base}/login`))
-    .replace('__VELIN_DESKTOP_CREDENTIALS_JSON__', JSON.stringify({ username: 'fixture', password: 'fixture-password', reset: false }))
+    .replace('__JEEX_DESKTOP_URL_JSON__', JSON.stringify(`${base}/login`))
+    .replace('__JEEX_DESKTOP_CREDENTIALS_JSON__', JSON.stringify({ username: 'fixture', password: 'fixture-password', reset: false }))
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.setContent(bootstrap)
   await page.getByRole('heading', { name: '初始管理员凭据' }).waitFor()

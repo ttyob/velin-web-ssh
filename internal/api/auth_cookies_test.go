@@ -9,14 +9,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/tailnet"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/tailnet"
 )
 
 func TestTailnetHTTPUsesNonSecureScopedCookies(t *testing.T) {
@@ -400,23 +401,25 @@ func TestSessionCookieLifecycleIsolatesOtherAddresses(t *testing.T) {
 					}
 				}
 				cleared := map[string]bool{}
+				legacyNames := a.legacySessionCookieNames(r)
 				for _, cookie := range w.Result().Cookies() {
-					if cookie.Name != a.sessionCookieName(r) || cookie.Secure != secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Domain != "" {
+					validName := cookie.Name == a.sessionCookieName(r) || slices.Contains(legacyNames, cookie.Name)
+					if !validName || cookie.Secure != secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Domain != "" {
 						t.Fatal("incorrect session cookie attributes")
 					}
 					if cookie.MaxAge < 0 {
 						cleared[cookie.Name] = true
 						continue
 					}
-					if action != "login" {
+					if action != "login" || cookie.Name != a.sessionCookieName(r) {
 						t.Fatal("unexpected session cookie")
 					}
 					if _, err := database.UserByToken(security.TokenHash(cookie.Value)); err != nil {
 						t.Fatal("new login session is invalid")
 					}
 				}
-				if len(cleared) != 1 || !cleared[a.sessionCookieName(r)] {
-					t.Fatal("only the current session cookie should be cleared")
+				if !cleared[a.sessionCookieName(r)] {
+					t.Fatal("current session cookie was not cleared")
 				}
 				_, _ = database.DB.Exec(`DELETE FROM auth_sessions`)
 			})

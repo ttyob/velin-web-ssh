@@ -133,7 +133,7 @@ func (m *Manager) Start(mode string) (Status, error) {
 		defer close(decoded)
 		var value Ready
 		if err := json.NewDecoder(io.LimitReader(output, 64<<10)).Decode(&value); err != nil {
-			value.Error = "服务未能启动，请查看 velin-web-ssh.log"
+			value.Error = "服务未能启动，请查看 jeex-terminal.log"
 		}
 		ready <- value
 	}()

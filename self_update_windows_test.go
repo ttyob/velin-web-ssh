@@ -29,20 +29,20 @@ func TestValidWindowsReleaseTag(t *testing.T) {
 func TestChecksumForWindowsAsset(t *testing.T) {
 	data := []byte("test executable")
 	sum := sha256.Sum256(data)
-	line := fmt.Sprintf("%x  velin-web-ssh-windows-gui-amd64-v1.2.3.exe\n", sum)
-	got, err := checksumForAsset([]byte(line), "velin-web-ssh-windows-gui-amd64-v1.2.3.exe")
+	line := fmt.Sprintf("%x  jeex-terminal-windows-gui-amd64-v1.2.3.exe\n", sum)
+	got, err := checksumForAsset([]byte(line), "jeex-terminal-windows-gui-amd64-v1.2.3.exe")
 	if err != nil || got != fmt.Sprintf("%x", sum) {
 		t.Fatalf("checksumForAsset() = %q, %v", got, err)
 	}
 }
 
 func TestValidWindowsAssetURL(t *testing.T) {
-	good := "https://github.com/ttyob/velin-web-ssh/releases/download/v1.2.3/velin-web-ssh-windows-gui-amd64-v1.2.3.exe"
+	good := "https://github.com/ttyob/jeex-terminal/releases/download/v1.2.3/jeex-terminal-windows-gui-amd64-v1.2.3.exe"
 	bad := []string{
-		"http://github.com/ttyob/velin-web-ssh/releases/download/v1.2.3/file.exe",
-		"https://example.com/ttyob/velin-web-ssh/releases/download/v1.2.3/file.exe",
-		"https://github.com/attacker/velin-web-ssh/releases/download/v1.2.3/file.exe",
-		"https://github.com/ttyob/velin-web-ssh/releases/download/v9.9.9/file.exe",
+		"http://github.com/ttyob/jeex-terminal/releases/download/v1.2.3/file.exe",
+		"https://example.com/ttyob/jeex-terminal/releases/download/v1.2.3/file.exe",
+		"https://github.com/attacker/jeex-terminal/releases/download/v1.2.3/file.exe",
+		"https://github.com/ttyob/jeex-terminal/releases/download/v9.9.9/file.exe",
 	}
 	if !validWindowsAssetURL(good, "v1.2.3") {
 		t.Fatal("valid GitHub Release asset URL was rejected")

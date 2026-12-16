@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 const legacyTmuxTerminalOverride = "xterm-256color:smcup@:rmcup@:csr@"

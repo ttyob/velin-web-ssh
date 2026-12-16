@@ -1,4 +1,4 @@
-appname=velin-web-ssh
+appname=jeex-terminal
 version=0.3.64
 display_name=Jeex Terminal
 desc=浏览器端 SSH 工作台，支持远程桌面、文件管理和内网穿透。
@@ -7,7 +7,7 @@ source=thirdparty
 maintainer=Jeex Terminal
 distributor=Jeex Terminal
 desktop_uidir=ui
-desktop_applaunchname=velin-web-ssh.main
+desktop_applaunchname=jeex-terminal.main
 service_port=8377
 checkport=true
 ctl_stop=true

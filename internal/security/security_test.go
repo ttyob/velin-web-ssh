@@ -49,7 +49,7 @@ func TestVaultRoundTrip(t *testing.T) {
 func TestEncryptedBackupRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	input := filepath.Join(dir, "source.db")
-	backup := filepath.Join(dir, "velin.db.enc")
+	backup := filepath.Join(dir, "jeex.db.enc")
 	output := filepath.Join(dir, "restored.db")
 	plain := []byte("sqlite backup contents")
 	if err := os.WriteFile(input, plain, 0o600); err != nil {
@@ -88,7 +88,7 @@ func TestEncryptedBackupBundleIncludesMasterKey(t *testing.T) {
 	dir := t.TempDir()
 	databasePath := filepath.Join(dir, "source.db")
 	masterKeyPath := filepath.Join(dir, "master.key")
-	backupPath := filepath.Join(dir, "velin.db.enc")
+	backupPath := filepath.Join(dir, "jeex.db.enc")
 	restoredDatabasePath := filepath.Join(dir, "restored.db")
 	restoredMasterKeyPath := filepath.Join(dir, "restored-master.key")
 	database := []byte("sqlite backup contents")

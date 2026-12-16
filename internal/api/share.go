@@ -14,9 +14,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 type shareViewerConnection struct {
@@ -467,7 +467,7 @@ func (a *API) isTerminalShareOwner(r *http.Request, share store.TerminalShare) b
 }
 
 func shareCookieName(shareID string) string {
-	return "velin_share_" + strings.ReplaceAll(shareID, "-", "")
+	return "jeex_terminal_share_" + strings.ReplaceAll(shareID, "-", "")
 }
 
 func (a *API) terminalShareView(share store.TerminalShare, includeViewers bool) terminalShareView {

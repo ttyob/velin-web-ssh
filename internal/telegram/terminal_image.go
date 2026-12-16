@@ -22,7 +22,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	vt "github.com/charmbracelet/x/vt"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gomono"
 	"golang.org/x/image/font/opentype"
@@ -286,7 +286,7 @@ func terminalFontSearchPaths() []string {
 }
 
 func terminalFontCandidates() []string {
-	paths := []string{strings.TrimSpace(os.Getenv("VELIN_TERMINAL_FONT"))}
+	paths := []string{strings.TrimSpace(os.Getenv("JEEX_TERMINAL_FONT"))}
 	switch goruntime.GOOS {
 	case "windows":
 		root := os.Getenv("WINDIR")

@@ -29,7 +29,7 @@ type commandRunner struct {
 func newCommandRunner(client *ssh.Client) (*commandRunner, error) {
 	runner := &commandRunner{
 		client: client,
-		marker: "VELIN_" + uuid.NewString(),
+		marker: "JEEX_" + uuid.NewString(),
 	}
 	if err := runner.start(); err != nil {
 		return nil, err

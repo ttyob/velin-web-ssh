@@ -11,23 +11,23 @@
 
 主机、终端、文件、代码与内网 Web，一个界面管理。
 
-[![Build](https://github.com/ttyob/velin-web-ssh/actions/workflows/container.yml/badge.svg)](https://github.com/ttyob/velin-web-ssh/actions/workflows/container.yml)
-[![Release](https://img.shields.io/github/v/release/ttyob/velin-web-ssh?display_name=tag&sort=semver)](https://github.com/ttyob/velin-web-ssh/releases/latest)
-[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://github.com/ttyob/velin-web-ssh/pkgs/container/velin-web-ssh)
+[![Build](https://github.com/ttyob/jeex-terminal/actions/workflows/container.yml/badge.svg)](https://github.com/ttyob/jeex-terminal/actions/workflows/container.yml)
+[![Release](https://img.shields.io/github/v/release/ttyob/jeex-terminal?display_name=tag&sort=semver)](https://github.com/ttyob/jeex-terminal/releases/latest)
+[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)](https://github.com/ttyob/jeex-terminal/pkgs/container/jeex-terminal)
 
-[快速安装](#快速安装) · [下载安装包](https://github.com/ttyob/velin-web-ssh/releases/latest) · [使用文档](docs/deployment.md) · [开发指南](docs/development.md)
+[快速安装](#快速安装) · [下载安装包](https://github.com/ttyob/jeex-terminal/releases/latest) · [使用文档](docs/deployment.md) · [开发指南](docs/development.md)
 
 </div>
 
-![Jeex Terminal 工作区：主机分组、多标签分屏终端与实时资源监控](.github/assets/velin-workspace.png)
+![Jeex Terminal 工作区：主机分组、多标签分屏终端与实时资源监控](.github/assets/jeex-workspace.png)
 
 <p align="center"><sub>工作区 · 主机分组、多标签分屏 SSH 终端、实时资源监控</sub></p>
 
-![Jeex Terminal SFTP：目录树、拖拽传输、断点续传与压缩解压进度](.github/assets/velin-sftp.png)
+![Jeex Terminal SFTP：目录树、拖拽传输、断点续传与压缩解压进度](.github/assets/jeex-sftp.png)
 
 <p align="center"><sub>SFTP · 目录树与拖拽传输、隐藏文件、压缩解压进度与取消</sub></p>
 
-![Jeex Terminal 代码编辑器：语法高亮、文件树、Git 追溯与 AI 辅助](.github/assets/velin-editor.png)
+![Jeex Terminal 代码编辑器：语法高亮、文件树、Git 追溯与 AI 辅助](.github/assets/jeex-editor.png)
 
 <p align="center"><sub>代码编辑器 · 语法高亮、文件树、单行 Git 追溯与 AI 辅助</sub></p>
 
@@ -53,7 +53,7 @@
 Linux 需先安装 Docker Engine 和 Docker Compose v2：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ttyob/jeex-terminal/main/install.sh | sh
 ```
 
 安装完成后会显示访问地址和初始管理员账号、密码。默认端口 **8377**，首次登录需修改密码。
@@ -63,20 +63,20 @@ curl -fsSL https://raw.githubusercontent.com/ttyob/velin-web-ssh/main/install.sh
 也可以使用命令升级（默认 root 安装目录）：
 
 ```bash
-/opt/velin/update.sh
+/opt/jeex-terminal/update.sh
 ```
 
-普通用户默认安装到 `~/.local/share/velin`。HTTP 内网部署需设置 `VELIN_COOKIE_SECURE=false`；安装权限、Compose 部署与 HTTPS 配置见[安装文档](docs/deployment.md)。
+普通用户默认安装到 `~/.local/share/jeex-terminal`。HTTP 内网部署需设置 `JEEX_COOKIE_SECURE=false`；安装权限、Compose 部署与 HTTPS 配置见[安装文档](docs/deployment.md)。
 
 ## 选择版本
 
 | 平台 | 获取方式 | 说明 |
 | --- | --- | --- |
-| **Docker Web** | [容器镜像](https://github.com/ttyob/velin-web-ssh/pkgs/container/velin-web-ssh) | `amd64` / `arm64`，浏览器访问 |
-| **Windows** | [下载 `.exe`](https://github.com/ttyob/velin-web-ssh/releases/latest) | 启动时选择窗口 / 服务模式，需要 WebView2 Runtime |
-| **Android** | [下载 `.apk`](https://github.com/ttyob/velin-web-ssh/releases?q=android-v) | 独立发布（`android-v*` 标签），原生客户端（Android 8.0+），支持终端、AI 对话、文件管理与内网 Web 代理，可在设置中检查更新 |
+| **Docker Web** | [容器镜像](https://github.com/ttyob/jeex-terminal/pkgs/container/jeex-terminal) | `amd64` / `arm64`，浏览器访问 |
+| **Windows** | [下载 `.exe`](https://github.com/ttyob/jeex-terminal/releases/latest) | 启动时选择窗口 / 服务模式，需要 WebView2 Runtime |
+| **Android** | [下载 `.apk`](https://github.com/ttyob/jeex-terminal/releases?q=android-v) | 独立发布（`android-v*` 标签），原生客户端（Android 8.0+），支持终端、AI 对话、文件管理与内网 Web 代理，可在设置中检查更新 |
 
-Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:latest`。固定版本可使用对应版本标签，开发构建使用 `edge`。
+Docker 镜像：`ghcr.io/ttyob/jeex-terminal:latest`。固定版本可使用对应版本标签，开发构建使用 `edge`。
 
 飞牛 fnOS 的 `.fpk` 已从自动发布中移除，需要时自行执行 `packaging/fnos/build.sh` 构建。
 
@@ -88,6 +88,6 @@ Docker 镜像：`ghcr.io/ttyob/velin-web-ssh:latest`。固定版本可使用对�
  - [发布流程](docs/release.md)：标签约定、产物清单、签名密钥与发布后校验
 - [Telegram 配置与使用](docs/telegram-bot-development.md)
 - [fnOS 打包说明](packaging/fnos/README.md)
-- [问题反馈](https://github.com/ttyob/velin-web-ssh/issues)
+- [问题反馈](https://github.com/ttyob/jeex-terminal/issues)
 
-升级时请保留数据目录，尤其是 `velin.db` 和 `master.key`；Windows 版数据位于 EXE 所在目录。
+升级时请保留数据目录，尤其是 `jeex.db` 和 `master.key`；Windows 版数据位于 EXE 所在目录。

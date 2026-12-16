@@ -46,7 +46,7 @@ func Load() (Config, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Config{}, fmt.Errorf("load .env: %w", err)
 	}
-	dataDir := env("VELIN_DATA_DIR", "data")
+	dataDir := envCompat("JEEX_DATA_DIR", "data")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return Config{}, fmt.Errorf("create data directory: %w", err)
 	}
@@ -54,55 +54,77 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	hostPortAddr := env("VELIN_HOST_PORT_ADDR", "127.0.0.1")
+	hostPortAddr := envCompat("JEEX_HOST_PORT_ADDR", "127.0.0.1")
 	if parsed := net.ParseIP(hostPortAddr); parsed == nil || parsed.To4() == nil {
-		return Config{}, fmt.Errorf("VELIN_HOST_PORT_ADDR must be an IPv4 address")
+		return Config{}, fmt.Errorf("JEEX_HOST_PORT_ADDR must be an IPv4 address")
 	}
-	desktopProxyAddr := env("VELIN_DESKTOP_PROXY_ADDR", "127.0.0.1")
+	desktopProxyAddr := envCompat("JEEX_DESKTOP_PROXY_ADDR", "127.0.0.1")
 	if parsed := net.ParseIP(desktopProxyAddr); parsed == nil || parsed.To4() == nil || parsed.IsUnspecified() {
-		return Config{}, fmt.Errorf("VELIN_DESKTOP_PROXY_ADDR must be a specific IPv4 address")
+		return Config{}, fmt.Errorf("JEEX_DESKTOP_PROXY_ADDR must be a specific IPv4 address")
 	}
-	rdpResizeMethod := strings.ToLower(env("VELIN_RDP_RESIZE_METHOD", "display-update"))
+	rdpResizeMethod := strings.ToLower(envCompat("JEEX_RDP_RESIZE_METHOD", "display-update"))
 	if rdpResizeMethod != "display-update" && rdpResizeMethod != "reconnect" && rdpResizeMethod != "none" {
-		return Config{}, fmt.Errorf("VELIN_RDP_RESIZE_METHOD must be display-update, reconnect, or none")
+		return Config{}, fmt.Errorf("JEEX_RDP_RESIZE_METHOD must be display-update, reconnect, or none")
 	}
-	embedOrigins, err := parseOrigins(os.Getenv("VELIN_EMBED_ORIGINS"))
+	embedOrigins, err := parseOrigins(envCompat("JEEX_EMBED_ORIGINS", ""))
 	if err != nil {
 		return Config{}, err
 	}
-	trustedProxyCIDRs, err := parseCIDRs(os.Getenv("VELIN_TRUSTED_PROXY_CIDRS"))
+	trustedProxyCIDRs, err := parseCIDRs(envCompat("JEEX_TRUSTED_PROXY_CIDRS", ""))
 	if err != nil {
 		return Config{}, err
+	}
+	databasePath := filepath.Join(dataDir, "jeex.db")
+	legacyDatabasePath := filepath.Join(dataDir, "velin.db")
+	if _, err := os.Stat(databasePath); errors.Is(err, os.ErrNotExist) {
+		if _, legacyErr := os.Stat(legacyDatabasePath); legacyErr == nil {
+			databasePath = legacyDatabasePath
+		}
 	}
 	return Config{
-		Addr:              env("VELIN_ADDR", "0.0.0.0:8377"),
+		Addr:              envCompat("JEEX_ADDR", "0.0.0.0:8377"),
 		DataDir:           dataDir,
-		DatabasePath:      filepath.Join(dataDir, "velin.db"),
+		DatabasePath:      databasePath,
 		MasterKeyPath:     filepath.Join(dataDir, "master.key"),
-		WebDist:           env("VELIN_WEB_DIST", "web/dist"),
-		CookieSecure:      strings.EqualFold(env("VELIN_COOKIE_SECURE", "true"), "true"),
+		WebDist:           envCompat("JEEX_WEB_DIST", "web/dist"),
+		CookieSecure:      strings.EqualFold(envCompat("JEEX_COOKIE_SECURE", "true"), "true"),
 		EmbedOrigins:      embedOrigins,
 		TrustedProxyCIDRs: trustedProxyCIDRs,
 		HostPortAddr:      hostPortAddr,
 		SessionTTL:        7 * 24 * time.Hour,
 		DeploymentID:      deploymentID,
-		AdminUser:         env("VELIN_ADMIN_USER", "admin"),
-		AdminPassword:     os.Getenv("VELIN_ADMIN_PASSWORD"),
-		AIBaseURL:         strings.TrimRight(env("VELIN_AI_BASE_URL", ""), "/"),
-		AIAPIKey:          strings.TrimSpace(os.Getenv("VELIN_AI_API_KEY")),
-		AIModel:           strings.TrimSpace(os.Getenv("VELIN_AI_MODEL")),
-		GuacdAddr:         env("VELIN_GUACD_ADDR", "127.0.0.1:4822"),
+		AdminUser:         envCompat("JEEX_ADMIN_USER", "admin"),
+		AdminPassword:     envCompat("JEEX_ADMIN_PASSWORD", ""),
+		AIBaseURL:         strings.TrimRight(envCompat("JEEX_AI_BASE_URL", ""), "/"),
+		AIAPIKey:          envCompat("JEEX_AI_API_KEY", ""),
+		AIModel:           envCompat("JEEX_AI_MODEL", ""),
+		GuacdAddr:         envCompat("JEEX_GUACD_ADDR", "127.0.0.1:4822"),
 		DesktopProxyAddr:  desktopProxyAddr,
-		RDPDriveDir:       env("VELIN_RDP_DRIVE_DIR", "/tmp/velin-rdp-drives"),
+		RDPDriveDir:       envCompat("JEEX_RDP_DRIVE_DIR", "/tmp/jeex-rdp-drives"),
 		RDPResizeMethod:   rdpResizeMethod,
-		RDPDisableGFX:     strings.EqualFold(env("VELIN_RDP_DISABLE_GFX", "false"), "true"),
-		SelfUpdate:        strings.EqualFold(env("VELIN_SELF_UPDATE", "false"), "true"),
+		RDPDisableGFX:     strings.EqualFold(envCompat("JEEX_RDP_DISABLE_GFX", "false"), "true"),
+		SelfUpdate:        strings.EqualFold(envCompat("JEEX_SELF_UPDATE", "false"), "true"),
 	}, nil
 }
 
 func env(key, fallback string) string {
 	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
 		return value
+	}
+	return fallback
+}
+
+// envCompat prefers the current Jeex Terminal variable and falls back to the
+// pre-rename name so existing installations can upgrade without rewriting
+// their service configuration first.
+func envCompat(key, fallback string) string {
+	if value := env(key, ""); value != "" {
+		return value
+	}
+	if legacy := strings.Replace(key, "JEEX_", "VELIN_", 1); legacy != key {
+		if value := env(legacy, ""); value != "" {
+			return value
+		}
 	}
 	return fallback
 }
@@ -116,7 +138,7 @@ func parseOrigins(raw string) ([]string, error) {
 		}
 		parsed, err := url.Parse(value)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
-			return nil, fmt.Errorf("VELIN_EMBED_ORIGINS contains invalid origin %q", value)
+			return nil, fmt.Errorf("JEEX_EMBED_ORIGINS contains invalid origin %q", value)
 		}
 		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
 	}
@@ -137,7 +159,7 @@ func parseCIDRs(raw string) ([]*net.IPNet, error) {
 		}
 		_, network, err := net.ParseCIDR(value)
 		if err != nil {
-			return nil, fmt.Errorf("VELIN_TRUSTED_PROXY_CIDRS contains invalid network %q", value)
+			return nil, fmt.Errorf("JEEX_TRUSTED_PROXY_CIDRS contains invalid network %q", value)
 		}
 		networks = append(networks, network)
 	}

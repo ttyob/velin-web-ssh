@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/telegram"
+	"github.com/ttyob/jeex-terminal/internal/telegram"
 )
 
 func telegramSFTPFixture(t *testing.T) *sftp.Client {

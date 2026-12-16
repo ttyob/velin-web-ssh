@@ -33,23 +33,25 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/pquerna/otp/totp"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/database"
-	"github.com/ttyob/velin-web-ssh/internal/forward"
-	"github.com/ttyob/velin-web-ssh/internal/netdial"
-	"github.com/ttyob/velin-web-ssh/internal/remotedesktop"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/sshkey"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/tailnet"
-	"github.com/ttyob/velin-web-ssh/internal/telegram"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/database"
+	"github.com/ttyob/jeex-terminal/internal/forward"
+	"github.com/ttyob/jeex-terminal/internal/netdial"
+	"github.com/ttyob/jeex-terminal/internal/remotedesktop"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sshkey"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/tailnet"
+	"github.com/ttyob/jeex-terminal/internal/telegram"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
-const cookieName = "velin_session"
-const csrfCookieName = "velin_csrf"
+const cookieName = "jeex_terminal_session"
+const csrfCookieName = "jeex_terminal_csrf"
+const legacyCookieName = "velin_session"
+const legacyCSRFCookieName = "velin_csrf"
 
 type API struct {
 	cfg               config.Config
@@ -1317,18 +1319,18 @@ func (a *API) saveHost(w http.ResponseWriter, r *http.Request) {
 		h.AuthMode = "credential"
 	case "managed_key":
 		if h.Protocol != "ssh" {
-			writeError(w, 400, "invalid_auth_mode", "Velin 专用密钥仅支持 SSH 主机")
+			writeError(w, 400, "invalid_auth_mode", "Jeex Terminal 专用密钥仅支持 SSH 主机")
 			return
 		}
 		if a.sshKeys == nil {
-			writeError(w, 500, "ssh_key_unavailable", "Velin 专用 SSH 密钥管理未初始化")
+			writeError(w, 500, "ssh_key_unavailable", "Jeex Terminal 专用 SSH 密钥管理未初始化")
 			return
 		}
 		if _, available, err := a.sshKeys.Status(); err != nil {
 			writeError(w, 500, "ssh_key_unavailable", err.Error())
 			return
 		} else if !available {
-			writeError(w, 400, "ssh_key_missing", "请先在设置中生成 Velin 专用 SSH 密钥")
+			writeError(w, 400, "ssh_key_missing", "请先在设置中生成 Jeex Terminal 专用 SSH 密钥")
 			return
 		}
 		h.CredentialID = ""
@@ -1738,7 +1740,7 @@ func (a *API) exportData(w http.ResponseWriter, r *http.Request) {
 		webServices[i].UserID = ""
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="jeex-terminal-export.json"`)
-	writeJSON(w, 200, map[string]any{"format": "velin-export", "version": 1, "exportedAt": time.Now().UTC(), "hosts": hosts, "preferences": preferences, "snippets": snippets, "webServices": webServices})
+	writeJSON(w, 200, map[string]any{"format": "jeex-terminal-export", "version": 1, "exportedAt": time.Now().UTC(), "hosts": hosts, "preferences": preferences, "snippets": snippets, "webServices": webServices})
 }
 
 type openSSHImport struct {
@@ -2138,7 +2140,7 @@ func (a *API) stats(w http.ResponseWriter, r *http.Request) {
 	if info, err := os.Stat(a.cfg.DatabasePath); err == nil {
 		dbSize = info.Size()
 	}
-	entries, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "velin-*.db.enc"))
+	entries := backupFiles(a.cfg.DataDir)
 	latestBackup := ""
 	for _, file := range entries {
 		if info, err := os.Stat(file); err == nil && (latestBackup == "" || info.ModTime().Format(time.RFC3339) > latestBackup) {
@@ -2160,9 +2162,9 @@ func (a *API) backup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_backup_key", "备份密钥至少 12 个字符且不能超过 256 个字符")
 		return
 	}
-	name := "velin-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
+	name := "jeex-terminal-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
 	path := filepath.Join(a.cfg.DataDir, name)
-	temp, err := os.CreateTemp(a.cfg.DataDir, ".velin-backup-*.db")
+	temp, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-backup-*.db")
 	if err != nil {
 		writeError(w, 500, "backup_failed", err.Error())
 		return
@@ -2196,7 +2198,7 @@ func (a *API) backup(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(raw)
 	checksum := hex.EncodeToString(sum[:])
 	_ = os.WriteFile(path+".sha256", []byte(checksum+"  "+name+"\n"), 0o600)
-	entries, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "velin-*.db.enc"))
+	entries := backupFiles(a.cfg.DataDir)
 	if len(entries) > 10 {
 		sort.Strings(entries)
 		for _, old := range entries[:len(entries)-10] {
@@ -2207,7 +2209,7 @@ func (a *API) backup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, map[string]any{"file": name, "sha256": checksum, "verified": true, "encrypted": true, "schemaVersion": 13})
 }
 func (a *API) backups(w http.ResponseWriter, r *http.Request) {
-	entries, _ := filepath.Glob(filepath.Join(a.cfg.DataDir, "velin-*.db.enc"))
+	entries := backupFiles(a.cfg.DataDir)
 	sort.Sort(sort.Reverse(sort.StringSlice(entries)))
 	out := make([]map[string]any, 0, len(entries))
 	for _, file := range entries {
@@ -2263,16 +2265,16 @@ func (a *API) metrics(w http.ResponseWriter, _ *http.Request) {
 		average = float64(nanos) / float64(total) / float64(time.Second)
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	fmt.Fprintf(w, "# TYPE velin_uptime_seconds gauge\nvelin_uptime_seconds %d\n", int(time.Since(a.started).Seconds()))
-	fmt.Fprintf(w, "# TYPE velin_http_requests_total counter\nvelin_http_requests_total %d\n", total)
-	fmt.Fprintf(w, "# TYPE velin_http_errors_total counter\nvelin_http_errors_total %d\n", a.httpErrors.Load())
-	fmt.Fprintf(w, "# TYPE velin_http_responses_total counter\nvelin_http_responses_total{class=\"2xx\"} %d\nvelin_http_responses_total{class=\"3xx\"} %d\nvelin_http_responses_total{class=\"4xx\"} %d\nvelin_http_responses_total{class=\"5xx\"} %d\n", a.http2xx.Load(), a.http3xx.Load(), a.http4xx.Load(), a.http5xx.Load())
-	fmt.Fprintf(w, "# TYPE velin_http_request_duration_seconds_average gauge\nvelin_http_request_duration_seconds_average %.6f\n", average)
-	fmt.Fprintf(w, "# TYPE velin_websockets gauge\nvelin_websockets %d\n", a.websockets.Load())
-	fmt.Fprintf(w, "# TYPE velin_websocket_connections_total counter\nvelin_websocket_connections_total %d\n", a.wsTotal.Load())
-	fmt.Fprintf(w, "# TYPE velin_terminal_sessions gauge\nvelin_terminal_sessions %d\n", a.terminals.ActiveCount())
-	fmt.Fprintf(w, "# TYPE velin_port_forwards gauge\nvelin_port_forwards %d\n", a.forwards.ActiveCount())
-	fmt.Fprintf(w, "# TYPE velin_web_proxy_sessions gauge\nvelin_web_proxy_sessions %d\n", a.webProxies.activeCount())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_uptime_seconds gauge\njeex_terminal_uptime_seconds %d\n", int(time.Since(a.started).Seconds()))
+	fmt.Fprintf(w, "# TYPE jeex_terminal_http_requests_total counter\njeex_terminal_http_requests_total %d\n", total)
+	fmt.Fprintf(w, "# TYPE jeex_terminal_http_errors_total counter\njeex_terminal_http_errors_total %d\n", a.httpErrors.Load())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_http_responses_total counter\njeex_terminal_http_responses_total{class=\"2xx\"} %d\njeex_terminal_http_responses_total{class=\"3xx\"} %d\njeex_terminal_http_responses_total{class=\"4xx\"} %d\njeex_terminal_http_responses_total{class=\"5xx\"} %d\n", a.http2xx.Load(), a.http3xx.Load(), a.http4xx.Load(), a.http5xx.Load())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_http_request_duration_seconds_average gauge\njeex_terminal_http_request_duration_seconds_average %.6f\n", average)
+	fmt.Fprintf(w, "# TYPE jeex_terminal_websockets gauge\njeex_terminal_websockets %d\n", a.websockets.Load())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_websocket_connections_total counter\njeex_terminal_websocket_connections_total %d\n", a.wsTotal.Load())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_terminal_sessions gauge\njeex_terminal_terminal_sessions %d\n", a.terminals.ActiveCount())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_port_forwards gauge\njeex_terminal_port_forwards %d\n", a.forwards.ActiveCount())
+	fmt.Fprintf(w, "# TYPE jeex_terminal_web_proxy_sessions gauge\njeex_terminal_web_proxy_sessions %d\n", a.webProxies.activeCount())
 }
 
 type terminalWSMessage struct {

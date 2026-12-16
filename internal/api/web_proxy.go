@@ -25,9 +25,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/html"
 )
@@ -37,11 +37,11 @@ const (
 	webProxyMaxTTL       = 12 * time.Hour
 	maxRewriteBody       = 8 << 20
 	maxWebProxies        = 8
-	webServiceQuery      = "__velin_web_service"
-	hostPortAccessQuery  = "__velin_access"
-	hostPortAccessCookie = "velin_host_port_"
-	pathAccessCookie     = "velin_web_service_"
-	proxyControlCookie   = "velin_web_proxy_"
+	webServiceQuery      = "__jeex_terminal_web_service"
+	hostPortAccessQuery  = "__jeex_terminal_access"
+	hostPortAccessCookie = "jeex_terminal_host_port_"
+	pathAccessCookie     = "jeex_terminal_web_service_"
+	proxyControlCookie   = "jeex_terminal_web_proxy_"
 	webPageModeHTML      = "html"
 	webPageModeVite      = "vite"
 )
@@ -644,7 +644,7 @@ func (s *webProxySession) modifyResponse(response *http.Response) error {
 	for _, raw := range setCookies {
 		if cookie, err := http.ParseSetCookie(raw); err == nil {
 			if isWebProxyControlCookie(cookie.Name) {
-				// Another Velin installation has its own cookies with these names.
+				// Another Jeex Terminal installation has its own cookies with these names.
 				// Store them under this service's namespace, never as outer control
 				// cookies. Root navigation with the query marker must receive them too.
 				cookie.Name = s.controlCookiePrefix(response.Request) + base64.RawURLEncoding.EncodeToString([]byte(cookie.Name))
@@ -837,7 +837,11 @@ func (s *webProxySession) cookieJarURL(request *http.Request) *url.URL {
 }
 
 func isWebProxyControlCookie(name string) bool {
-	return name == cookieName || name == csrfCookieName || name == httpCookieName || name == httpCSRFCookieName || strings.HasPrefix(name, cookieName+"_") || strings.HasPrefix(name, csrfCookieName+"_") || strings.HasPrefix(name, hostPortAccessCookie) || strings.HasPrefix(name, pathAccessCookie) || strings.HasPrefix(name, proxyControlCookie)
+	return name == cookieName || name == csrfCookieName || name == httpCookieName || name == httpCSRFCookieName ||
+		name == legacyCookieName || name == legacyCSRFCookieName || name == legacyHTTPCookieName || name == legacyHTTPCSRFCookieName ||
+		strings.HasPrefix(name, cookieName+"_") || strings.HasPrefix(name, csrfCookieName+"_") ||
+		strings.HasPrefix(name, legacyCookieName+"_") || strings.HasPrefix(name, legacyCSRFCookieName+"_") ||
+		strings.HasPrefix(name, hostPortAccessCookie) || strings.HasPrefix(name, pathAccessCookie) || strings.HasPrefix(name, proxyControlCookie)
 }
 
 func rewriteRequestOrigin(request *http.Request, prefix string, target *url.URL, upstreamHost string) {
@@ -1855,6 +1859,6 @@ func webProxyCSP(host, prefix string, allowSameOrigin, allowBaseURI bool) string
 		"script-src " + web + scriptExtra + "; " +
 		"style-src " + web + " 'unsafe-inline'; img-src " + web + " data: blob:; manifest-src " + web + "; " +
 		"font-src " + web + " data:; media-src " + web + " blob:; " +
-			"connect-src " + connect + "; form-action " + web + "; frame-src " + web + " blob: data:; " +
+		"connect-src " + connect + "; form-action " + web + "; frame-src " + web + " blob: data:; " +
 		"worker-src " + web + " blob:; object-src 'none'; base-uri " + baseURI
 }

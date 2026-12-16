@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 func TestSessionAgentProtocolInRealPTY(t *testing.T) {
@@ -62,7 +62,7 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 	}()
 	// A first harmless interaction ensures the interactive shell has consumed
 	// its startup files before the protocol writes begin.
-	warmupMarker := "__VELIN_AGENT_WARMUP_" + randomProtocolHex(t, 12) + "__"
+	warmupMarker := "__JEEX_AGENT_WARMUP_" + randomProtocolHex(t, 12) + "__"
 	if _, err = terminalFile.Write([]byte("printf '" + warmupMarker + "\\n'\r")); err != nil {
 		t.Fatal(err)
 	}
@@ -71,13 +71,13 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 	run := func(line string, wantCode int) string {
 		t.Helper()
 		token := randomProtocolHex(t, 24)
-		marker := "VELIN_AGENT_" + token
+		marker := "JEEX_AGENT_" + token
 		begin, end := "__"+marker+"_BEGIN__", "__"+marker+"_END__"
-		path := filepath.Join(protocolDirectory, ".velin-agent-"+token+".sh")
+		path := filepath.Join(protocolDirectory, ".jeex-terminal-agent-"+token+".sh")
 		formattedOutput := fmt.Sprintf("%s:%%s\n; printf '__%s_DONE__\\n'", end, marker)
-		source := fmt.Sprintf("source %s; __velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status; rm -f -- %s", shellQuote(path), shellQuote(formattedOutput), shellQuote(path))
+		source := fmt.Sprintf("source %s; __jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status; rm -f -- %s", shellQuote(path), shellQuote(formattedOutput), shellQuote(path))
 		redactorSource := "source " + shellQuote(path)
-		script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__velin_agent_status=$?; printf %s \"$__velin_agent_status\"; unset __velin_agent_status", marker, line, shellQuote(formattedOutput))
+		script := fmt.Sprintf("printf '__%s_BEGIN__\\n'; %s\n__jeex_terminal_agent_status=$?; printf %s \"$__jeex_terminal_agent_status\"; unset __jeex_terminal_agent_status", marker, line, shellQuote(formattedOutput))
 		data := base64.StdEncoding.EncodeToString([]byte(script))
 		upload := fmt.Sprintf("printf %%s %s | base64 -d > %s", shellQuote(data), shellQuote(path))
 		wantScript := []byte(script)
@@ -107,11 +107,11 @@ func TestSessionAgentProtocolInRealPTY(t *testing.T) {
 		return visible.String()
 	}
 
-	first := run("cd "+shellQuote(directory)+"; export VELIN_AGENT_VALUE=kept; pwd", 0)
+	first := run("cd "+shellQuote(directory)+"; export JEEX_AGENT_VALUE=kept; pwd", 0)
 	if !strings.Contains(first, directory) {
 		t.Fatalf("first command lost cwd: %q", first)
 	}
-	second := run(`printf 'cwd=%s env=%s\n' "$PWD" "$VELIN_AGENT_VALUE"`, 0)
+	second := run(`printf 'cwd=%s env=%s\n' "$PWD" "$JEEX_AGENT_VALUE"`, 0)
 	if !strings.Contains(second, "cwd="+directory+" env=kept") {
 		t.Fatalf("state was lost: %q", second)
 	}

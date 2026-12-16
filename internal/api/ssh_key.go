@@ -10,7 +10,7 @@ type sshKeyResponse struct {
 
 func (a *API) sshKeyStatus(w http.ResponseWriter, _ *http.Request) {
 	if a.sshKeys == nil {
-		writeError(w, http.StatusInternalServerError, "ssh_key_unavailable", "Velin 专用 SSH 密钥管理未初始化")
+		writeError(w, http.StatusInternalServerError, "ssh_key_unavailable", "Jeex Terminal 专用 SSH 密钥管理未初始化")
 		return
 	}
 	publicKey, available, err := a.sshKeys.Status()
@@ -23,7 +23,7 @@ func (a *API) sshKeyStatus(w http.ResponseWriter, _ *http.Request) {
 
 func (a *API) generateSSHKey(w http.ResponseWriter, _ *http.Request) {
 	if a.sshKeys == nil {
-		writeError(w, http.StatusInternalServerError, "ssh_key_unavailable", "Velin 专用 SSH 密钥管理未初始化")
+		writeError(w, http.StatusInternalServerError, "ssh_key_unavailable", "Jeex Terminal 专用 SSH 密钥管理未初始化")
 		return
 	}
 	publicKey, err := a.sshKeys.Generate()

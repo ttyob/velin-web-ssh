@@ -1239,10 +1239,10 @@ try {
       await read()
       assert.equal(await page.evaluate(() => window.testTerminal.modes.bracketedPasteMode), true,
         'the real line editor must advertise bracketed paste through tmux')
-      assert.equal((await relay(() => page.keyboard.type('printf first > "$VELIN_MULTILINE_RESULT"'))).submitted, false)
+      assert.equal((await relay(() => page.keyboard.type('printf first > "$JEEX_MULTILINE_RESULT"'))).submitted, false)
       assert.equal((await relay(() => page.keyboard.press('Control+Enter'))).submitted, false,
         'Ctrl+Enter executed a complete command instead of inserting a newline')
-      assert.equal((await relay(() => page.keyboard.type('printf second >> "$VELIN_MULTILINE_RESULT"'))).submitted, false)
+      assert.equal((await relay(() => page.keyboard.type('printf second >> "$JEEX_MULTILINE_RESULT"'))).submitted, false)
       const result = await relay(() => page.keyboard.press('Enter'))
       assert.equal(result.submitted, true)
       assert.equal(result.result, 'firstsecond', 'ordinary Enter must submit the retained multiline input')

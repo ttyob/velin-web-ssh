@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/database"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/database"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestDatabaseWorkspaceDefaultBuildStatus(t *testing.T) {

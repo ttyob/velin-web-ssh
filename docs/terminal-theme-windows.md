@@ -51,7 +51,7 @@ Docker Web 已更新到镜像 `sha256:96865465288c77932dffdca316b1cb6310f613dc1f
 
 最终 Docker Web 镜像为 `sha256:0b54fd6afa8c418ae0ce9a78fe8c890b32e6976dcc5289c48ac9bb9befa521eb`，容器 healthy，在线入口资源与构建一致，guacd 未重建。更新前工作流仍为 blocked，没有重试任务。
 
-Windows 单文件修复版：`artifacts/windows-v0.3.48/velin-web-ssh-windows-gui-amd64-v0.3.48-theme-fix.exe`，版本 `v0.3.48+theme.20261030`，38.86 MiB，SHA-256 `c928f50c896c958614f7a5ca2a7d61ff559c0074abc032dc2ead4a9c65d6c4ad`。已验证 PE 为 x64 Windows GUI，内嵌本次前端与 tmux 默认色修复；没有打入应用数据或实际环境配置。此处是交叉编译与 Chromium/tmux 回归，未进行原生 Win11 实机运行。
+Windows 单文件修复版：`artifacts/windows-v0.3.48/jeex-terminal-windows-gui-amd64-v0.3.48-theme-fix.exe`，版本 `v0.3.48+theme.20261030`，38.86 MiB，SHA-256 `c928f50c896c958614f7a5ca2a7d61ff559c0074abc032dc2ead4a9c65d6c4ad`。已验证 PE 为 x64 Windows GUI，内嵌本次前端与 tmux 默认色修复；没有打入应用数据或实际环境配置。此处是交叉编译与 Chromium/tmux 回归，未进行原生 Win11 实机运行。
 
 ## 扩展灰阶适配
 
@@ -65,7 +65,7 @@ Windows 单文件修复版：`artifacts/windows-v0.3.48/velin-web-ssh-windows-gu
 
 灰阶修复已部署到 Docker Web，镜像 `sha256:f1af43599abaee818f0e4d6f0ea492cc8ac37ec7b05014aadbfa4caa4ca512bd`，容器 healthy，readiness 为 ok。逐一核对了线上 53 个 HTML/JS/CSS 文件，与本地构建完全一致。部署前唯一工作流仍为 blocked，没有运行中的任务；guacd 保持原镜像和启动时间。
 
-对应 Windows 单文件为 `artifacts/windows-v0.3.48/velin-web-ssh-windows-gui-amd64-v0.3.48-theme-grayscale-fix.exe`，版本 `v0.3.48+gray.20261030`，38.86 MiB，SHA-256 `5e82c530470687093ea0bddc9b52432c0de07092d542b6b04f679a11ec7500f3`。已验证 x64 Windows GUI 子系统和全部 53 个内嵌前端资源，包含前一修复版的 tmux 默认色、即时重绘及 forced-colors 修复；尚未进行 Win11 实机验证。
+对应 Windows 单文件为 `artifacts/windows-v0.3.48/jeex-terminal-windows-gui-amd64-v0.3.48-theme-grayscale-fix.exe`，版本 `v0.3.48+gray.20261030`，38.86 MiB，SHA-256 `5e82c530470687093ea0bddc9b52432c0de07092d542b6b04f679a11ec7500f3`。已验证 x64 Windows GUI 子系统和全部 53 个内嵌前端资源，包含前一修复版的 tmux 默认色、即时重绘及 forced-colors 修复；尚未进行 Win11 实机验证。
 
 ## Windows 字体过细和锯齿适配
 

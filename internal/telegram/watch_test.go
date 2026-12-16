@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 )
 
 func TestWatchMaintainsOneMessagePerActivity(t *testing.T) {

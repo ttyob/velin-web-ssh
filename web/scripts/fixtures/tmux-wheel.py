@@ -86,7 +86,7 @@ def tmux(*args):
 
 try:
     tmux("-f", "/dev/null", "new-session", "-d", "-s", "test", "-x", "80", "-y", "24",
-         "exec " + shlex.join(["env", "VELIN_MULTILINE_RESULT=" + result_path, "python3", os.path.abspath(__file__), "--pane", mode]))
+         "exec " + shlex.join(["env", "JEEX_MULTILINE_RESULT=" + result_path, "python3", os.path.abspath(__file__), "--pane", mode]))
     tmux("set-option", "-t", "test", "status", "off")
     pid, master = pty.fork()
     if pid == 0:

@@ -140,7 +140,7 @@ async function saveFile() {
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
           "If-Match": `"${version.value}"`,
-          ...(allowEmpty ? { "X-Velin-Allow-Empty": "true" } : {}),
+          ...(allowEmpty ? { "X-Jeex Terminal-Allow-Empty": "true" } : {}),
         },
         body: new Blob([content], { type: "text/plain; charset=utf-8" }),
       },

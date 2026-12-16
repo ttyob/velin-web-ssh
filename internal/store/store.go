@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/security"
 	_ "modernc.org/sqlite"
 )
 

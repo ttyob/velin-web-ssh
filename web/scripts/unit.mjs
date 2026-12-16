@@ -42,6 +42,17 @@ assert.equal(tailnetPairingURL.searchParams.get('url'), 'http://jeexgs.tail16313
 assert.equal(tailnetPairingURL.searchParams.get('tailnet'), '1')
 assert.equal(buildTailnetPairingURL({ enabled: true, state: 'NoState', hostname: 'jeexgs', magicDnsSuffix: 'tail16313d.ts.net', ingressAddress: ':8377' }), '')
 
+const { tailnetRouteLabel, tailnetRouteTone, tailnetPeerDetail, relativeTailnetTime, formatBytes } = await loadModule(new URL('../src/tailnetStatus.ts', import.meta.url))
+const directPeer = { name: 'phone', online: true, active: true, route: 'direct', os: 'android', ips: ['100.64.0.2'], user: 'alice@example.com' }
+assert.equal(tailnetRouteLabel(directPeer), '直连')
+assert.equal(tailnetRouteTone(directPeer), 'direct')
+assert.equal(tailnetPeerDetail(directPeer), 'android · 100.64.0.2 · alice@example.com')
+assert.equal(tailnetPeerDetail({ ...directPeer, txBytes: 2048, rxBytes: 1024 }), 'android · 100.64.0.2 · alice@example.com · ↑ 2.0 KiB · ↓ 1.0 KiB')
+assert.equal(formatBytes(0), '0 B')
+assert.equal(tailnetRouteLabel({ ...directPeer, route: 'derp', relay: 'hkg' }), 'DERP 中转 · hkg')
+assert.equal(tailnetRouteTone({ ...directPeer, route: 'peer-relay' }), 'relay')
+assert.equal(relativeTailnetTime('2026-12-15T12:00:00Z', Date.parse('2026-12-15T12:02:00Z')), '2 分钟前')
+
 const { gitAIContentMaxBytes, truncateGitAIContent } = await loadModule(new URL('../src/gitAI.ts', import.meta.url))
 assert.equal(truncateGitAIContent('short diff'), 'short diff')
 const longGitAIContent = truncateGitAIContent('中文改动\n'.repeat(30000))

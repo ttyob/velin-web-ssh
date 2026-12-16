@@ -56,7 +56,7 @@ func (m *Module) listHosts(ctx context.Context, token Token) ([]Host, error) {
 }
 
 type readArgs struct {
-	SessionID   string  `json:"sessionID" jsonschema:"ID returned by velin_list_sessions"`
+	SessionID   string  `json:"sessionID" jsonschema:"ID returned by jeex_list_sessions"`
 	MaxLines    int     `json:"maxLines,omitempty" jsonschema:"Recent terminal lines, default 200, maximum 1000"`
 	Cursor      *Cursor `json:"cursor,omitempty" jsonschema:"Cursor from the previous read, used to detect new output"`
 	WaitSeconds int     `json:"waitSeconds,omitempty" jsonschema:"Wait up to 20 seconds for output after cursor; this does not limit the remote task"`

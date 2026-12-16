@@ -124,4 +124,4 @@ npm run test:session-bridge
 npm run build
 ```
 
-开发构建位于 `artifacts/session-bridge/velin`、`build/bin/velin-session-bridge-dev.exe`；界面截图位于 `artifacts/session-bridge/`。当前生产 Docker 未重启或替换，现有会话继续由原服务维护。使用新接口需要部署新服务版本。
+开发构建位于 `artifacts/session-bridge/velin`、`build/bin/jeex-terminal-session-bridge-dev.exe`；界面截图位于 `artifacts/session-bridge/`。当前生产 Docker 未重启或替换，现有会话继续由原服务维护。使用新接口需要部署新服务版本。

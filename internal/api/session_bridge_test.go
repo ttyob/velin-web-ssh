@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
-	"github.com/ttyob/velin-web-ssh/internal/store"
-	"github.com/ttyob/velin-web-ssh/internal/terminal"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/terminal"
 )
 
 func TestSessionBridgeRoutingAndBrowserProtection(t *testing.T) {
@@ -90,7 +90,7 @@ func TestSessionBridgeRoutingAndBrowserProtection(t *testing.T) {
 	}
 	initialize := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"api-test","version":"1"}}}`
 	res = request("POST", sessionbridge.Endpoint, initialize, created.Secret, false, false)
-	if res.Code != 200 || !strings.Contains(res.Body.String(), "velin-sessions") {
+	if res.Code != 200 || !strings.Contains(res.Body.String(), "jeex-terminal-sessions") {
 		t.Fatal("MCP requires browser CSRF", res.Code, res.Body.String())
 	}
 	if res = request("POST", sessionbridge.Endpoint, initialize, "invalid", false, false); res.Code != 401 {

@@ -15,9 +15,9 @@ import (
 )
 
 func TestPostgresCatalogIntegration(t *testing.T) {
-	dsn := os.Getenv("VELIN_TEST_POSTGRES_DSN")
+	dsn := os.Getenv("JEEX_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("VELIN_TEST_POSTGRES_DSN is not set")
+		t.Skip("JEEX_TEST_POSTGRES_DSN is not set")
 	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {

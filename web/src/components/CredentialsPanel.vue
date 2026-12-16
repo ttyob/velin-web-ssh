@@ -46,7 +46,7 @@ async function generateSSHKey() {
       body: json({}),
     });
     resultOpen.value = true;
-    ElMessage.success("Velin 专用 SSH 密钥已生成并保存");
+    ElMessage.success("Jeex Terminal 专用 SSH 密钥已生成并保存");
   } catch (error) {
     keyError.value = error instanceof Error ? error.message : "生成专用 SSH 密钥失败";
     ElMessage.error(keyError.value);
@@ -69,7 +69,7 @@ function downloadPublicKey() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = "velin-web-ssh.pub";
+  link.download = "jeex-terminal.pub";
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -101,8 +101,8 @@ onMounted(loadSSHKey);
   <section class="ssh-key-settings">
     <div class="ssh-key-settings-heading">
       <div>
-        <strong><KeyRound :size="16" /> Velin 专用 SSH 密钥</strong>
-        <small>供主机认证中的「免密」选项使用；私钥保存在 Velin 项目数据目录，不会下载到浏览器。</small>
+        <strong><KeyRound :size="16" /> Jeex Terminal 专用 SSH 密钥</strong>
+        <small>供主机认证中的「免密」选项使用；私钥保存在 Jeex Terminal 项目数据目录，不会下载到浏览器。</small>
       </div>
       <div class="credential-actions">
         <el-button
@@ -160,7 +160,7 @@ onMounted(loadSSHKey);
   >
     <div class="ssh-key-result">
       <p>
-        私钥保存在 <code>{{ keyInfo.location }}</code>，文件权限仅允许 Velin 服务账户读取。将公钥安装到目标主机后，在主机认证方式中选择「免密（Velin 专用密钥）」即可连接。
+        私钥保存在 <code>{{ keyInfo.location }}</code>，文件权限仅允许 Jeex Terminal 服务账户读取。将公钥安装到目标主机后，在主机认证方式中选择「免密（Jeex Terminal 专用密钥）」即可连接。
       </p>
       <section class="ssh-key-block">
         <header>

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/config"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/config"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func TestSaveWebServiceAcceptsOnlyOwnedSSHHostsWithSavedAuthentication(t *testing.T) {
@@ -81,7 +81,7 @@ func TestSaveWebServiceAcceptsOnlyOwnedSSHHostsWithSavedAuthentication(t *testin
 
 func TestValidateWebProxyInput(t *testing.T) {
 	// Shared mobile fixture: cookie names use raw URL base64, not hexadecimal.
-	if actual := webServiceAccessCookieName("proxy"); actual != "velin_web_service_EkGTbU3TqtaP" {
+	if actual := webServiceAccessCookieName("proxy"); actual != "jeex_terminal_web_service_EkGTbU3TqtaP" {
 		t.Fatalf("mobile access-cookie contract changed: %q", actual)
 	}
 	valid, host, err := validateWebProxyInput(webProxyInput{HostID: "ssh-host", TargetURL: "https://192.168.1.1:8443/admin"})
@@ -205,7 +205,7 @@ func TestRewriteHTMLKeepsMetaRefreshInsideStableService(t *testing.T) {
 	prefix := "/web-service-proxy/openwrt"
 	body := string(rewriteHTMLAtPath([]byte(`<html><head><meta http-equiv="refresh" content="0; URL=cgi-bin/luci/"></head></html>`), prefix, target, "/"))
 
-	if !strings.Contains(body, `content="0; url=/cgi-bin/luci/?__velin_web_service=openwrt"`) {
+	if !strings.Contains(body, `content="0; url=/cgi-bin/luci/?__jeex_terminal_web_service=openwrt"`) {
 		t.Fatalf("meta refresh escaped stable service: %s", body)
 	}
 }
@@ -260,7 +260,7 @@ func TestRewriteStableWebServiceNavigation(t *testing.T) {
 	target, _ := url.Parse("http://router.internal")
 	prefix := "/web-service-proxy/service-id"
 	body := string(rewriteHTML([]byte(`<html><head><link rel="stylesheet" href="/web-service-proxy/assets/app.css"><script src="/web-service-proxy/assets/app.js"></script></head><body><a href="/admin">Admin</a><img src="/logo.png"></body></html>`), prefix, target))
-	if !strings.Contains(body, `href="/admin?__velin_web_service=service-id"`) {
+	if !strings.Contains(body, `href="/admin?__jeex_terminal_web_service=service-id"`) {
 		t.Fatalf("ordinary navigation link did not use parameter mode: %s", body)
 	}
 	if !strings.Contains(body, `src="/web-service-proxy/service-id/logo.png"`) {
@@ -274,11 +274,11 @@ func TestRewriteStableWebServiceNavigation(t *testing.T) {
 			t.Fatalf("reserved proxy-like resource path missing %q: %s", expected, body)
 		}
 	}
-	if actual := rewriteBrowserRouteURL("/admin?tab=users", prefix, target); actual != "/admin?__velin_web_service=service-id&tab=users" {
+	if actual := rewriteBrowserRouteURL("/admin?tab=users", prefix, target); actual != "/admin?__jeex_terminal_web_service=service-id&tab=users" {
 		t.Fatalf("browser route=%q", actual)
 	}
 	viteBody := string(rewriteHTMLAtPathMode([]byte(`<html><head></head><body><a href="/admin">Admin</a></body></html>`), prefix, target, "/", true))
-	if !strings.Contains(viteBody, `href="/admin?__velin_web_service=service-id"`) {
+	if !strings.Contains(viteBody, `href="/admin?__jeex_terminal_web_service=service-id"`) {
 		t.Fatalf("Vite navigation did not use its browser route: %s", viteBody)
 	}
 }
@@ -591,7 +591,7 @@ func TestPathProxyDisablesConditionalUpstreamCache(t *testing.T) {
 }
 
 func TestProxyCookieIsolation(t *testing.T) {
-	request := &http.Request{Header: http.Header{"Cookie": {"velin_session=secret; csrf=upstream"}}}
+	request := &http.Request{Header: http.Header{"Cookie": {"jeex_terminal_session=secret; csrf=upstream"}}}
 	if actual := upstreamCookies(request); actual != "csrf=upstream" {
 		t.Fatalf("upstream cookies=%q", actual)
 	}
@@ -615,14 +615,14 @@ func TestProxyCookieJarRestoresCookiesForRootNavigation(t *testing.T) {
 	session := &webProxySession{routePrefix: "/web-service-proxy/service-id", target: target, upstream: target.Host}
 	upstreamRequest, _ := http.NewRequest(http.MethodGet, "http://music.internal/login", nil)
 	upstreamRequest.Header.Set("X-Forwarded-Proto", "https")
-	session.captureUpstreamCookies(upstreamRequest, []string{"VELIN_SID=session-value; Path=/; Secure; HttpOnly"})
+	session.captureUpstreamCookies(upstreamRequest, []string{"JEEX_SID=session-value; Path=/; Secure; HttpOnly"})
 	request, _ := http.NewRequest(http.MethodGet, "http://music.internal/", nil)
 	request.Header.Set("X-Forwarded-Proto", "https")
-	if actual := session.upstreamCookieHeader(request); actual != "VELIN_SID=session-value" {
+	if actual := session.upstreamCookieHeader(request); actual != "JEEX_SID=session-value" {
 		t.Fatalf("restored upstream cookie=%q", actual)
 	}
-	request.Header.Set("Cookie", "VELIN_SID=new-value")
-	if actual := session.upstreamCookieHeader(request); actual != "VELIN_SID=session-value" {
+	request.Header.Set("Cookie", "JEEX_SID=new-value")
+	if actual := session.upstreamCookieHeader(request); actual != "JEEX_SID=session-value" {
 		t.Fatalf("proxy cookie jar should override browser path cookies=%q", actual)
 	}
 }
@@ -738,7 +738,7 @@ func TestServiceIDFromReferer(t *testing.T) {
 	if actual := serviceIDFromReferer(request); actual != "service-id" {
 		t.Fatalf("service id from proxy referer=%q", actual)
 	}
-	request.Header.Set("Referer", "https://velin.example/?__velin_web_service=service-id")
+	request.Header.Set("Referer", "https://velin.example/?__jeex_terminal_web_service=service-id")
 	if actual := serviceIDFromReferer(request); actual != "service-id" {
 		t.Fatalf("service id from marked referer=%q", actual)
 	}
@@ -810,8 +810,8 @@ func TestProxyControlCookiesAreServiceAndBrowserScoped(t *testing.T) {
 	target, _ := url.Parse("http://velin.internal:8377")
 	first := &webProxySession{serviceID: "first", userID: "owner", routePrefix: stableWebProxyPrefix("first"), target: target, upstream: target.Host}
 	second := &webProxySession{serviceID: "second", userID: "owner", routePrefix: stableWebProxyPrefix("second"), target: target, upstream: target.Host}
-	request := httptest.NewRequest(http.MethodGet, "https://public.example/login?__velin_web_service=first", nil)
-	response := &http.Response{Header: http.Header{"Set-Cookie": {"velin_csrf_http=inner-token; Path=/; SameSite=Strict", "velin_session_http=inner-session; Path=/; HttpOnly"}}, Body: io.NopCloser(strings.NewReader("")), Request: request}
+	request := httptest.NewRequest(http.MethodGet, "https://public.example/login?__jeex_terminal_web_service=first", nil)
+	response := &http.Response{Header: http.Header{"Set-Cookie": {"jeex_terminal_csrf_http=inner-token; Path=/; SameSite=Strict", "jeex_terminal_session_http=inner-session; Path=/; HttpOnly"}}, Body: io.NopCloser(strings.NewReader("")), Request: request}
 	if err := first.modifyResponse(response); err != nil {
 		t.Fatal(err)
 	}
@@ -823,7 +823,7 @@ func TestProxyControlCookiesAreServiceAndBrowserScoped(t *testing.T) {
 	}
 	request.AddCookie(&http.Cookie{Name: httpCookieName, Value: "outer-session"})
 	request.AddCookie(&http.Cookie{Name: httpCSRFCookieName, Value: "outer-csrf"})
-	if got := first.upstreamCookieHeader(request); got != "velin_csrf_http=inner-token; velin_session_http=inner-session" {
+	if got := first.upstreamCookieHeader(request); got != "jeex_terminal_csrf_http=inner-token; jeex_terminal_session_http=inner-session" {
 		t.Fatalf("inner cookies were not restored, or outer cookies leaked: %q", got)
 	}
 	if got := second.upstreamCookieHeader(request); got != "" {
@@ -930,7 +930,7 @@ func TestVelinLoginThroughSavedWebProxy(t *testing.T) {
 		}
 	}
 	// A root URL with the marker must also carry only the selected inner session.
-	if got := request(http.MethodGet, "/api/auth/me?__velin_web_service=first", "", "", http.StatusOK)["username"]; got != "inner-a" {
+	if got := request(http.MethodGet, "/api/auth/me?__jeex_terminal_web_service=first", "", "", http.StatusOK)["username"]; got != "inner-a" {
 		t.Fatal("marked root navigation lost the inner session")
 	}
 	request(http.MethodPost, stableWebProxyPrefix("first")+"/api/auth/logout", "{}", firstCSRF, http.StatusOK)
@@ -1030,7 +1030,7 @@ func TestPathAccessIsReusableAndServiceScoped(t *testing.T) {
 }
 
 func TestUpstreamCookiesRemoveVelinSecurityCookies(t *testing.T) {
-	request := &http.Request{Header: http.Header{"Cookie": {"velin_session=secret; velin_csrf=token; velin_session_http=secret; velin_session_abcd=secret; velin_session_http_abcd=secret; velin_csrf_http=token; velin_csrf_abcd=token; velin_csrf_http_abcd=token; velin_host_port_abcd=ticket; velin_web_service_abcd=ticket; upstream=value"}}}
+	request := &http.Request{Header: http.Header{"Cookie": {"jeex_terminal_session=secret; jeex_terminal_csrf=token; jeex_terminal_session_http=secret; jeex_terminal_session_abcd=secret; jeex_terminal_session_http_abcd=secret; jeex_terminal_csrf_http=token; jeex_terminal_csrf_abcd=token; jeex_terminal_csrf_http_abcd=token; jeex_terminal_host_port_abcd=ticket; jeex_terminal_web_service_abcd=ticket; upstream=value"}}}
 	if actual := upstreamCookies(request); actual != "upstream=value" {
 		t.Fatalf("upstream cookies=%q", actual)
 	}

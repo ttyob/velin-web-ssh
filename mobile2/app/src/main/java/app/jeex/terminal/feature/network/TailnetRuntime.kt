@@ -7,6 +7,25 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.net.URI
+
+@Serializable
+data class NativeTailnetPeer(
+    val id: String = "",
+    val name: String = "",
+    val hostName: String = "",
+    val dnsName: String = "",
+    val os: String = "",
+    val ips: List<String> = emptyList(),
+    val online: Boolean = false,
+    val active: Boolean = false,
+    val route: String = "",
+    val directAddress: String = "",
+    val relay: String = "",
+    val peerRelay: String = "",
+    val lastSeen: String = "",
+    val lastHandshake: String = "",
+)
 
 @Serializable
 internal data class NativeTailnetStatus(
@@ -15,6 +34,7 @@ internal data class NativeTailnetStatus(
     val ips: List<String> = emptyList(),
     val health: List<String> = emptyList(),
     val error: String = "",
+    val peers: List<NativeTailnetPeer> = emptyList(),
 )
 
 data class TailnetUiState(
@@ -26,6 +46,9 @@ data class TailnetUiState(
     val proxyAddress: String = "",
     val error: String = "",
     val serverId: String = "",
+    val peers: List<NativeTailnetPeer> = emptyList(),
+    val targetPeer: NativeTailnetPeer? = null,
+    val targetRoute: String = "",
 )
 
 internal object TailnetRuntime {
@@ -81,7 +104,14 @@ internal object TailnetRuntime {
         )
     }
 
-    internal fun update(status: NativeTailnetStatus, running: Boolean, proxyAddress: String, serverId: String) {
+    internal fun update(
+        status: NativeTailnetStatus,
+        running: Boolean,
+        proxyAddress: String,
+        serverId: String,
+        serverUrl: String,
+    ) {
+        val target = matchingPeer(status.peers, serverUrl)
         mutableState.value = TailnetUiState(
             running = running,
             connected = status.state.equals("Running", ignoreCase = true),
@@ -91,6 +121,9 @@ internal object TailnetRuntime {
             proxyAddress = proxyAddress,
             error = status.error,
             serverId = serverId,
+            peers = status.peers,
+            targetPeer = target,
+            targetRoute = target?.route.orEmpty(),
         )
     }
 
@@ -112,4 +145,29 @@ internal object TailnetRuntime {
     internal fun parseStatus(raw: String): NativeTailnetStatus =
         runCatching { json.decodeFromString<NativeTailnetStatus>(raw) }
             .getOrElse { NativeTailnetStatus(state = "Error", error = it.message.orEmpty()) }
+}
+
+internal fun matchingPeer(peers: List<NativeTailnetPeer>, serverUrl: String): NativeTailnetPeer? {
+    val host = runCatching { URI(serverUrl).host }
+        .getOrNull()
+        ?.trim()
+        ?.trimEnd('.')
+        ?.lowercase()
+        ?.takeIf { it.isNotBlank() }
+        ?: return null
+    return peers.firstOrNull { peer ->
+        peer.dnsName.trimEnd('.').equals(host, ignoreCase = true) ||
+            peer.hostName.equals(host, ignoreCase = true) ||
+            peer.ips.any { it.equals(host, ignoreCase = true) }
+    }
+}
+
+internal fun NativeTailnetPeer.routeLabel(): String = when (route) {
+    "direct" -> "直连"
+    "derp" -> relay.takeIf { it.isNotBlank() }?.let { "DERP 中转 · $it" } ?: "DERP 中转"
+    "peer-relay" -> "节点中转"
+    "waiting" -> "正在建链"
+    "idle" -> "已联机 · 空闲"
+    "offline" -> "离线"
+    else -> "已联机"
 }

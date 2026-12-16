@@ -135,7 +135,7 @@ internal fun ServerUpdatePage(api: JeexApi, serverUrl: String) {
                 Button(onClick = { confirm = true }, enabled = state.canStart, modifier = Modifier.weight(1f)) { Text("一键更新") }
             }
         }
-        info?.releaseURL?.takeIf { it.startsWith("https://github.com/ttyob/velin-web-ssh/releases/") }?.let { releaseUrl ->
+        info?.releaseURL?.takeIf { it.startsWith("https://github.com/ttyob/jeex-terminal/releases/") }?.let { releaseUrl ->
             TextButton(onClick = {
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl))) }
                     .onFailure { Toast.makeText(context, "无法打开发布页面", Toast.LENGTH_SHORT).show() }

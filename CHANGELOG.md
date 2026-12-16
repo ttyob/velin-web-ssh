@@ -1,8 +1,19 @@
 # 更新日志与发布说明
 
-本文档记录 Jeex Terminal 各版本的主要功能演进、修复内容与升级提示。完整安装包与校验文件请前往 [GitHub Releases](https://github.com/ttyob/velin-web-ssh/releases)。
+本文档记录 Jeex Terminal 各版本的主要功能演进、修复内容与升级提示。完整安装包与校验文件请前往 [GitHub Releases](https://github.com/ttyob/jeex-terminal/releases)。
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
+
+## v0.4.2
+
+- 项目名称全面统一为 **Jeex Terminal**：Go module、仓库链接、Docker 镜像、Compose 服务、容器、可执行文件、Windows/Android 更新地址、fnOS 包、构建命令、截图资源和用户可见文案均切换到 `jeex-terminal` 标识。
+- 改名升级保持兼容：服务端支持旧 `VELIN_*` 环境变量、旧安装目录、旧数据库、旧备份、旧登录 Cookie 和旧 `.velin/pipeline.json`；新配置统一使用 `JEEX_*`、`jeex.db`、新 Cookie 与 `.jeex/pipeline.json`。旧 tmux 会话记录仍按保存的远端 socket 继续恢复。
+- 服务端「设置 → 组网」新增当前 Tailnet 成员列表，展示成员名称、系统、IP、在线状态、直连地址、DERP 或节点中转、最后握手/在线时间及收发流量；页面停留时每 5 秒刷新。
+## Android v0.4.24
+
+- Android 客户端根据当前服务器域名或 IP 匹配目标节点，在主界面连接状态条和 Tailscale 常驻通知中显示“直连”“DERP 中转 · 区域”“节点中转”“正在建链”“已联机 · 空闲”或“离线”。状态数据同时兼容官方 Tailscale 与 Headscale。
+
+- 新增 Tailscale 当前通道状态展示，并在服务器管理中显示当前目标节点的连接路径。
 
 ## Android v0.4.23
 
@@ -130,7 +141,7 @@
 - **共用终端**：选择只关联显示记录，消息仍发送到当前终端；没有记录时可先发送首条消息。终端内执行 `/new` 后，需要通过“更换记录”重新选择。
 - **列表与历史传输**：修复远程命令只保留最后 4 KiB 导致候选列表 JSON 被截断的问题，补充分页、进程隔离、重启和 SSH 大响应回归测试。
 - **Web Agent**：增加“每次询问 / 危险询问 / 全部允许”命令权限选项并保存偏好；保留命令说明与流式回复，完善请求超时处理，以及历史消息清理、合并和长内容截断。
-- Docker：`ghcr.io/ttyob/velin-web-ssh:v0.3.96`（amd64 / arm64）；Windows：`velin-web-ssh-windows-gui-amd64-v0.3.96.exe`。
+- Docker：`ghcr.io/ttyob/jeex-terminal:v0.3.96`（amd64 / arm64）；Windows：`jeex-terminal-windows-gui-amd64-v0.3.96.exe`。
 - Android：`android-v0.4.1`，正式签名安装包 `jeex-terminal-0.4.1-release.apk`，附校验文件；Codex 记录选择功能需要同时更新服务端和客户端。
 
 ## v0.3.95 / Android v0.4.0
@@ -140,7 +151,7 @@
 - 恢复原 AI 对话排版、历史读取、模型展示和本地终端入口。
 - 修复网页代理透传上游 `X-Frame-Options` 导致嵌入页面被拒绝的问题，并补充回归测试。
 - 使用新版本号发布，支持从服务端 v0.3.94 / Android v0.3.99 正常升级；Android 沿用正式签名，无需卸载正式版或清理数据。
-- Docker：`ghcr.io/ttyob/velin-web-ssh:v0.3.95`（amd64 / arm64）；Windows：`velin-web-ssh-windows-gui-amd64-v0.3.95.exe`。
+- Docker：`ghcr.io/ttyob/jeex-terminal:v0.3.95`（amd64 / arm64）；Windows：`jeex-terminal-windows-gui-amd64-v0.3.95.exe`。
 - Android 独立发布：`android-v0.4.0`，安装包 `jeex-terminal-0.4.0-release.apk`，附校验文件。
 
 ## v0.3.91 / Android v0.3.96
@@ -155,8 +166,8 @@
 
 #### 下载与升级说明
 
-- Docker：`ghcr.io/ttyob/velin-web-ssh:v0.3.91`，提供 `linux/amd64` / `linux/arm64`。
-- Windows x64：`velin-web-ssh-windows-gui-amd64-v0.3.91.exe`，附 `checksums.txt`。
+- Docker：`ghcr.io/ttyob/jeex-terminal:v0.3.91`，提供 `linux/amd64` / `linux/arm64`。
+- Windows x64：`jeex-terminal-windows-gui-amd64-v0.3.91.exe`，附 `checksums.txt`。
 - Windows 本地终端要求 Windows 10 1809 / Server 2019 或更新系统；本地文件管理、主机监控和 AI 会话发现尚未接入。
 - Android 独立发布；本次配套版本为 `android-v0.3.96`。
 
@@ -192,8 +203,8 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.90`（`linux/amd64` / `linux/arm64`）。
-- **Windows x64**：`velin-web-ssh-windows-gui-amd64-v0.3.90.exe`，附 `checksums.txt`。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.90`（`linux/amd64` / `linux/arm64`）。
+- **Windows x64**：`jeex-terminal-windows-gui-amd64-v0.3.90.exe`，附 `checksums.txt`。
 - 启动时自动创建队列表；后台投递需要远端 AI CLI 正常运行、终端连接可用，断线时等待会话恢复。
 - Android 客户端按独立 `android-v*` 通道发布。
 
@@ -209,8 +220,8 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.89`（`linux/amd64` / `linux/arm64`）。
-- **Windows x64**：`velin-web-ssh-windows-gui-amd64-v0.3.89.exe`，附 `checksums.txt`。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.89`（`linux/amd64` / `linux/arm64`）。
+- **Windows x64**：`jeex-terminal-windows-gui-amd64-v0.3.89.exe`，附 `checksums.txt`。
 - **Android**：独立通道 `android-v0.3.88`，安装包为 `jeex-terminal-0.3.88-release.apk`，使用既有正式签名，可覆盖升级。
 
 ## v0.3.88
@@ -229,8 +240,8 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.88`（`linux/amd64` / `linux/arm64`）。
-- **Windows x64**：`velin-web-ssh-windows-gui-amd64-v0.3.88.exe`，支持窗口 / 服务双模式与应用内更新。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.88`（`linux/amd64` / `linux/arm64`）。
+- **Windows x64**：`jeex-terminal-windows-gui-amd64-v0.3.88.exe`，支持窗口 / 服务双模式与应用内更新。
 
 ## v0.3.87
 
@@ -245,8 +256,8 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.87`（`linux/amd64` / `linux/arm64`）。
-- **Windows x64**：`velin-web-ssh-windows-gui-amd64-v0.3.87.exe`，支持窗口 / 服务双模式与应用内更新。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.87`（`linux/amd64` / `linux/arm64`）。
+- **Windows x64**：`jeex-terminal-windows-gui-amd64-v0.3.87.exe`，支持窗口 / 服务双模式与应用内更新。
 - **Android**：单独发布，见 `android-v0.3.87` 的 Release。
 
 ## v0.3.84
@@ -266,9 +277,9 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.84`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.84`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
 - **飞牛 fnOS**：下载对应架构的 `.fpk` 安装包并通过应用中心升级。
-- **Windows x64**：下载 `velin-web-ssh-windows-gui-amd64-v0.3.84.exe`，支持窗口 / 服务双模式与应用内更新。
+- **Windows x64**：下载 `jeex-terminal-windows-gui-amd64-v0.3.84.exe`，支持窗口 / 服务双模式与应用内更新。
 - **Android**：下载 `jeex-terminal-0.3.84-release.apk` 安装；使用正式证书签名（`CN=Jeex Terminal`）。已在 0.3.83 及之后的正式签名版可直接覆盖升级。
 
 ---
@@ -299,9 +310,9 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.83`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.83`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
 - **飞牛 fnOS**：下载对应架构的 `.fpk` 安装包并通过应用中心升级。
-- **Windows x64**：下载 `velin-web-ssh-windows-gui-amd64-v0.3.83.exe`，支持窗口 / 服务双模式与应用内更新。
+- **Windows x64**：下载 `jeex-terminal-windows-gui-amd64-v0.3.83.exe`，支持窗口 / 服务双模式与应用内更新。
 - **Android**：下载 `jeex-terminal-0.3.83-release.apk` 安装；使用正式证书签名（`CN=Jeex Terminal`），若此前安装过调试签名版本请先卸载后再安装。后续版本可直接在「设置 → 检查更新」升级。
 
 ---
@@ -334,7 +345,7 @@
 
 ### 下载与升级说明
 
-- **Docker**：`ghcr.io/ttyob/velin-web-ssh:v0.3.82`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
+- **Docker**：`ghcr.io/ttyob/jeex-terminal:v0.3.82`（`linux/amd64` / `linux/arm64`），也可在「设置 → 版本更新」一键升级。
 - **飞牛 fnOS**：下载对应架构的 `.fpk` 安装包并通过应用中心升级。
-- **Windows x64**：下载 `velin-web-ssh-windows-gui-amd64-v0.3.82.exe`，支持窗口 / 服务双模式与应用内更新。
+- **Windows x64**：下载 `jeex-terminal-windows-gui-amd64-v0.3.82.exe`，支持窗口 / 服务双模式与应用内更新。
 - **Android**：下载 `jeex-terminal-0.3.82-release.apk` 安装；使用正式证书签名（`CN=Jeex Terminal`），若此前安装过调试签名版本请先卸载后再安装。后续版本可直接在「设置 → 检查更新」升级。

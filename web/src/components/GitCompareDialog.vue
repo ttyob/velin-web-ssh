@@ -179,7 +179,7 @@ async function save(resolve: boolean) {
     if (a.content !== left.value || b.content !== right.value) throw new Error("Git 冲突版本已变化，请重新打开文件后处理");
     const response = await fetch(textURL(), {
       method: "PUT", credentials: "same-origin",
-      headers: { ...await csrfHeaders(), "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${version.value}"`, ...(!content ? { "X-Velin-Allow-Empty": "true" } : {}) },
+      headers: { ...await csrfHeaders(), "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${version.value}"`, ...(!content ? { "X-Jeex Terminal-Allow-Empty": "true" } : {}) },
       body: content,
     });
     const body = await response.json();

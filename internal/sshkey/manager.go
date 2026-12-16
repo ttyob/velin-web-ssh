@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const privateKeyName = "velin_ed25519"
+const privateKeyName = "jeex_ed25519"
 
 type Manager struct {
 	path string
@@ -54,7 +54,7 @@ func (m *Manager) Generate() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("生成 SSH 密钥失败: %w", err)
 	}
-	privateKey, err := ssh.MarshalPrivateKey(private, "velin-web-ssh")
+	privateKey, err := ssh.MarshalPrivateKey(private, "jeex-terminal")
 	if err != nil {
 		return "", fmt.Errorf("编码 SSH 私钥失败: %w", err)
 	}
@@ -102,13 +102,13 @@ func (m *Manager) Signer() (ssh.Signer, error) {
 	privateKey, err := os.ReadFile(m.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("Velin 专用 SSH 密钥尚未生成，请先在设置中生成")
+			return nil, errors.New("Jeex Terminal 专用 SSH 密钥尚未生成，请先在设置中生成")
 		}
-		return nil, fmt.Errorf("读取 Velin SSH 私钥失败: %w", err)
+		return nil, fmt.Errorf("读取 Jeex Terminal SSH 私钥失败: %w", err)
 	}
 	signer, err := ssh.ParsePrivateKey(privateKey)
 	if err != nil {
-		return nil, fmt.Errorf("Velin SSH 私钥无效: %w", err)
+		return nil, fmt.Errorf("Jeex Terminal SSH 私钥无效: %w", err)
 	}
 	return signer, nil
 }
@@ -119,11 +119,11 @@ func (m *Manager) publicKeyLocked() (string, bool, error) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("读取 Velin SSH 私钥失败: %w", err)
+		return "", false, fmt.Errorf("读取 Jeex Terminal SSH 私钥失败: %w", err)
 	}
 	signer, err := ssh.ParsePrivateKey(privateKey)
 	if err != nil {
-		return "", false, fmt.Errorf("Velin SSH 私钥无效: %w", err)
+		return "", false, fmt.Errorf("Jeex Terminal SSH 私钥无效: %w", err)
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), true, nil
 }

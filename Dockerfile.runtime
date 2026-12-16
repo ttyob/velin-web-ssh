@@ -1,11 +1,11 @@
 FROM alpine:3.22
-RUN apk add --no-cache ca-certificates fontconfig font-dejavu font-wqy-zenhei && addgroup -S velin && adduser -S -G velin velin
+RUN apk add --no-cache ca-certificates fontconfig font-dejavu font-wqy-zenhei && addgroup -S jeex && adduser -S -G jeex jeex
 WORKDIR /app
-COPY velin /app/velin
+COPY jeex-terminal /app/jeex-terminal
 COPY web/dist /app/web/dist
-RUN mkdir /app/data && chown -R velin:velin /app
-USER velin
-ENV VELIN_ADDR=0.0.0.0:8377 VELIN_DATA_DIR=/app/data VELIN_WEB_DIST=/app/web/dist VELIN_HOST_PORT_ADDR=127.0.0.1 VELIN_GUACD_ADDR=127.0.0.1:4822 VELIN_DESKTOP_PROXY_ADDR=127.0.0.1
+RUN mkdir /app/data && chown -R jeex:jeex /app
+USER jeex
+ENV JEEX_ADDR=0.0.0.0:8377 JEEX_DATA_DIR=/app/data JEEX_WEB_DIST=/app/web/dist JEEX_HOST_PORT_ADDR=127.0.0.1 JEEX_GUACD_ADDR=127.0.0.1:4822 JEEX_DESKTOP_PROXY_ADDR=127.0.0.1
 VOLUME ["/app/data"]
 EXPOSE 8377
-ENTRYPOINT ["/app/velin"]
+ENTRYPOINT ["/app/jeex-terminal"]

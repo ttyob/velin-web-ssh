@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ttyob/velin-web-ssh/internal/remotedesktop"
+	"github.com/ttyob/jeex-terminal/internal/remotedesktop"
 )
 
 func (a *API) createDesktopSession(w http.ResponseWriter, r *http.Request) {

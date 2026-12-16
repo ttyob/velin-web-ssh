@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/filepreview"
+	"github.com/ttyob/jeex-terminal/internal/filepreview"
 )
 
 func TestReadRemoteTextPreviewKeepsUTF8Boundary(t *testing.T) {

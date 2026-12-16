@@ -128,7 +128,7 @@ class TailnetService : Service() {
                     AiMonitorProcessBridge.syncAuth(this@TailnetService)
                     AiTaskMonitorService.syncTailnetProxy(this@TailnetService, proxy, proxyToken)
                     registerNetworkChanges(started)
-                    monitor(started, proxy, request, serverId)
+                    monitor(started, proxy, request, serverId, auth.serverUrl)
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: LinkageError) {
@@ -164,13 +164,30 @@ class TailnetService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private suspend fun monitor(created: Node, proxy: String, request: Long, serverId: String) {
+    private suspend fun monitor(
+        created: Node,
+        proxy: String,
+        request: Long,
+        serverId: String,
+        serverUrl: String,
+    ) {
         while (scope.isActive && request == generation.get()) {
             val status = TailnetRuntime.parseStatus(created.statusJSON())
-            TailnetRuntime.update(status, running = true, proxyAddress = proxy, serverId = serverId)
+            TailnetRuntime.update(
+                status,
+                running = true,
+                proxyAddress = proxy,
+                serverId = serverId,
+                serverUrl = serverUrl,
+            )
+            val route = matchingPeer(status.peers, serverUrl)?.routeLabel()
             val text = when {
                 status.error.isNotBlank() -> status.error
-                status.connected() -> status.ips.firstOrNull()?.let { "Tailnet 已连接 · $it" } ?: "Tailnet 已连接"
+                status.connected() -> listOfNotNull(
+                    "Tailnet",
+                    route,
+                    status.ips.firstOrNull(),
+                ).joinToString(" · ")
                 status.authUrl.isNotBlank() -> "等待 Tailnet 登录授权"
                 status.state.isNotBlank() -> "Tailnet ${status.state}"
                 else -> "正在连接 Tailnet"

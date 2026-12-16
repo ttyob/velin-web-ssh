@@ -84,7 +84,7 @@ export function createRemoteFiles(hostID: string, sessionID: string) {
     remove: (path: string, recursive: boolean) => api(url("delete", path), { method: "POST", body: json({ path, recursive }) }),
     save: (path: string, content: string, version: string, allowEmpty = false) => api<{ version: string; statVersion?: string; bytes: number; metadataWarning?: string }>(url("text", path), {
       method: "PUT",
-      headers: { "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${version}"`, ...(allowEmpty ? { "X-Velin-Allow-Empty": "true" } : {}) },
+      headers: { "Content-Type": "text/plain; charset=utf-8", "If-Match": `"${version}"`, ...(allowEmpty ? { "X-Jeex Terminal-Allow-Empty": "true" } : {}) },
       // A Blob keeps the shared API helper from treating source code as JSON.
       body: new Blob([content], { type: "text/plain; charset=utf-8" }),
     }),

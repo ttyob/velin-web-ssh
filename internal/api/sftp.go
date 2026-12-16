@@ -19,7 +19,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/pkg/sftp"
-	"github.com/ttyob/velin-web-ssh/internal/filepreview"
+	"github.com/ttyob/jeex-terminal/internal/filepreview"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -467,7 +467,7 @@ func (a *API) sftpWriteText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid_text_file", "只能保存有效的 UTF-8 文本")
 		return
 	}
-	if len(content) == 0 && r.Header.Get("X-Velin-Allow-Empty") != "true" {
+	if len(content) == 0 && r.Header.Get("X-Jeex Terminal-Allow-Empty") != "true" {
 		writeError(w, 400, "empty_file_confirmation_required", "清空文件需要明确确认")
 		return
 	}
@@ -496,7 +496,7 @@ func (a *API) sftpWriteText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tempPath := path.Join(path.Dir(remotePath), ".velin-edit-"+uuid.NewString()+".tmp")
+	tempPath := path.Join(path.Dir(remotePath), ".jeex-terminal-edit-"+uuid.NewString()+".tmp")
 	temp, err := client.OpenFile(tempPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
 	if err != nil {
 		writeError(w, 502, "text_save_failed", err.Error())

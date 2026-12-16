@@ -537,7 +537,7 @@ fun LoginScreen(
                         Switch(checked = tailnetEnabled, onCheckedChange = { tailnetEnabled = it })
                     }
                     Text(
-                        "配置会跟随当前服务器保存，添加多个服务器即可保存多套 Tailnet/Headscale 网络。内嵌节点不需要系统 VPN 权限，开启后可使用 http://velin:8377 这类私网地址。",
+                        "配置会跟随当前服务器保存，添加多个服务器即可保存多套 Tailnet/Headscale 网络。内嵌节点不需要系统 VPN 权限，开启后可使用 http://jeex-terminal:8377 这类私网地址。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

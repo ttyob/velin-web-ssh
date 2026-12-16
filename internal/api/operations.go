@@ -8,13 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/ttyob/velin-web-ssh/internal/security"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/security"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 const maxBackupUploadBytes int64 = 1 << 30
@@ -117,7 +118,9 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 
 func safeBackupFile(dataDir, name string) (string, error) {
 	name = filepath.Base(name)
-	if !strings.HasPrefix(name, "velin-") || !strings.HasSuffix(name, ".db.enc") {
+	current := strings.HasPrefix(name, "jeex-terminal-")
+	legacy := strings.HasPrefix(name, "velin-")
+	if (!current && !legacy) || !strings.HasSuffix(name, ".db.enc") {
 		return "", errors.New("invalid backup name")
 	}
 	path := filepath.Join(dataDir, name)
@@ -126,6 +129,22 @@ func safeBackupFile(dataDir, name string) (string, error) {
 		return "", errors.New("backup not found")
 	}
 	return path, nil
+}
+
+func backupFiles(dataDir string) []string {
+	seen := make(map[string]struct{})
+	for _, pattern := range []string{"jeex-terminal-*.db.enc", "velin-*.db.enc"} {
+		entries, _ := filepath.Glob(filepath.Join(dataDir, pattern))
+		for _, entry := range entries {
+			seen[entry] = struct{}{}
+		}
+	}
+	files := make([]string, 0, len(seen))
+	for file := range seen {
+		files = append(files, file)
+	}
+	sort.Strings(files)
+	return files
 }
 
 func servePrivateFile(w http.ResponseWriter, r *http.Request, path, name, contentType string) {
@@ -177,7 +196,7 @@ func (a *API) uploadBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	upload, err := os.CreateTemp(a.cfg.DataDir, ".velin-upload-*.db.enc")
+	upload, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-upload-*.db.enc")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "backup_upload_failed", "无法创建上传临时文件")
 		return
@@ -194,7 +213,7 @@ func (a *API) uploadBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "backup_too_large", "备份文件不能超过 1 GB")
 		return
 	}
-	verifyDB, err := os.CreateTemp(a.cfg.DataDir, ".velin-upload-verify-*.db")
+	verifyDB, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-upload-verify-*.db")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "backup_upload_failed", "无法验证备份文件")
 		return
@@ -202,7 +221,7 @@ func (a *API) uploadBackup(w http.ResponseWriter, r *http.Request) {
 	verifyDBPath := verifyDB.Name()
 	_ = verifyDB.Close()
 	defer os.Remove(verifyDBPath)
-	verifyMaster, err := os.CreateTemp(a.cfg.DataDir, ".velin-upload-verify-master-*")
+	verifyMaster, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-upload-verify-master-*")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "backup_upload_failed", "无法验证备份文件")
 		return
@@ -218,7 +237,7 @@ func (a *API) uploadBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "backup_invalid", "备份完整性校验失败")
 		return
 	}
-	name := "velin-upload-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
+	name := "jeex-terminal-upload-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
 	path := filepath.Join(a.cfg.DataDir, name)
 	if err = os.Rename(uploadPath, path); err != nil {
 		writeError(w, http.StatusInternalServerError, "backup_upload_failed", "无法保存上传备份")
@@ -254,7 +273,7 @@ func (a *API) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "backup_not_found", "备份不存在")
 		return
 	}
-	temp, err := os.CreateTemp(a.cfg.DataDir, ".velin-restore-*.db")
+	temp, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-restore-*.db")
 	if err != nil {
 		writeError(w, 500, "restore_failed", "无法创建恢复临时文件")
 		return
@@ -266,7 +285,7 @@ func (a *API) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(tempPath)
-	masterTemp, err := os.CreateTemp(a.cfg.DataDir, ".velin-restore-master-*")
+	masterTemp, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-restore-master-*")
 	if err != nil {
 		writeError(w, 500, "restore_failed", "无法创建主密钥临时文件")
 		return
@@ -291,7 +310,7 @@ func (a *API) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "restore_failed", "当前主密钥不可用，无法安全恢复")
 		return
 	}
-	preRaw, err := os.CreateTemp(a.cfg.DataDir, ".velin-pre-restore-*.db")
+	preRaw, err := os.CreateTemp(a.cfg.DataDir, ".jeex-terminal-pre-restore-*.db")
 	if err != nil {
 		writeError(w, 500, "backup_failed", "无法创建恢复前备份")
 		return
@@ -307,7 +326,7 @@ func (a *API) restoreBackup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "backup_failed", "无法创建恢复前备份")
 		return
 	}
-	preName := "velin-pre-restore-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
+	preName := "jeex-terminal-pre-restore-" + time.Now().UTC().Format("20060102-150405") + "-" + uuid.NewString()[:8] + ".db.enc"
 	pre := filepath.Join(a.cfg.DataDir, preName)
 	if err = security.EncryptBackupBundle(preRawPath, a.cfg.MasterKeyPath, pre, input.Key); err != nil {
 		_ = os.Remove(pre)

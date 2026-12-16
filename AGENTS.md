@@ -1,4 +1,4 @@
-# Jeex Terminal (`velin-web-ssh`) 仓库协作与构建规范
+# Jeex Terminal (`jeex-terminal`) 仓库协作与构建规范
 
 ## 目录标准
 - **核心源码（禁止存放临时文件或构建产物）**

@@ -17,7 +17,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
-const val GITHUB_REPO = "ttyob/velin-web-ssh"
+const val GITHUB_REPO = "ttyob/jeex-terminal"
 const val GITHUB_RELEASES_PAGE = "https://github.com/$GITHUB_REPO/releases"
 private const val GITHUB_RELEASES_API = "https://api.github.com/repos/$GITHUB_REPO/releases?per_page=10"
 

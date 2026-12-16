@@ -20,7 +20,7 @@ func TestPTYForegroundInspectionIgnoresBackgroundTTYProcess(t *testing.T) {
 	}
 	id := "velin-pty-background-" + time.Now().Format("150405.000000000")
 	command := exec.Command("bash", "--noprofile", "--norc", "-i")
-	command.Env = append(os.Environ(), "VELIN_SESSION_ID="+id)
+	command.Env = append(os.Environ(), "JEEX_SESSION_ID="+id)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestPTYForegroundInspectionFindsForegroundCLIProcess(t *testing.T) {
 	}
 	id := "velin-pty-child-" + time.Now().Format("150405.000000000")
 	command := exec.Command("bash", "--noprofile", "--norc", "-i")
-	command.Env = append(os.Environ(), "VELIN_SESSION_ID="+id)
+	command.Env = append(os.Environ(), "JEEX_SESSION_ID="+id)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestPTYForegroundInspectionFindsForegroundCLIProcess(t *testing.T) {
 
 func foregroundInspectionForTest(id string) string {
 	return "self=$$; shell=''; for e in /proc/[0-9]*/environ; do " +
-		"grep -a -F -q -- VELIN_SESSION_ID=" + shellQuote(id) + " \"$e\" >/dev/null 2>&1 || continue; " +
+		"grep -a -F -q -- JEEX_SESSION_ID=" + shellQuote(id) + " \"$e\" >/dev/null 2>&1 || continue; " +
 		"p=${e#/proc/}; p=${p%/environ}; [ \"$p\" = \"$self\" ] && continue; shell=$p; break; done; root=$shell; " +
 		foregroundCommandLinesScript(id, "")
 }
@@ -105,7 +105,7 @@ func TestNormalShellForegroundCommandInRealPTY(t *testing.T) {
 	id := "velin-pty-foreground-" + time.Now().Format("150405.000000000")
 	directory := t.TempDir()
 	command := exec.Command("bash", "--noprofile", "--norc", "-i")
-	command.Env = append(os.Environ(), "VELIN_SESSION_ID="+id)
+	command.Env = append(os.Environ(), "JEEX_SESSION_ID="+id)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +115,7 @@ func TestNormalShellForegroundCommandInRealPTY(t *testing.T) {
 		_ = terminal.Close()
 		_, _ = command.Process.Wait()
 	})
-	_, _ = terminal.Write([]byte("cd " + shellQuote(directory) + "\nexport VELIN_PTY_VALUE=kept\n"))
+	_, _ = terminal.Write([]byte("cd " + shellQuote(directory) + "\nexport JEEX_PTY_VALUE=kept\n"))
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)

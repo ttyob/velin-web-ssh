@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ttyob/velin-web-ssh/internal/sessionbridge"
+	"github.com/ttyob/jeex-terminal/internal/sessionbridge"
 )
 
 const summarySystemPrompt = `你是运维会话状态摘要助手。只根据给出的会话元数据和近期终端输出判断可观察事实。

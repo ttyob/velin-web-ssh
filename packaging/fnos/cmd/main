@@ -3,7 +3,7 @@ set -eu
 
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/common"
 
-VELIN_PID="$RUN_ROOT/velin.pid"
+JEEX_PID="$RUN_ROOT/jeex-terminal.pid"
 GUACD_PID="$RUN_ROOT/guacd.pid"
 
 stop_pid() {
@@ -30,8 +30,8 @@ start() {
   mkdir -p "$RUN_ROOT" "$LOG_ROOT" "$RDP_DRIVE_ROOT" "$DATA_ROOT/data" \
     "$GUACD_HOME/.config" "$GUACD_HOME/.cache"
   load_config
-  embed_origins="$(normalized_embed_origins "${VELIN_EMBED_ORIGINS:-}")"
-  cookie_secure="$(normalized_cookie_secure "${VELIN_COOKIE_SECURE:-}")"
+  embed_origins="$(normalized_embed_origins "${JEEX_EMBED_ORIGINS:-}")"
+  cookie_secure="$(normalized_cookie_secure "${JEEX_COOKIE_SECURE:-}")"
 
   if [ -f "$GUACD_PID" ] && pid_alive "$(cat "$GUACD_PID")"; then
     :
@@ -55,30 +55,30 @@ start() {
     fi
   fi
 
-  if [ -f "$VELIN_PID" ] && pid_alive "$(cat "$VELIN_PID")"; then
+  if [ -f "$JEEX_PID" ] && pid_alive "$(cat "$JEEX_PID")"; then
     return 0
   fi
-  rm -f "$VELIN_PID"
+  rm -f "$JEEX_PID"
   (
     cd "$DATA_ROOT/data"
     exec env \
-      VELIN_ADDR="${VELIN_ADDR:-0.0.0.0:8377}" \
-      VELIN_DATA_DIR="$DATA_ROOT/data" \
-      VELIN_WEB_DIST="$APP_ROOT/web/dist" \
-      VELIN_EMBED_ORIGINS="$embed_origins" \
-      VELIN_COOKIE_SECURE="$cookie_secure" \
-      VELIN_HOST_PORT_ADDR="${VELIN_HOST_PORT_ADDR:-127.0.0.1}" \
-      VELIN_GUACD_ADDR="${VELIN_GUACD_ADDR:-127.0.0.1:4822}" \
-      VELIN_DESKTOP_PROXY_ADDR="${VELIN_DESKTOP_PROXY_ADDR:-127.0.0.1}" \
-      VELIN_RDP_DRIVE_DIR="$RDP_DRIVE_ROOT" \
-      VELIN_RDP_RESIZE_METHOD="${VELIN_RDP_RESIZE_METHOD:-none}" \
-      VELIN_RDP_DISABLE_GFX="${VELIN_RDP_DISABLE_GFX:-true}" \
-      "$APP_ROOT/bin/velin"
-  ) > "$LOG_ROOT/velin.log" 2>&1 &
-  echo "$!" > "$VELIN_PID"
+      JEEX_ADDR="${JEEX_ADDR:-0.0.0.0:8377}" \
+      JEEX_DATA_DIR="$DATA_ROOT/data" \
+      JEEX_WEB_DIST="$APP_ROOT/web/dist" \
+      JEEX_EMBED_ORIGINS="$embed_origins" \
+      JEEX_COOKIE_SECURE="$cookie_secure" \
+      JEEX_HOST_PORT_ADDR="${JEEX_HOST_PORT_ADDR:-127.0.0.1}" \
+      JEEX_GUACD_ADDR="${JEEX_GUACD_ADDR:-127.0.0.1:4822}" \
+      JEEX_DESKTOP_PROXY_ADDR="${JEEX_DESKTOP_PROXY_ADDR:-127.0.0.1}" \
+      JEEX_RDP_DRIVE_DIR="$RDP_DRIVE_ROOT" \
+      JEEX_RDP_RESIZE_METHOD="${JEEX_RDP_RESIZE_METHOD:-none}" \
+      JEEX_RDP_DISABLE_GFX="${JEEX_RDP_DISABLE_GFX:-true}" \
+      "$APP_ROOT/bin/jeex-terminal"
+  ) > "$LOG_ROOT/jeex-terminal.log" 2>&1 &
+  echo "$!" > "$JEEX_PID"
   sleep 1
-  if ! pid_alive "$(cat "$VELIN_PID")"; then
-    echo "Jeex Terminal failed to start; see $LOG_ROOT/velin.log" >&2
+  if ! pid_alive "$(cat "$JEEX_PID")"; then
+    echo "Jeex Terminal failed to start; see $LOG_ROOT/jeex-terminal.log" >&2
     stop_pid "$GUACD_PID"
     return 1
   fi
@@ -86,9 +86,9 @@ start() {
 
 reset_admin_password() {
   was_running=false
-  if [ -f "$VELIN_PID" ] && pid_alive "$(cat "$VELIN_PID")"; then
+  if [ -f "$JEEX_PID" ] && pid_alive "$(cat "$JEEX_PID")"; then
     was_running=true
-    stop_pid "$VELIN_PID"
+    stop_pid "$JEEX_PID"
   fi
   mkdir -p "$DATA_ROOT/data"
   load_config
@@ -97,10 +97,10 @@ reset_admin_password() {
   (
     cd "$DATA_ROOT/data"
     env \
-      VELIN_DATA_DIR="$DATA_ROOT/data" \
-      VELIN_ADMIN_USER="${VELIN_ADMIN_USER:-admin}" \
-      VELIN_ADMIN_PASSWORD="${VELIN_RESET_PASSWORD:-}" \
-      "$APP_ROOT/bin/velin" --reset-admin-password
+      JEEX_DATA_DIR="$DATA_ROOT/data" \
+      JEEX_ADMIN_USER="${JEEX_ADMIN_USER:-admin}" \
+      JEEX_ADMIN_PASSWORD="${JEEX_RESET_PASSWORD:-}" \
+      "$APP_ROOT/bin/jeex-terminal" --reset-admin-password
   )
   reset_status=$?
   set -e
@@ -118,17 +118,17 @@ reset_admin_password() {
 case "${1:-}" in
   start|restart)
     if [ "${1:-}" = "restart" ]; then
-      stop_pid "$VELIN_PID"
+      stop_pid "$JEEX_PID"
       stop_pid "$GUACD_PID"
     fi
     start
     ;;
   stop)
-    stop_pid "$VELIN_PID"
+    stop_pid "$JEEX_PID"
     stop_pid "$GUACD_PID"
     ;;
   status)
-    [ -f "$VELIN_PID" ] && pid_alive "$(cat "$VELIN_PID")" && \
+    [ -f "$JEEX_PID" ] && pid_alive "$(cat "$JEEX_PID")" && \
       [ -f "$GUACD_PID" ] && pid_alive "$(cat "$GUACD_PID")"
     ;;
   reset-admin-password)

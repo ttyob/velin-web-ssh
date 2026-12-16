@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/agent"
 	"golang.org/x/crypto/ssh"
 )
 

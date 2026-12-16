@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/store"
 	"golang.org/x/crypto/ssh"
 )
 

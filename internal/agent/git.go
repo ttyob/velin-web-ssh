@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ttyob/velin-web-ssh/internal/filepreview"
+	"github.com/ttyob/jeex-terminal/internal/filepreview"
 	"golang.org/x/crypto/ssh"
 )
 

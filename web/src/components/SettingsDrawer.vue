@@ -40,6 +40,7 @@ import type {
   Preferences,
   SecurityPolicy,
   TailscaleConfig,
+  TailscalePeer,
   TerminalSession,
   UpdateCheck,
   User,
@@ -60,6 +61,7 @@ import {
   terminalThemePresets,
 } from "../themePresets";
 import { buildTailnetPairingURL } from "../tailnetPairing";
+import { relativeTailnetTime, tailnetPeerDetail, tailnetRouteLabel, tailnetRouteTone } from "../tailnetStatus";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -114,7 +116,7 @@ const tab = ref("terminal"),
   backups = ref<any[]>([]),
   tailscale = ref<TailscaleConfig>({
     enabled: false,
-    hostname: "velin",
+    hostname: "jeex-terminal",
     controlURL: "",
     authKeyConfigured: false,
     status: { enabled: false, state: "disabled", tun: false },
@@ -158,6 +160,7 @@ const updateCheckBusy = ref(false);
 const updateCheckError = ref("");
 const selfUpdateStarting = ref(false);
 let selfUpdatePollTimer: number | undefined;
+let tailnetPollTimer: number | undefined;
 const selfUpdateActive = computed(() => ["queued", "pulling", "restarting", "verifying", "rolling_back"].includes(updateCheck.value.selfUpdate.state || ""));
 const selfUpdateLabel = computed(() => {
   const status = updateCheck.value.selfUpdate;
@@ -198,7 +201,7 @@ const savingAIModel = ref(false),
   testingAIModel = ref(false);
 const tailscaleForm = ref({
   enabled: false,
-  hostname: "velin",
+  hostname: "jeex-terminal",
   controlURL: "",
   authKey: "",
   clearAuthKey: false,
@@ -221,6 +224,13 @@ const tailscalePairingServerURL = computed(() => {
     return "";
   }
 });
+const tailnetPeers = computed<TailscalePeer[]>(() => {
+  const peers = tailscale.value.status.peers || [];
+  return peers.length ? peers : tailscale.value.status.self ? [tailscale.value.status.self] : [];
+});
+const tailnetOnlineCount = computed(() => tailnetPeers.value.filter((peer) => peer.online).length);
+const tailnetDirectCount = computed(() => tailnetPeers.value.filter((peer) => peer.route === "direct").length);
+const tailnetRelayCount = computed(() => tailnetPeers.value.filter((peer) => peer.route === "derp" || peer.route === "peer-relay").length);
 const terminalDefaults: Preferences = {
   theme: "dark",
   accentColor: "#5b8cff",
@@ -380,6 +390,23 @@ async function load() {
   tailscaleAdvancedOpen.value = Boolean(tailscaleForm.value.controlURL);
   void checkForUpdate();
 }
+function scheduleTailnetPoll(delay = 5_000) {
+  clearTimeout(tailnetPollTimer);
+  if (!props.modelValue || tab.value !== "network" || auth.user?.role !== "admin") return;
+  tailnetPollTimer = window.setTimeout(() => void refreshTailnet(), delay);
+}
+async function refreshTailnet() {
+  if (!props.modelValue || tab.value !== "network" || auth.user?.role !== "admin") return;
+  try {
+    const latest = await api<TailscaleConfig>("/api/admin/tailscale");
+    if (!savingTailscale.value) tailscale.value = latest;
+  } catch {
+    // The normal request error remains in the settings panel; transient polling
+    // failures should not replace the last useful member snapshot.
+  } finally {
+    scheduleTailnetPoll();
+  }
+}
 async function checkForUpdate(force = false) {
   if (updateCheckBusy.value) return;
   updateCheckBusy.value = true;
@@ -492,6 +519,7 @@ onMounted(load);
 onBeforeUnmount(() => {
   clearTimeout(preferenceSaveTimer);
   clearTimeout(selfUpdatePollTimer);
+  clearTimeout(tailnetPollTimer);
   if (preferenceSnapshot() !== savedPreferenceSnapshot)
     void persistPreferences(false);
 });
@@ -576,6 +604,13 @@ watch(
     }
     if (preferenceSnapshot() !== savedPreferenceSnapshot)
       void persistPreferences(false);
+  },
+);
+watch(
+  [() => props.modelValue, tab],
+  ([open, page]) => {
+    clearTimeout(tailnetPollTimer);
+    if (open && page === "network") void refreshTailnet();
   },
 );
 async function revoke(id: string) {
@@ -783,6 +818,7 @@ async function saveTailscale() {
       if (!saved.status.error) throw error;
     }
     tailscale.value = saved;
+    scheduleTailnetPoll();
     tailscaleForm.value = {
       enabled: tailscale.value.enabled,
       hostname: tailscale.value.hostname,
@@ -1404,6 +1440,40 @@ function forwardBatch(text: string, sessionIDs: string[]) {
                     <span v-if="tailscale.status.urls?.length">Android 服务器地址 {{ tailscale.status.urls.join(", ") }}</span>
                     <a v-if="tailscale.status.authUrl" :href="tailscale.status.authUrl" target="_blank" rel="noreferrer">打开登录链接</a>
                   </p>
+                  <div v-if="tailscale.status.state === 'Running'" class="tailnet-members">
+                    <div class="tailnet-members-head">
+                      <div>
+                        <strong>网络成员</strong>
+                        <small>{{ tailscale.status.tailnetName || tailscale.status.magicDnsSuffix || "当前 Tailnet" }}</small>
+                      </div>
+                      <div class="tailnet-summary">
+                        <span><b>{{ tailnetPeers.length }}</b> 台</span>
+                        <span><b>{{ tailnetOnlineCount }}</b> 在线</span>
+                        <span><b>{{ tailnetDirectCount }}</b> 直连</span>
+                        <span><b>{{ tailnetRelayCount }}</b> 中转</span>
+                      </div>
+                    </div>
+                    <div v-if="tailnetPeers.length" class="tailnet-member-list">
+                      <div v-for="peer in tailnetPeers" :key="peer.id || peer.dnsName || peer.name" class="tailnet-member-row">
+                        <span class="tailnet-member-dot" :class="{ online: peer.online }" />
+                        <div class="tailnet-member-main">
+                          <div class="tailnet-member-name">
+                            <strong>{{ peer.name }}</strong>
+                            <span v-if="peer.route === 'self'" class="tailnet-self-tag">本机</span>
+                            <span v-if="relativeTailnetTime(peer.online ? peer.lastHandshake : peer.lastSeen)" class="tailnet-seen">
+                              {{ relativeTailnetTime(peer.online ? peer.lastHandshake : peer.lastSeen) }}
+                            </span>
+                          </div>
+                          <small>{{ tailnetPeerDetail(peer) || "未获取节点信息" }}</small>
+                        </div>
+                        <div class="tailnet-member-route" :class="tailnetRouteTone(peer)">
+                          <span>{{ tailnetRouteLabel(peer) }}</span>
+                          <small v-if="peer.directAddress || peer.peerRelay">{{ peer.directAddress || peer.peerRelay }}</small>
+                        </div>
+                      </div>
+                    </div>
+                    <p v-else class="tailnet-members-empty">当前网络暂无可显示的成员</p>
+                  </div>
                   <div v-if="tailscalePairingURL" class="sx-actions left">
                     <el-button :icon="QrCode" @click="tailscalePairingOpen = true">扫码添加安卓设备</el-button>
                   </div>

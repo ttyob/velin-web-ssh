@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ttyob/velin-web-ssh/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/agent"
 )
 
 func TestFileAnalysisPreservesEditorSnapshot(t *testing.T) {

@@ -1,12 +1,12 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
   "name": "JeexTerminal",
-  "outputfilename": "velin-web-ssh",
+  "outputfilename": "jeex-terminal",
   "frontend:dir": "desktop",
   "build:dir": "build",
   "info": {
     "productName": "Jeex Terminal",
-    "productVersion": "0.3.64"
+    "productVersion": "0.4.2"
   },
   "author": {
     "name": "Jeex Terminal"

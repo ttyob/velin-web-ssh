@@ -10,17 +10,17 @@ func TestAgentOutputFilterHandlesSplitProtocolMarkers(t *testing.T) {
 	protocol := NewAgentCommandProtocol(
 		source,
 		"printf 'hello\\n'",
-		"__VELIN_AGENT_TEST_BEGIN__",
-		"__VELIN_AGENT_TEST_END__",
-		"__VELIN_AGENT_TEST_DONE__",
+		"__JEEX_AGENT_TEST_BEGIN__",
+		"__JEEX_AGENT_TEST_END__",
+		"__JEEX_AGENT_TEST_DONE__",
 	)
 	filter := NewAgentOutputFilter(protocol)
 	chunks := []string{
 		"prompt $ " + source[:13],
-		source[13:] + "\r\n__VELIN_AGENT_TEST_BE",
-		"GIN__\r\nhello\r\nliteral __VELIN_AGENT_TEST_END__ text\r\n",
-		"__VELIN_AGENT_TEST_EN",
-		"D__:0\r\n__VELIN_AGENT_TEST_DO",
+		source[13:] + "\r\n__JEEX_AGENT_TEST_BE",
+		"GIN__\r\nhello\r\nliteral __JEEX_AGENT_TEST_END__ text\r\n",
+		"__JEEX_AGENT_TEST_EN",
+		"D__:0\r\n__JEEX_AGENT_TEST_DO",
 		"NE__\r\nnext prompt $ ",
 	}
 	var visible bytes.Buffer
@@ -29,7 +29,7 @@ func TestAgentOutputFilterHandlesSplitProtocolMarkers(t *testing.T) {
 	}
 
 	got := visible.String()
-	want := "printf 'hello\\n'\r\nhello\r\nliteral __VELIN_AGENT_TEST_END__ text\r\nnext prompt $ "
+	want := "printf 'hello\\n'\r\nhello\r\nliteral __JEEX_AGENT_TEST_END__ text\r\nnext prompt $ "
 	if got != want {
 		t.Fatalf("visible=%q\nwant=%q", got, want)
 	}

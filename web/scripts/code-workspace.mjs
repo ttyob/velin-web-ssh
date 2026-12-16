@@ -89,7 +89,7 @@ try {
     else if (input.action === 'commit') {
       if (!input.stagedOnly) command(['add', '-A'])
       command(['commit', ...(input.amend ? ['--amend'] : []), '-m', input.message])
-    } else if (input.action === 'stash') command(['stash', 'push', '--include-untracked', '-m', input.message || 'Velin 编辑器：拉取前自动暂存'])
+    } else if (input.action === 'stash') command(['stash', 'push', '--include-untracked', '-m', input.message || 'Jeex Terminal 编辑器：拉取前自动暂存'])
     else if (input.action === 'stash-pop') command(['stash', 'pop'])
     else throw new Error('unsupported fixture Git task')
   }

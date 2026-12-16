@@ -302,7 +302,7 @@ func writeProcFixture(t *testing.T, proc, pid, sessionID, group, tty, foreground
 	fields := []string{"S", "1", group, "1", tty, foreground, "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "12345"}
 	for name, content := range map[string]string{
 		"stat":    pid + " (codex worker) " + strings.Join(fields, " "),
-		"cmdline": "codex\x00", "environ": "VELIN_SESSION_ID=" + sessionID + "\x00",
+		"cmdline": "codex\x00", "environ": "JEEX_SESSION_ID=" + sessionID + "\x00",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)

@@ -2,7 +2,7 @@
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/velin-fnos-config.XXXXXX")"
+TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/jeex-terminal-fnos-config.XXXXXX")"
 trap 'rm -rf -- "$TEST_ROOT"' EXIT HUP INT TERM
 
 export TRIM_APPDEST="$TEST_ROOT/app"
@@ -28,47 +28,47 @@ fail() {
 wizard_admin_user=admin
 wizard_admin_password=test-password-123
 wizard_embed_origins=
-VELIN_EMBED_ORIGINS=
-VELIN_COOKIE_SECURE=
+JEEX_EMBED_ORIGINS=
+JEEX_COOKIE_SECURE=
 write_config
 
 load_config
-[ "$VELIN_EMBED_ORIGINS" = '*' ] || fail "legacy empty config was not upgraded to *"
-[ "$VELIN_COOKIE_SECURE" = 'false' ] || fail "legacy empty cookie mode was not upgraded to false"
+[ "$JEEX_EMBED_ORIGINS" = '*' ] || fail "legacy empty config was not upgraded to *"
+[ "$JEEX_COOKIE_SECURE" = 'false' ] || fail "legacy empty cookie mode was not upgraded to false"
 
 wizard_embed_origins='https://nas.example.com'
 write_config
 load_config
-[ "$VELIN_EMBED_ORIGINS" = 'https://nas.example.com' ] || fail "explicit wizard origin was not preserved"
+[ "$JEEX_EMBED_ORIGINS" = 'https://nas.example.com' ] || fail "explicit wizard origin was not preserved"
 
 unset wizard_embed_origins
 write_config
 load_config
-[ "$VELIN_EMBED_ORIGINS" = 'https://nas.example.com' ] || fail "upgrade changed an explicit saved origin"
-[ "$VELIN_COOKIE_SECURE" = 'false' ] || fail "upgrade changed the saved HTTP cookie mode"
+[ "$JEEX_EMBED_ORIGINS" = 'https://nas.example.com' ] || fail "upgrade changed an explicit saved origin"
+[ "$JEEX_COOKIE_SECURE" = 'false' ] || fail "upgrade changed the saved HTTP cookie mode"
 
 # Exercise the packaged control script so the normalized value is verified at
 # the process boundary inherited by the Go service, not only inside the helper.
 mkdir -p "$TRIM_APPDEST/bin"
-export VELIN_TEST_COOKIE_CAPTURE="$TEST_ROOT/runtime-cookie-secure"
+export JEEX_TEST_COOKIE_CAPTURE="$TEST_ROOT/runtime-cookie-secure"
 printf '%s\n' '#!/bin/sh' 'exec sleep 30' > "$TRIM_APPDEST/bin/guacd"
 printf '%s\n' \
   '#!/bin/sh' \
-  'printf "%s" "${VELIN_COOKIE_SECURE-}" > "$VELIN_TEST_COOKIE_CAPTURE"' \
-  'exec sleep 30' > "$TRIM_APPDEST/bin/velin"
-chmod 755 "$TRIM_APPDEST/bin/guacd" "$TRIM_APPDEST/bin/velin"
+  'printf "%s" "${JEEX_COOKIE_SECURE-}" > "$JEEX_TEST_COOKIE_CAPTURE"' \
+  'exec sleep 30' > "$TRIM_APPDEST/bin/jeex-terminal"
+chmod 755 "$TRIM_APPDEST/bin/guacd" "$TRIM_APPDEST/bin/jeex-terminal"
 
-unset VELIN_COOKIE_SECURE
+unset JEEX_COOKIE_SECURE
 "$SCRIPT_DIR/cmd/main" start
-[ "$(cat "$VELIN_TEST_COOKIE_CAPTURE")" = 'false' ] || fail "runtime did not forward HTTP cookie mode"
+[ "$(cat "$JEEX_TEST_COOKIE_CAPTURE")" = 'false' ] || fail "runtime did not forward HTTP cookie mode"
 "$SCRIPT_DIR/cmd/main" stop
 
-rm -f "$VELIN_TEST_COOKIE_CAPTURE"
-VELIN_COOKIE_SECURE=TRUE
+rm -f "$JEEX_TEST_COOKIE_CAPTURE"
+JEEX_COOKIE_SECURE=TRUE
 write_config
-unset VELIN_COOKIE_SECURE
+unset JEEX_COOKIE_SECURE
 "$SCRIPT_DIR/cmd/main" start
-[ "$(cat "$VELIN_TEST_COOKIE_CAPTURE")" = 'true' ] || fail "runtime changed explicit secure cookies"
+[ "$(cat "$JEEX_TEST_COOKIE_CAPTURE")" = 'true' ] || fail "runtime changed explicit secure cookies"
 "$SCRIPT_DIR/cmd/main" stop
 
 printf 'fnOS config tests passed.\n'

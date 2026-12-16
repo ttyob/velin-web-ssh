@@ -14,7 +14,7 @@ import (
 )
 
 func TestWorkerProcess(t *testing.T) {
-	mode := os.Getenv("VELIN_MANAGER_TEST_WORKER")
+	mode := os.Getenv("JEEX_MANAGER_TEST_WORKER")
 	if mode == "" {
 		return
 	}
@@ -54,7 +54,7 @@ func testManager(t *testing.T, workerMode string) *Manager {
 	t.Helper()
 	m := New(Options{Command: func(string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerProcess$")
-		cmd.Env = append(os.Environ(), "VELIN_MANAGER_TEST_WORKER="+workerMode)
+		cmd.Env = append(os.Environ(), "JEEX_MANAGER_TEST_WORKER="+workerMode)
 		return cmd
 	}, StartTimeout: 3 * time.Second, StopTimeout: 100 * time.Millisecond})
 	t.Cleanup(m.Close)

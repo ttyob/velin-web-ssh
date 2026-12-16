@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/ttyob/velin-web-ssh/internal/agent"
-	"github.com/ttyob/velin-web-ssh/internal/store"
+	"github.com/ttyob/jeex-terminal/internal/agent"
+	"github.com/ttyob/jeex-terminal/internal/store"
 )
 
 func quickChatTestAPI(t *testing.T, upstream http.Handler) *API {

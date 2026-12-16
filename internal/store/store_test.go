@@ -26,6 +26,32 @@ func testStore(t *testing.T) *Store {
 	return s
 }
 
+func TestOpenDropsRetiredDatabaseConnections(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "retired-database.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = raw.Exec(`CREATE TABLE database_connections (id TEXT PRIMARY KEY); INSERT INTO database_connections(id) VALUES ('retired');`); err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var count int
+	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='database_connections'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("retired database_connections table was not removed")
+	}
+}
+
 func TestHostOwnership(t *testing.T) {
 	s := testStore(t)
 	for _, id := range []string{"u1", "u2"} {

@@ -4,6 +4,11 @@
 
 发布通道（自 2026-12-10 起）：服务端 `v*` 发布只提供 Docker 镜像与 Windows EXE，不再附带飞牛 `.fpk`；Android 客户端改用 `android-v*` 标签单独发布，APK 不再跟随服务端版本。下方历史版本保留发布当时的下载说明，其中 `.fpk` 与跟随服务端发布的 APK 已不再自动产出。完整规则见[发布流程](docs/release.md)。
 
+## v0.4.3
+
+- 完全移除原生数据库管理模块：删除可选构建标签、MySQL/PostgreSQL 驱动、数据库 API、连接管理、SQL 控制台、结构编辑器、Web 工作台入口、测试和开发文档。
+- 服务端启动时执行一次性 schema 迁移，删除旧 `database_connections` 表及相关索引；数据库连接配置与加密密码会永久清除，Jeex Terminal 自身 SQLite 数据不受影响。
+
 ## v0.4.2
 
 - 项目名称全面统一为 **Jeex Terminal**：Go module、仓库链接、Docker 镜像、Compose 服务、容器、可执行文件、Windows/Android 更新地址、fnOS 包、构建命令、截图资源和用户可见文案均切换到 `jeex-terminal` 标识。

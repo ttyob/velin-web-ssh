@@ -279,41 +279,6 @@ ANDROID_HOME=/opt/android-sdk ./gradlew :app:assembleRelease --no-daemon
 - 终端手感三项：① 菜单新增“搜索输出”，在回滚缓冲区里按关键字搜索（`TerminalBuffer.getLineText` 暴露单行文本，`searchTerminalRows` 新到旧最多 200 条），点结果把视口定位到对应行，命中在历史里时同时退出跟随；② 单击屏幕上的 `http(s)` 链接直接用浏览器打开（`urlAtColumn` 按列命中链接，`TerminalView.getColumnAndRow` 给出单元格），菜单里可关掉“点击链接直接打开”以免点到 TUI 里的网址；③ 双指缩放改为手势期间只在 GPU 画布上预览、松手提交一次：自适应宽度下换算成字号（7–30sp），虚拟屏宽度下换算成列数（20–400），全屏 TUI 不会在手势过程中收到 SIGWINCH。`TerminalSearchTest` 覆盖按列命中、标点裁剪、搜索顺序与上限。
 
 
-## 可选数据库工作台
-
-`make server-database` 编译 `database` 原生模块。左侧“数据库”入口使用 Vue 原生连接树；选择数据库或表后，右侧会打开桌面数据库客户端式主工作区，提供顶部工具栏、数据库/表标签、对象页、数据/字段/索引/外键页和底部状态栏。连接 CRUD、Vault 密码、SSH 跳板、TLS、session、懒加载、表数据读写、CodeMirror SQL 控制台，以及表/字段/索引/外键结构修改都在原生界面完成。结构修改先生成 DDL、digest 和 revision 预览，再显式执行；MySQL 会报告部分成功，PostgreSQL 使用事务回滚。DBAdminer、iframe、主题桥接、旧路由和 `databaseadmin` 构建标签均已删除。完整接口、阶段和测试见[原生数据库工作台开发规范](database-workspace-development.md)。
-
-数据库工作台默认不编入服务端。普通 `make server` 只包含未安装状态和面板入口，不链接 MySQL 或 PostgreSQL 驱动；需要时必须显式构建：
-
-```bash
-make server-database
-```
-
-产物为 `dist/server/jeex-terminal-database-<os>-<arch>`。替换当前服务端二进制并重启后，左侧导航会出现“数据库”入口，也可以在代码编辑器顶栏直接打开“我的连接”。连接记录持久化在应用 SQLite 数据库中，支持保存多个 MySQL/MariaDB、PostgreSQL 连接；每条连接单独选择当前用户拥有的 SSH 跳板主机，并沿用该主机自身的直接连接或跳板链路。数据库名称可以留空，展开连接时原生界面会实时读取可访问数据库列表，点击具体数据库后再按当前库加载对象。
-
-也可以直接安装到现有服务端路径：
-
-```bash
-make install-server-database INSTALL_BIN=/path/to/jeex-terminal
-```
-
-数据库密码保存时使用现有 Vault 加密，列表和编辑接口只返回“是否已保存密码”；打开连接时才解密到进程内存。每个会话最长 2 小时，关闭面板、退出登录或锁定工作区会立即释放连接；同一用户最多同时打开 8 个会话。连接默认只读，可在每条连接中显式开启写入。原生 API 使用 `/api/databases/v1`；新旧数据库 API 都经过 Jeex Terminal 的登录、工作区锁定、CSRF 和同源检查。
-
-可选组件测试：
-
-```bash
-make test-database
-```
-
-Go 是静态链接二进制，不支持在运行中的服务端热加载数据库驱动。因此“可选安装”通过独立构建目标实现，默认 Docker 镜像和普通服务端产物不会携带该组件。
-
-容器部署需要显式启用：
-
-```bash
-docker build --build-arg JEEX_DATABASE=true -t jeex-terminal:database .
-```
-
-
 ## 目录结构与编译/打包规范
 
 为避免构建产物、临时调试文件和源码混放，项目统一采用以下目录标准：
@@ -340,8 +305,6 @@ docker build --build-arg JEEX_DATABASE=true -t jeex-terminal:database .
 ### 统一构建入口（`Makefile`）
 
 - `make server`：编译 Go 服务端输出到 `dist/server/`
-- `make server-database`：编译原生数据库工作台与 MySQL/PostgreSQL 驱动
-- `make install-server-database INSTALL_BIN=...`：构建并安装数据库管理启用版
 - `make web`：构建前端静态资源到 `web/dist/`
 - `make android` / `make android-release`：构建 Android APK 并同步输出与校验和到 `dist/android/`
 - `make fnos`：构建 fnOS `.fpk` 到 `dist/fnos/`

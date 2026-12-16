@@ -6,7 +6,7 @@
   "build:dir": "build",
   "info": {
     "productName": "Jeex Terminal",
-    "productVersion": "0.4.2"
+    "productVersion": "0.4.3"
   },
   "author": {
     "name": "Jeex Terminal"

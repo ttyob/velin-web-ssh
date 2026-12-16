@@ -32,7 +32,6 @@ import {
   CodeXml,
   Columns2,
   Copy,
-  Database,
   FolderOpen,
   GitBranch,
   Globe2,
@@ -77,8 +76,6 @@ import type { HostDropTarget } from "../components/HostGroupNode.vue";
 import TmuxInstallDialog from "../components/TmuxInstallDialog.vue";
 import ConnectionProgressPane from "../features/connections/ConnectionProgressPane.vue";
 import type { PendingConnection } from "../features/connections/types";
-import { databaseAPI } from "../features/database-workspace/api";
-import type { DatabaseWorkspaceConnection, DatabaseWorkspaceTarget } from "../features/database-workspace/types";
 import WebServiceList from "../components/WebServiceList.vue";
 import WorkspaceLock from "../components/WorkspaceLock.vue";
 import { useWorkspaceLock } from "../composables/useWorkspaceLock";
@@ -128,12 +125,6 @@ const DockerDialog = defineAsyncComponent(
 const GitDialog = defineAsyncComponent(
   () => import("../components/GitDialog.vue"),
 );
-const DatabaseWorkspace = defineAsyncComponent(
-  () => import("../features/database-workspace/DatabaseWorkspace.vue"),
-);
-const DatabaseMainWorkspace = defineAsyncComponent(
-  () => import("../features/database-workspace/DatabaseMainWorkspace.vue"),
-);
 const CodeWorkspace = defineAsyncComponent(
   () => import("../components/CodeWorkspace.vue"),
 );
@@ -147,11 +138,7 @@ const route = useRoute();
 const hosts = ref<Host[]>([]),
   credentials = ref<Credential[]>([]),
   sessions = ref<TerminalSession[]>([]),
-  webServices = ref<WebService[]>([]),
-  databaseConnectionCount = ref(0),
-  databaseInitialHostID = ref("");
-const databaseMainTarget = ref<DatabaseWorkspaceTarget>();
-const databaseManagementEntryEnabled = false;
+  webServices = ref<WebService[]>([]);
 const pendingConnections = reactive<Record<string, PendingConnection>>({});
 const connectionControllers = new Map<string, AbortController>();
 const desktopTabs = reactive<
@@ -1152,11 +1139,6 @@ async function load() {
     credentials.value = c;
     sessions.value = s;
     webServices.value = web;
-    if (databaseManagementEntryEnabled) {
-      void databaseAPI<DatabaseWorkspaceConnection[]>("/api/databases/v1/connections")
-        .then(values => { databaseConnectionCount.value = values.length })
-        .catch(() => { databaseConnectionCount.value = 0 });
-    }
     workspaceVersion.value = w.version;
     Object.assign(preferences, p);
     preferences.accentColor = findAccent(preferences.accentColor).value;
@@ -1825,13 +1807,6 @@ function returnToCodeTerminal(id: string) {
 }
 function setCodeFocusMode(value: boolean) {
   codeFocusMode.value = Boolean(value && activeCodeTabID.value);
-}
-function openDatabaseManager(hostID: string) {
-  if (!databaseManagementEntryEnabled) return;
-  databaseInitialHostID.value = hostID;
-  sidePanel.value = "database";
-  sidebarOpen.value = true;
-  if (window.innerWidth <= 760) mobileSidebar.value = true;
 }
 async function openPaneCode() {
   if (openingCode.value || !layout.active) return;
@@ -2810,15 +2785,14 @@ async function confirmLogout() {
 }
 const sidePanelStateKey = "jeex-workspace-side-panel-v1";
 const savedSidePanel = typeof window === "undefined" ? "" : sessionStorage.getItem(sidePanelStateKey);
-const sidePanel = ref<"hosts" | "web" | "database">(
+const sidePanel = ref<"hosts" | "web">(
   savedSidePanel === "web" ? savedSidePanel : "hosts",
 );
 watch(sidePanel, value => {
   try { sessionStorage.setItem(sidePanelStateKey, value); } catch {}
 });
 // Rail buttons: selecting the active panel again collapses the sidebar.
-function showPanel(panel: "hosts" | "web" | "database") {
-  if (panel === "database" && !databaseManagementEntryEnabled) return;
+function showPanel(panel: "hosts" | "web") {
   if (sidebarOpen.value && sidePanel.value === panel) {
     sidebarOpen.value = false;
     return;
@@ -2993,18 +2967,6 @@ onBeforeUnmount(() => {
           <Server :size="18" />
         </button>
         <button
-          v-if="databaseManagementEntryEnabled"
-          class="rail-btn"
-          :class="{ active: sidebarOpen && sidePanel === 'database' }"
-          title="数据库"
-          aria-label="数据库连接"
-          :aria-pressed="sidebarOpen && sidePanel === 'database'"
-          @click="showPanel('database')"
-        >
-          <Database :size="18" />
-          <span v-if="databaseConnectionCount" class="rail-badge muted">{{ databaseConnectionCount }}</span>
-        </button>
-        <button
           class="rail-btn"
           :class="{ active: sidebarOpen && sidePanel === 'web' }"
           title="内网 Web（反向代理）"
@@ -3095,7 +3057,6 @@ onBeforeUnmount(() => {
         collapsed: !sidebarOpen,
         'mobile-open': mobileSidebar,
         'panel-web': sidePanel === 'web',
-        'panel-database': sidePanel === 'database',
       }"
       :style="sidebarStyle"
     >
@@ -3104,7 +3065,7 @@ onBeforeUnmount(() => {
           <span class="brand-mark"><BrandLogo :size="24" /></span
           ><strong class="mobile-only">Jeex Terminal</strong
           ><strong class="desktop-only">{{
-            sidePanel === "hosts" ? "主机" : sidePanel === "database" ? "数据库" : "内网 Web"
+            sidePanel === "hosts" ? "主机" : "内网 Web"
           }}</strong>
         </div>
         <button
@@ -3138,15 +3099,6 @@ onBeforeUnmount(() => {
         >
           <Globe2 :size="14" />内网 Web
         </button>
-        <button
-          v-if="databaseManagementEntryEnabled"
-          role="tab"
-          :class="{ active: sidePanel === 'database' }"
-          :aria-selected="sidePanel === 'database'"
-          @click="sidePanel = 'database'"
-        >
-          <Database :size="14" />数据库
-        </button>
       </div>
       <template v-if="sidebarOpen || mobileSidebar">
         <div v-if="sidePanel === 'hosts'" class="sidebar-search host-only-search">
@@ -3178,16 +3130,6 @@ onBeforeUnmount(() => {
           @add="editHost()"
           @refresh="refreshHosts"
           @reorder="reorderHost"
-        />
-        <DatabaseWorkspace
-          v-if="databaseManagementEntryEnabled"
-          v-show="sidePanel === 'database'"
-          :hosts="hosts"
-          :initial-host-id="databaseInitialHostID || activeSidebarHostID"
-          :active-target="databaseMainTarget"
-          open-in-workspace
-          @count="databaseConnectionCount = $event"
-          @workspace="databaseMainTarget = $event"
         />
         <WebServiceList
           v-if="sidePanel === 'web'"
@@ -3255,13 +3197,6 @@ onBeforeUnmount(() => {
       </button>
     </aside>
     <section class="workspace-main" :inert="locked || undefined">
-      <DatabaseMainWorkspace
-        v-if="databaseManagementEntryEnabled && databaseMainTarget"
-        v-show="!locked && sidePanel === 'database'"
-        :target="databaseMainTarget"
-        @activate="databaseMainTarget = $event"
-        @close="databaseMainTarget = undefined"
-      />
       <header class="tabbar">
         <button
           class="icon-btn mobile-only"
@@ -3626,7 +3561,7 @@ onBeforeUnmount(() => {
           >新增主机</el-button
         >
       </div>
-      <CodeWorkspace v-for="id in codeTabOrder" v-show="!locked && activeCodeTabID === id" :key="id" :ref="value => setCodeWorkspaceRef(id, value)" :host="codeTabs[id].host" :session-id="codeTabs[id].sessionID" :root-path="codeTabs[id].path" :visible="activeCodeTabID === id" :locked="locked" :focus-mode="codeFocusMode" :database-enabled="databaseManagementEntryEnabled" @dirty="codeTabs[id].dirty = $event" @terminal="returnToCodeTerminal(id)" @files="openCodeFiles(id, $event)" @database="openDatabaseManager" @focus-mode="setCodeFocusMode" @dock="(target, resizing) => { codeTerminalTargets[id] = target; codeTerminalResizing[id] = resizing; }" />
+      <CodeWorkspace v-for="id in codeTabOrder" v-show="!locked && activeCodeTabID === id" :key="id" :ref="value => setCodeWorkspaceRef(id, value)" :host="codeTabs[id].host" :session-id="codeTabs[id].sessionID" :root-path="codeTabs[id].path" :visible="activeCodeTabID === id" :locked="locked" :focus-mode="codeFocusMode" @dirty="codeTabs[id].dirty = $event" @terminal="returnToCodeTerminal(id)" @files="openCodeFiles(id, $event)" @focus-mode="setCodeFocusMode" @dock="(target, resizing) => { codeTerminalTargets[id] = target; codeTerminalResizing[id] = resizing; }" />
       <div
         v-if="!locked && !activeCodeTabID && activeTree && !desktopTabs[layout.active || '']"
         class="mobile-keybar"

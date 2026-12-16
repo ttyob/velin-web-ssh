@@ -51,7 +51,6 @@ import TaskPanel from "./TaskPanel.vue";
 import SecurityPanel from "./SecurityPanel.vue";
 import SessionBridgePanel from "../features/session-bridge/SessionBridgePanel.vue";
 import TelegramPanel from "../features/telegram/TelegramPanel.vue";
-import DatabaseWorkspaceSettings from "../features/database-workspace/DatabaseWorkspaceSettings.vue";
 import QrcodeVue from "qrcode.vue";
 import {
   accentPresets,
@@ -93,7 +92,6 @@ const tabMetaMap: Record<string, { title: string; desc: string }> = {
   ai: { title: "AI 模型", desc: "配置终端助手使用的模型与密钥" },
   snippets: { title: "命令片段", desc: "保存常用命令，一键发送到终端" },
   forwards: { title: "端口转发", desc: "管理本地与远程端口转发" },
-  database: { title: "数据库组件", desc: "查看原生数据库工作台的可选安装与运行状态" },
   data: { title: "数据", desc: "加密备份、导出与导入" },
   tasks: { title: "任务队列", desc: "查看后台任务与执行进度" },
   "session-bridge": { title: "外部 Agent", desc: "授权 OpenClaw 等 Agent 访问你的终端会话" },
@@ -987,9 +985,6 @@ function forwardBatch(text: string, sessionIDs: string[]) {
               <button :class="{ active: tab === 'ai' }" @click="selectTab('ai')">
                 <Bot :size="15" /><span>AI 模型</span>
               </button>
-              <button :class="{ active: tab === 'database' }" @click="selectTab('database')">
-                <Database :size="15" /><span>数据库组件</span>
-              </button>
             </template>
             <span class="sp-nav-group">工具</span>
             <button :class="{ active: tab === 'telegram' }" @click="selectTab('telegram')">
@@ -1584,10 +1579,6 @@ function forwardBatch(text: string, sessionIDs: string[]) {
               </template>
 
               <!-- ============ 命令片段 / 端口转发 ============ -->
-              <DatabaseWorkspaceSettings
-                v-else-if="tab === 'database'"
-              />
-
               <ToolsDrawer
                 v-else-if="tab === 'snippets' || tab === 'forwards'"
                 :section="tab"

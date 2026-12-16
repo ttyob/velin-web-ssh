@@ -16,11 +16,7 @@ COPY internal/ internal/
 ARG TARGETOS
 ARG TARGETARCH
 ARG JEEX_VERSION=dev
-ARG JEEX_DATABASE=false
-RUN build_tags=""; \
-    if [ "${JEEX_DATABASE}" = "true" ]; then build_tags="database"; fi; \
-    build_args=""; if [ -n "${build_tags}" ]; then build_args="-tags ${build_tags}"; fi; \
-    CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath ${build_args} -ldflags="-s -w -X github.com/ttyob/jeex-terminal/internal/version.Current=${JEEX_VERSION}" -o /jeex-terminal ./cmd/jeex-terminal
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w -X github.com/ttyob/jeex-terminal/internal/version.Current=${JEEX_VERSION}" -o /jeex-terminal ./cmd/jeex-terminal
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates fontconfig font-dejavu font-wqy-zenhei && addgroup -S jeex && adduser -S -G jeex jeex

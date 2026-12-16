@@ -132,22 +132,6 @@ export interface WebService {
   createdAt?: string;
   updatedAt?: string;
 }
-export interface DatabaseConnection {
-  id: string;
-  userID?: string;
-  name: string;
-  jumpHostID: string;
-  driver: "mysql" | "postgres";
-  host: string;
-  port: number;
-  database: string;
-  username: string;
-  hasPassword: boolean;
-  tlsMode: "disable" | "skip-verify" | "verify";
-  readWrite: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-}
 export interface Host {
   id: string;
   userID?: string;

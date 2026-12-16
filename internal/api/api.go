@@ -35,7 +35,6 @@ import (
 	"github.com/pquerna/otp/totp"
 	"github.com/ttyob/jeex-terminal/internal/agent"
 	"github.com/ttyob/jeex-terminal/internal/config"
-	"github.com/ttyob/jeex-terminal/internal/database"
 	"github.com/ttyob/jeex-terminal/internal/forward"
 	"github.com/ttyob/jeex-terminal/internal/netdial"
 	"github.com/ttyob/jeex-terminal/internal/remotedesktop"
@@ -65,7 +64,6 @@ type API struct {
 	aiQueue           *aiQueueDispatcher
 	forwards          *forward.Manager
 	agents            *agent.Manager
-	databaseWorkspace *database.Manager
 	webProxies        *webProxyManager
 	desktops          *remotedesktop.Manager
 	tailscale         *tailnet.Manager
@@ -145,7 +143,7 @@ func newAPI(cfg config.Config, s *store.Store, v *security.Vault, t *terminal.Ma
 	desktops := remotedesktop.NewManager(s, v, t, cfg.GuacdAddr, cfg.DesktopProxyAddr, cfg.RDPDriveDir, cfg.RDPResizeMethod, cfg.RDPDisableGFX)
 	desktops.SetDialer(dialer)
 	forwards.SetDialer(dialer)
-	a := &API{cfg: cfg, store: s, vault: v, sshKeys: sshKeys, terminals: t, forwards: forwards, agents: agents, databaseWorkspace: database.NewManager(t), tailscale: tailscale, webProxies: newWebProxyManager(t, cfg.HostPortAddr), desktops: desktops, started: time.Now(), taskQueue: make(chan commandTaskRequest, 100), captchas: make(map[string]loginCaptcha), updateClient: &http.Client{Timeout: 10 * time.Second}, updateURL: defaultReleaseURL, shareViewers: make(map[string]map[string]*shareViewerConnection), shareFailures: make(map[string]shareFailure)}
+	a := &API{cfg: cfg, store: s, vault: v, sshKeys: sshKeys, terminals: t, forwards: forwards, agents: agents, tailscale: tailscale, webProxies: newWebProxyManager(t, cfg.HostPortAddr), desktops: desktops, started: time.Now(), taskQueue: make(chan commandTaskRequest, 100), captchas: make(map[string]loginCaptcha), updateClient: &http.Client{Timeout: 10 * time.Second}, updateURL: defaultReleaseURL, shareViewers: make(map[string]map[string]*shareViewerConnection), shareFailures: make(map[string]shareFailure)}
 	a.restoreAIModelConfig()
 	a.initSessionBridge()
 	a.initTelegram()
@@ -187,7 +185,6 @@ func (a *API) Router() http.Handler {
 		r.Use(a.authenticate)
 		r.Use(a.requirePasswordChange)
 		r.Use(a.requireUnlocked)
-		a.registerDatabaseWorkspaceRoutes(r)
 		a.registerMobileRoutes(r)
 		a.registerAIInteractionRoutes(r)
 		a.registerAITaskRoutes(r)
@@ -721,9 +718,6 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"user": u})
 }
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
-	if a.databaseWorkspace != nil {
-		a.databaseWorkspace.CloseUser(currentUser(r).ID)
-	}
 	a.revokeBrowserSessions(r)
 	a.clearSessionCookie(w, r)
 	writeJSON(w, 200, map[string]bool{"ok": true})
@@ -747,9 +741,6 @@ func (a *API) lockSession(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.SetAuthSessionLocked(currentAuthTokenHash(r), true); err != nil {
 		writeError(w, 500, "lock_failed", "无法锁定当前工作区")
 		return
-	}
-	if a.databaseWorkspace != nil {
-		a.databaseWorkspace.CloseUser(u.ID)
 	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

@@ -47,9 +47,6 @@ func (a *API) StartIntegrations() {
 	}
 }
 func (a *API) Close() {
-	if a.databaseWorkspace != nil {
-		a.databaseWorkspace.Close()
-	}
 	if a.aiQueue != nil {
 		a.aiQueue.stop()
 	}

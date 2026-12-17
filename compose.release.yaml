@@ -66,6 +66,7 @@ services:
       JEEX_SELF_UPDATE: "true"
     volumes:
       - ./data:/app/data
+      - ./clipboard:/app/clipboard
       - rdp-drives:/tmp/jeex-rdp-drives
 
   updater:

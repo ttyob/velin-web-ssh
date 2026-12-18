@@ -250,8 +250,8 @@ try {
     await dialog.locator('.el-dialog__headerbtn').click()
     await dialog.waitFor({ state: 'hidden' })
   }
-  const imagePreview = async (url, column, expectedSource) => {
-    await click(column)
+  const imagePreview = async (url, column, expectedSource, row = 0) => {
+    await click(column, row)
     await page.locator('.image-preview-dialog').waitFor({ state: 'visible', timeout: 5000 })
     const image = page.locator('.image-preview-dialog img')
     assert.equal(await image.getAttribute('src'), expectedSource)
@@ -291,10 +291,26 @@ try {
   assert.deepEqual(embeddedLinks.map(link => link.text), [embeddedPath], 'a prose prefix must stay outside the path link')
   await imagePreview(embeddedPath, 10, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
 
+  await paint(`结合刚才的 iPhone 实机截图 (${embeddedPath}) 来看`)
+  const proseLinks = await page.evaluate(() => window.links(1))
+  assert.deepEqual(proseLinks.map(link => link.text), [embeddedPath], 'Chinese prose and balanced parentheses must stay outside the file path')
+  await imagePreview(embeddedPath, proseLinks[0].range.start.x - 1, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
+
+  const wrappedPrefix = '.build/tmp/20261218-170337-ios-liquid-nav-shot/ios-dark-liquid-nav.p'
+  const wrappedPath = wrappedPrefix + 'ng'
+  await paint(`实机截图 (${wrappedPrefix}\r\nng) 来看`)
+  const firstWrappedLinks = await page.evaluate(() => window.links(1))
+  const secondWrappedLinks = await page.evaluate(() => window.links(2))
+  assert.deepEqual(firstWrappedLinks.map(link => link.text), [wrappedPath], 'a redraw-wrapped path must join its first fragment')
+  assert.deepEqual(secondWrappedLinks.map(link => link.text), [wrappedPath], 'the continuation row must expose the same full path')
+  assert.equal(firstWrappedLinks[0].range.start.y, 1)
+  assert.equal(firstWrappedLinks[0].range.end.y, 2)
+  await imagePreview(wrappedPath, 1, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + wrappedPath)}&session=link-test`, 1)
+
   const visibleRowLink = `• 设计图： ${embeddedPath}`
   await paint(osc(visibleRowLink, visibleRowLink))
   await imagePreview(embeddedPath, 13, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
-  console.log('Chinese prose and list bullets stay outside embedded file path targets')
+  console.log('Chinese prose, balanced delimiters, list bullets and redraw-wrapped file paths stay clickable')
 
   await paint(osc(basic, '打开网页的长标题跨行显示以验证实际点击范围'), 12)
   await preview(basic, 2, 1)

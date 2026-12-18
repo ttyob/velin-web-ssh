@@ -188,7 +188,28 @@ function canContinueVisualURL(raw: string, row: RowText, tokenEnd: number, colum
   return raw.length >= 24 && endColumn >= columns - 2;
 }
 
-function visualURLLinks(terminal: Terminal, requestedRow: number, handler: TerminalLinkHandler) {
+function canContinueVisualFile(raw: string, row: RowText, tokenEnd: number, columns: number) {
+  const value = trimToken(raw, 0).value;
+  const withoutQuery = value.split(/[?#]/, 1)[0] || "";
+  if (imageExtension.test(withoutQuery) || htmlExtension.test(withoutQuery)) return false;
+  if (!value.includes("/")) return false;
+  const endColumn = row.columns[Math.max(0, tokenEnd - 1)] ?? 0;
+  const lastSegment = value.slice(value.lastIndexOf("/") + 1);
+  // TUIs may wrap in the middle of an extension (`...nav.p` + `ng)`).
+  const partialExtension = /\.(?:[a-z\d]{0,11})$/i.test(lastSegment);
+  return partialExtension || /[\/_.-]$/.test(value) || endColumn >= columns - 2;
+}
+
+function visualLinkKind(value: string, row: RowText, tokenEnd: number, columns: number): LinkKind | undefined {
+  if (urlPrefix.test(value)) return "url";
+  const target = terminalHyperlinkTarget(value);
+  if (target && target.kind !== "file-name") return target.kind;
+  const endColumn = row.columns[Math.max(0, tokenEnd - 1)] ?? 0;
+  if (endColumn >= columns - 2 && value.includes("/") && /\.[a-z\d]{0,11}$/i.test(value)) return "file";
+  return;
+}
+
+function visualLinks(terminal: Terminal, requestedRow: number, handler: TerminalLinkHandler) {
   const links: ILink[] = [];
   const firstRow = Math.max(0, requestedRow - visualLinkSearchRows);
   for (let startRow = firstRow; startRow <= requestedRow; startRow++) {
@@ -196,7 +217,8 @@ function visualURLLinks(terminal: Terminal, requestedRow: number, handler: Termi
     if (!row) continue;
     for (const match of row.text.matchAll(tokenPattern)) {
       const initial = trimToken(match[0], match.index || 0);
-      if (!urlPrefix.test(initial.value)) continue;
+      const initialEnd = (match.index || 0) + match[0].length;
+      if (!visualLinkKind(initial.value, row, initialEnd, terminal.cols)) continue;
 
       const pieces: RowText[] = [{
         text: match[0],
@@ -209,7 +231,10 @@ function visualURLLinks(terminal: Terminal, requestedRow: number, handler: Termi
       for (let nextRow = startRow + 1;
         nextRow < terminal.buffer.active.length && nextRow <= startRow + visualLinkSearchRows;
         nextRow++) {
-        if (!canContinueVisualURL(raw, currentRow, tokenEnd, terminal.cols)) break;
+        if (!(
+          canContinueVisualURL(raw, currentRow, tokenEnd, terminal.cols) ||
+          canContinueVisualFile(raw, currentRow, tokenEnd, terminal.cols)
+        )) break;
         // Native xterm wrapping is already handled by logicalRows(). This path
         // covers applications such as Codex that repaint a continuation line.
         if (terminal.buffer.active.getLine(nextRow)?.isWrapped) break;
@@ -231,17 +256,19 @@ function visualURLLinks(terminal: Terminal, requestedRow: number, handler: Termi
       if (pieces.length < 2 || pieces.at(-1)!.row < requestedRow) continue;
 
       const token = trimToken(raw, 0);
+      const target = terminalHyperlinkTarget(token.value);
+      if (!target) continue;
       const start = pointAt(pieces, token.start);
       const end = pointAt(pieces, Math.max(token.start, token.end - 1));
       links.push({
-        text: token.value,
+        text: target.value,
         range: {
           start: { x: start.x + 1, y: start.y + 1 },
           end: { x: end.x + 1, y: end.y + 1 },
         },
         activate: (event, value) => {
           if (event.button !== 0 || terminal.hasSelection()) return;
-          handler(event, value, "url");
+          handler(event, value, target.kind);
         },
       });
     }
@@ -298,7 +325,7 @@ function linksFor(terminal: Terminal, lineNumber: number, handler: TerminalLinkH
   let matching = links.filter((link) =>
     link.range.start.y <= lineNumber && link.range.end.y >= lineNumber,
   );
-  for (const link of visualURLLinks(terminal, requestedRow, handler)) {
+  for (const link of visualLinks(terminal, requestedRow, handler)) {
     const linkStart = link.range.start.y * terminal.cols + link.range.start.x;
     const linkEnd = link.range.end.y * terminal.cols + link.range.end.x;
     matching = matching.filter((existing) => {

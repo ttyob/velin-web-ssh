@@ -78,6 +78,30 @@ try {
   await page.route('**/api/sftp/**/preview-image?*', route => route.fulfill({ body: pixel, contentType: 'image/png' }))
   await page.route('https://images.example.test/**', route => route.fulfill({ body: pixel, contentType: 'image/png' }))
   await page.route('**/api/sftp/**/download?*', route => route.fulfill({ body: 'fixture', contentType: 'application/octet-stream', headers: { 'Content-Disposition': 'attachment; filename=fixture.bin' } }))
+  const shareRequests = []
+  let shareSequence = 0
+  await page.route('**/api/sftp/**/share?*', async route => {
+    const requestURL = new URL(route.request().url())
+    const body = route.request().postDataJSON()
+    shareSequence++
+    shareRequests.push({ hostID: requestURL.pathname.split('/')[3], sessionID: requestURL.searchParams.get('session'), body })
+    if (body.path.endsWith('/share-fallback.bin')) {
+      await route.fulfill({ status: 500, json: { code: 'share_unavailable', message: '测试分享创建失败' } })
+      return
+    }
+    await route.fulfill({ json: {
+      id: `share-${shareSequence}`,
+      hostID: requestURL.pathname.split('/')[3],
+      sessionID: requestURL.searchParams.get('session'),
+      remotePath: body.path,
+      fileName: body.path.replace(/[\/]+$/, '').split(/[\/]/).pop() || 'remote-file',
+      passwordRequired: false,
+      expiresAt: '2026-12-17T12:15:00Z',
+      createdAt: '2026-12-17T12:00:00Z',
+      active: true,
+      url: `/file-share/scan-${shareSequence}`,
+    } })
+  })
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__terminal_links__.html`)
   await page.waitForFunction(() => window.terminal && window.messages.some(m => m.type === 'resize'))
   await page.waitForFunction(() => !document.querySelector('.terminal-resize-snapshot'))
@@ -197,6 +221,35 @@ try {
   }
   console.log('Wide cells, independent image links and mouse-aware tmux/SSH clicks passed')
   const osc = (url, label) => `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`
+  const downloadSharedFile = async (expectedPath, hostID, column = 3) => {
+    const requestIndex = shareRequests.length
+    await click(column)
+    const dialog = page.locator('.terminal-link-dialog')
+    await dialog.waitFor({ state: 'visible', timeout: 5000 })
+    await dialog.locator('.terminal-link-qr svg').waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(await dialog.locator('.el-dialog__title').textContent(), '扫码下载文件')
+    assert.equal(await dialog.locator('.terminal-link-qr svg').count(), 1, 'file links must render a scan download QR code')
+    const request = shareRequests[requestIndex]
+    assert(request, 'clicking a file link must create a temporary file share')
+    assert.equal(request.hostID, hostID)
+    assert.equal(request.sessionID, 'link-test')
+    assert.equal(request.body.path, expectedPath)
+    assert.equal(request.body.expiresInMinutes, 15)
+    assert.equal(request.body.password, undefined, 'automatic terminal shares must not require a password')
+    const shareURL = await dialog.locator('.terminal-link-preview code').textContent()
+    assert.match(shareURL, /\/file-share\/scan-\d+$/)
+    if (process.env.TERMINAL_LINK_FILE_SCREENSHOT) await dialog.screenshot({ path: process.env.TERMINAL_LINK_FILE_SCREENSHOT })
+    const downloading = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: '直接下载', exact: true }).click()
+    const file = await downloading
+    const url = new URL(file.url())
+    assert.equal(url.pathname, `/api/sftp/${hostID}/download`)
+    assert.equal(url.searchParams.get('path'), expectedPath)
+    assert.equal(url.searchParams.get('session'), 'link-test')
+    await file.delete()
+    await dialog.locator('.el-dialog__headerbtn').click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
   const imagePreview = async (url, column, expectedSource) => {
     await click(column)
     await page.locator('.image-preview-dialog').waitFor({ state: 'visible', timeout: 5000 })
@@ -231,20 +284,37 @@ try {
 
   await paint('./clipboard/photo.png')
   await imagePreview('./clipboard/photo.png', 4, '/api/sftp/link-host/preview-image?path=%2Fproject%2F.%2Fclipboard%2Fphoto.png&session=link-test')
+
+  const embeddedPath = '.build/tmp/20261217-160930-search-page-sketches/search-option-1-large-header.png'
+  await paint(`设计图：${embeddedPath}`)
+  const embeddedLinks = await page.evaluate(() => window.links(1))
+  assert.deepEqual(embeddedLinks.map(link => link.text), [embeddedPath], 'a prose prefix must stay outside the path link')
+  await imagePreview(embeddedPath, 10, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
+
+  const visibleRowLink = `• 设计图： ${embeddedPath}`
+  await paint(osc(visibleRowLink, visibleRowLink))
+  await imagePreview(embeddedPath, 13, `/api/sftp/link-host/preview-image?path=${encodeURIComponent('/project/' + embeddedPath)}&session=link-test`)
+  console.log('Chinese prose and list bullets stay outside embedded file path targets')
+
   await paint(osc(basic, '打开网页的长标题跨行显示以验证实际点击范围'), 12)
   await preview(basic, 2, 1)
-  for (const path of ['/project/client.apk', './client.apk', '/tmp/openluat_sim_switch.html', 'file:///tmp/openluat_sim_switch.html']) {
+  for (const path of ['/project/client.apk', './client.apk', '/www/wwwroot/kaifa/danmu-linux-amd64', '/tmp/openluat_sim_switch.html', 'file:///tmp/openluat_sim_switch.html']) {
     await paint(osc(path, 'openluat_sim_switch.html'))
-    const downloading = page.waitForEvent('download')
-    await click(3)
-    const file = await downloading
-    const url = new URL(file.url())
-    assert.equal(url.pathname, '/api/sftp/link-host/download')
-    assert.equal(url.searchParams.get('path'), path.startsWith('file:') ? new URL(path).pathname : path.startsWith('/') ? path : '/project/' + path)
-    assert.equal(url.searchParams.get('session'), 'link-test')
-    await file.delete()
+    const expectedPath = path.startsWith('file:') ? new URL(path).pathname : path.startsWith('/') ? path : '/project/' + path
+    await downloadSharedFile(expectedPath, 'link-host')
   }
-  console.log('Existing image paths, wrapped OSC labels and connected-host file downloads passed')
+  await paint(osc('/project/share-fallback.bin', '分享失败回退'))
+  const fallbackDownloading = page.waitForEvent('download')
+  await click(3)
+  const fallbackFile = await fallbackDownloading
+  const fallbackURL = new URL(fallbackFile.url())
+  assert.equal(fallbackURL.pathname, '/api/sftp/link-host/download')
+  assert.equal(fallbackURL.searchParams.get('path'), '/project/share-fallback.bin')
+  assert.equal(fallbackURL.searchParams.get('session'), 'link-test')
+  await fallbackFile.delete()
+  await page.locator('.terminal-link-dialog:visible').waitFor({ state: 'hidden' }).catch(() => {})
+  assert.equal(await page.locator('.terminal-link-dialog:visible').count(), 0, 'share creation failure must close the dialog and use the original download path')
+  console.log('Existing image paths, wrapped OSC labels, scan downloads and direct-download fallback passed')
 
 
   // Real Codex local-file buttons may be styled text with no OSC 8 URI.
@@ -256,14 +326,7 @@ try {
     const target = '/tmp/openluat_sim_switch.html'
     for (const value of [target, 'file://' + target]) {
       await paint(capture + value)
-      const downloading = page.waitForEvent('download')
-      await click(7)
-      const file = await downloading
-      const url = new URL(file.url())
-      assert.equal(url.pathname, '/api/sftp/homecloud-111/download')
-      assert.equal(url.searchParams.get('path'), target)
-      assert.equal(url.searchParams.get('session'), 'link-test')
-      await file.delete()
+      await downloadSharedFile(target, 'homecloud-111', 7)
     }
     await paint(capture + '\x1b[4;34mopenluat_sim_switch.html\x1b[0m')
     await click(7)
@@ -271,14 +334,23 @@ try {
     const pathInput = page.locator('.el-message-box input')
     assert.equal(await pathInput.inputValue(), '', 'a basename must never silently guess the server or cwd')
     await pathInput.fill(target)
-    const downloading = page.waitForEvent('download')
     await page.getByRole('button', { name: '下载文件', exact: true }).click()
+    await page.locator('.el-message-box').waitFor({ state: 'hidden' })
+    const dialog = page.locator('.terminal-link-dialog')
+    await dialog.waitFor({ state: 'visible', timeout: 5000 })
+    await dialog.locator('.terminal-link-qr svg').waitFor({ state: 'visible', timeout: 5000 })
+    const request = shareRequests.at(-1)
+    assert.equal(request.hostID, 'homecloud-111')
+    assert.equal(request.body.path, target)
+    const downloading = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: '直接下载', exact: true }).click()
     const file = await downloading
     const url = new URL(file.url())
     assert.equal(url.pathname, '/api/sftp/homecloud-111/download')
     assert.equal(url.searchParams.get('path'), target)
     await file.delete()
-    await page.locator('.el-message-box').waitFor({ state: 'hidden' })
+    await dialog.locator('.el-dialog__headerbtn').click()
+    await dialog.waitFor({ state: 'hidden' })
     const forwarded = await page.evaluate(() => window.messages.filter(m => m.type === 'click_application' || m.type === 'input' && atob(m.data).includes('\x1b[<0;')))
     assert.deepEqual(forwarded, [], 'a file click must not also reach the Codex file viewer')
   }

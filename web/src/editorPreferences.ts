@@ -19,10 +19,10 @@ export type EditorSettings = {
   retainedEditors: number;
 };
 const settingsKey = 'velin-editor-preferences:v1';
-export const defaultEditorSettings: EditorSettings = { fontSize: 14, treeFontSize: 13, colorTheme: 'phpstorm', treeTextColor: '', treeActiveColor: '', wrap: false, whitespace: false, autoSave: false, foldGutter: true, activeLine: true, scrollPastEnd: true, keymap: 'phpstorm', completion: true, retainedEditors: 12 };
+export const defaultEditorSettings: EditorSettings = { fontSize: 14, treeFontSize: 13, colorTheme: 'inherit', treeTextColor: '', treeActiveColor: '', wrap: false, whitespace: false, autoSave: false, foldGutter: true, activeLine: true, scrollPastEnd: true, keymap: 'phpstorm', completion: true, retainedEditors: 12 };
 export const editorColorThemeOptions: Array<{ id: EditorColorTheme; name: string; detail: string }> = [
-  { id: 'phpstorm', name: 'PhpStorm', detail: 'Darcula 深灰与低疲劳配色' },
   { id: 'inherit', name: '跟随界面', detail: '沿用当前界面主题' },
+  { id: 'phpstorm', name: 'PhpStorm', detail: 'Darcula 深灰与低疲劳配色' },
   { id: 'midnight', name: '深海蓝', detail: '冷色背景与柔和语法色' },
   { id: 'graphite', name: '石墨', detail: '中性深灰与低刺激配色' },
   { id: 'paper', name: '纸白', detail: '明亮背景与深色代码' },

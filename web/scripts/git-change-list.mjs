@@ -50,7 +50,9 @@ try {
   await file(longPath).waitFor();
   assert.equal(await page.locator('.code-change-action').count(), 0);
   assert.equal(await page.locator('.code-change-row').first().locator('button').count(), 1);
-  assert.equal(await page.locator('.code-change-row').first().locator('svg').count(), 0);
+  assert.equal(await page.locator('.code-change-row').first().locator('.file-type-icon').count(), 1, 'every changed file starts with its file-type icon');
+  assert.equal(await file(longPath).locator('.file-type-icon').getAttribute('data-file-kind'), 'vue');
+  assert.equal(await file('src/components/feature/settings/new-file.ts').locator('.file-type-icon').getAttribute('data-file-kind'), 'typescript');
   assert.equal(await file(longPath).locator('[aria-label="修改"]').textContent(), 'M');
   assert.equal(await file('src/components/feature/settings/new-file.ts').locator('[aria-label="新增（未跟踪）"]').textContent(), 'A');
   assert.equal(await file('src/deleted.ts').locator('[aria-label="删除"]').textContent(), 'D');

@@ -11,7 +11,7 @@ const props = defineProps<{
   sessionId?: string;
   source?: string;
   downloadSource?: string;
-  file?: { name: string; path: string; size?: number };
+  file?: { name: string; path: string; size?: number; modifiedAt?: string };
 }>();
 const emit = defineEmits<{ "update:modelValue": [boolean]; error: [] }>();
 const loaded = ref(false);
@@ -20,17 +20,28 @@ const dimensions = ref<{ width: number; height: number }>();
 
 const hostID = computed(() => props.host?.id || props.hostId || "");
 
+const revision = computed(() => {
+  if (!props.file || (!props.file.modifiedAt && props.file.size == null)) return "";
+  return [props.file.modifiedAt || "", props.file.size ?? ""].join(":");
+});
+
 const source = computed(() => {
   if (props.source) return props.source;
   if (!hostID.value || !props.file) return "";
   const session = props.sessionId
     ? `&session=${encodeURIComponent(props.sessionId)}`
     : "";
-  return `/api/sftp/${hostID.value}/preview-image?path=${encodeURIComponent(props.file.path)}${session}`;
+  // SFTP paths do not change when a file is overwritten. Include the stat
+  // version so replacing image.png with another image invalidates both the
+  // browser image cache and any in-memory decoded bitmap.
+  const version = revision.value
+    ? `&v=${encodeURIComponent(revision.value)}`
+    : "";
+  return `/api/sftp/${hostID.value}/preview-image?path=${encodeURIComponent(props.file.path)}${session}${version}`;
 });
 
 watch(
-  () => [props.modelValue, props.file?.path],
+  () => [props.modelValue, props.file?.path, revision.value],
   () => {
     loaded.value = false;
     failed.value = false;

@@ -789,6 +789,11 @@ body {
 }
 
 .terminal-link-qr {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: min(256px, calc(100vw - 76px));
+  aspect-ratio: 1;
   padding: 12px;
   border: 1px solid #d8dedb;
   border-radius: var(--radius-md);
@@ -796,10 +801,42 @@ body {
   box-shadow: 0 10px 28px #05080724;
 }
 
-.terminal-link-qr svg {
+.terminal-link-qr > svg {
   display: block;
-  width: min(232px, calc(100vw - 96px));
-  height: auto;
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-link-loading {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  color: #52615c;
+  text-align: center;
+}
+
+.terminal-link-loading small {
+  font-size: 12px;
+}
+
+.terminal-link-loading-spinner {
+  width: 26px;
+  height: 26px;
+  border: 2px solid #dce5e1;
+  border-top-color: var(--accent);
+  border-radius: 999px;
+  animation: terminal-link-spin .7s linear infinite;
+}
+
+.terminal-link-preview small {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+@keyframes terminal-link-spin {
+  to { transform: rotate(360deg); }
 }
 
 .terminal-link-preview strong {

@@ -8,7 +8,6 @@ import {
   CirclePlus,
   Download,
   FileDiff,
-  FilePenLine,
   Folder,
   FolderTree,
   GitBranch,
@@ -62,7 +61,7 @@ import FileTypeIcon from "./FileTypeIcon.vue";
 import CodeDiffDialog from "./CodeDiffDialog.vue";
 import type { GitCommitMetrics } from "../gitAI";
 import GitBranchMergeDialog from "./GitBranchMergeDialog.vue";
-import { mergeConflictLabel, mergeSideLabel, mergeSideState } from "../gitMergeState";
+import GitConflictCenter from "./GitConflictCenter.vue";
 
 const GitCompareDialog = defineAsyncComponent(
   () => import("./GitCompareDialog.vue"),
@@ -168,6 +167,7 @@ const commitDiffError = ref("");
 const mergeInProgress = ref(false);
 const mergeSession = ref<GitMergeSession>();
 const mergeSessionLoading = ref(false);
+const conflictCenterOpen = ref(false);
 const focusedMergePath = ref("");
 const mergeCompleting = ref(false);
 const operationState = ref<"merge" | "rebase" | "cherry-pick" | "revert" | "">("");
@@ -338,6 +338,8 @@ async function loadMergeSession(): Promise<boolean> {
       if (session.operation) operationState.value = session.operation;
     } else {
       focusedMergePath.value = "";
+      mergeInProgress.value = Boolean(session.operation);
+      operationState.value = session.operation || "";
     }
     return true;
   } catch (cause) {
@@ -350,6 +352,10 @@ function mergeDisplayFiles(): GitMergeFile[] { return mergeSession.value?.files 
 function mergeFileChange(file: GitMergeFile): GitChange {
   const item = changes.value.find(change => change.path === file.path);
   return item || { index: file.status[0] || "U", worktree: file.status[1] || "U", path: file.path };
+}
+async function openConflictCenter() {
+  conflictCenterOpen.value = true;
+  await loadMergeSession();
 }
 async function resolveMergeFile(file: GitMergeFile, resolution: "ours" | "theirs" | "delete") {
   if (!gitAPI.value || !repoRoot.value) return;
@@ -364,8 +370,6 @@ async function resolveMergeFile(file: GitMergeFile, resolution: "ours" | "theirs
     await refresh(true);
     await loadMergeSession();
     emit("changed");
-    const next = mergeSession.value?.files[0];
-    if (next) void editConflict(mergeFileChange(next));
   } catch (cause) { operationError.value = cause instanceof Error ? cause.message : "冲突解决失败"; }
 }
 async function resolveAllMergeFiles(resolution: "ours" | "theirs") {
@@ -385,9 +389,6 @@ async function resolveAllMergeFiles(resolution: "ours" | "theirs") {
 async function editMergeFile(file: GitMergeFile) {
   focusedMergePath.value = file.path;
     await editConflict(mergeFileChange(file));
-}
-function mergeFileState(file: GitMergeFile, side: "ours" | "theirs") {
-  return mergeSideLabel(mergeSideState(file.stages, side));
 }
 function rememberBranch(name: string) {
   if (!repoRoot.value || name === "HEAD" || name.startsWith("(") || name === lastRecordedBranch) return;
@@ -541,9 +542,8 @@ function pollTask(taskID: string) {
       if (task.action === "pull" && task.status === "succeeded") ElMessage.success("已拉取最新代码");
       if (conflicts.value.length && (gitTaskMayChangeWorktree(task.action) || gitTaskHasConflict(`${task.error || ""}\n${task.output || ""}`))) {
         activeTab.value = "status";
-        const firstConflict = conflicts.value[0];
-        if (firstConflict && !changePreviewOpen.value) editConflict(firstConflict);
-        ElMessage.warning(`Git 操作产生了 ${conflicts.value.length} 个冲突，已打开首个文件；其余文件可在状态页处理`);
+        void openConflictCenter();
+        ElMessage.warning(`Git 操作产生了 ${conflicts.value.length} 个冲突，已打开冲突中心`);
       }
       emit("changed");
       void loadTaskHistory();
@@ -957,6 +957,7 @@ async function completeMergeSession() {
     if (mergeDisplayFiles().length) return ElMessage.warning("请先解决全部冲突");
     const action = kind === "rebase" ? "rebase --continue" : kind === "cherry-pick" ? "cherry-pick --continue" : kind === "revert" ? "revert --continue" : "merge --continue";
     await runOperation(`${kind}-continue`, () => command(gitCommand(`-c core.editor=true ${action}`)).then(() => undefined), `${operationLabelText.value}已完成`);
+    conflictCenterOpen.value = false;
   } finally {
     mergeCompleting.value = false;
   }
@@ -975,6 +976,7 @@ async function abortMerge() {
   const kind = operationState.value;
   const action = kind === "rebase" ? "rebase --abort" : kind === "cherry-pick" ? "cherry-pick --abort" : kind === "revert" ? "revert --abort" : "merge --abort";
   await runOperation(`${kind || "merge"}-abort`, () => command(gitCommand(action)).then(() => undefined), `已中止${operationLabelText.value}`);
+  conflictCenterOpen.value = false;
 }
 async function skipOperationStep() {
   const kind = operationState.value;
@@ -1283,20 +1285,22 @@ watch(
     window.clearInterval(remoteRefreshTimer);
     remoteRefreshTimer = undefined;
     refreshEpoch++; ancillaryEpoch++; secondaryEpoch++; loading.value = false; refreshing.value = false; initialLoadFinished.value = false;
-    if (!open) { aiCommitController?.abort(); changePreviewOpen.value = false; commitDetailOpen.value = false; commitDiffOpen.value = false; conflictAnalysisOpen.value = false; taskHistoryOpen.value = false; return; }
+    if (!open) { aiCommitController?.abort(); changePreviewOpen.value = false; conflictCenterOpen.value = false; commitDetailOpen.value = false; commitDiffOpen.value = false; conflictAnalysisOpen.value = false; taskHistoryOpen.value = false; return; }
     aiCommitMetrics.value = undefined;
     activeTab.value = props.initialTab || "status";
     repoPath.value = props.initialPath?.trim() || props.host?.initialDirectory || ".";
     repoRoot.value = ""; changes.value = []; commits.value = []; branches.value = []; remotes.value = []; commitFiles.value = []; commitParent.value = "";
+    mergeSession.value = undefined; operationState.value = ""; mergeInProgress.value = false; focusedMergePath.value = props.initialConflict?.path || "";
     operationError.value = ""; expandedChangePaths.value = []; selectedChangePath.value = "";
     try { commitMessage.value = localStorage.getItem(draftKey.value) || ""; } catch { commitMessage.value = ""; }
     lastRemoteRefreshAttempt = 0;
     error.value = "";
     status.value = undefined;
-    previewChange.value = props.initialConflict;
-    previewMerge.value = Boolean(props.initialConflict);
-    changePreviewOpen.value = Boolean(props.initialConflict);
-    void refresh().then(() => { if (props.modelValue && activeTab.value === "history") void loadHistory(true); });
+    previewChange.value = undefined;
+    previewMerge.value = false;
+    changePreviewOpen.value = false;
+    conflictCenterOpen.value = Boolean(props.initialConflict);
+    void refresh().then(() => { if (props.modelValue && activeTab.value === "history") void loadHistory(true); if (props.modelValue && props.initialConflict) void loadMergeSession(); });
     remoteRefreshTimer = window.setInterval(() => {
       if (!busy.value && !loading.value) void refreshRemoteStatus(true, true);
     }, REMOTE_REFRESH_INTERVAL);
@@ -1373,27 +1377,18 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
             <span v-if="behind" class="git-behind-label">落后 {{ behind }}</span>
             <span v-if="tracking && !ahead && !behind" class="git-clean-label"><Check :size="13" />已同步</span>
           </div>
-          <section v-if="operationState" v-loading="mergeSessionLoading" class="git-conflicts git-conflict-focus-panel">
-            <div class="git-conflict-heading">
-              <CircleAlert :size="18" />
-              <div>
-                <strong>正在{{ operationLabelText }}<span v-if="mergeDisplayFiles().length" class="git-conflict-position"> · {{ mergeDisplayFiles().length }} 个文件待处理</span></strong>
-                <span v-if="mergeDisplayFiles().length">{{ mergeProgress }}/{{ mergeSession?.total || mergeDisplayFiles().length }} 个冲突文件已解决，{{ mergeDisplayFiles().length }} 个仍需处理</span>
-                <span v-else>未合并索引已清理，可以继续完成操作</span>
-              </div>
-                <el-button v-if="mergeDisplayFiles().length" text size="small" :disabled="Boolean(busy)" @click="resolveAllMergeFiles('ours')">全部使用当前</el-button><el-button v-if="mergeDisplayFiles().length" text size="small" :disabled="Boolean(busy)" @click="resolveAllMergeFiles('theirs')">全部使用传入</el-button><el-button size="small" :disabled="Boolean(busy)" :loading="busy === `${operationState}-abort`" @click="abortMerge">中止{{ operationLabelText }}</el-button>
-                <el-button v-if="operationState !== 'merge'" size="small" :disabled="Boolean(busy)" :loading="busy === `${operationState}-skip`" @click="skipOperationStep">跳过当前步骤</el-button>
-              <el-button size="small" type="primary" :disabled="Boolean(busy) || mergeCompleting || mergeDisplayFiles().length > 0" :loading="mergeCompleting || busy === `${operationState}-continue`" @click="completeMergeSession">继续{{ operationLabelText }}</el-button>
+          <section v-if="operationState" v-loading="mergeSessionLoading" class="git-conflict-summary" aria-label="Git 冲突摘要">
+            <span class="git-conflict-summary-icon"><CircleAlert :size="19" /></span>
+            <div class="git-conflict-summary-copy">
+              <strong>正在{{ operationLabelText }}</strong>
+              <span v-if="mergeDisplayFiles().length">{{ mergeProgress }}/{{ mergeSession?.total || mergeDisplayFiles().length }} 个冲突文件已解决，{{ mergeDisplayFiles().length }} 个仍需处理</span>
+              <span v-else>冲突已全部解决，可以继续完成{{ operationLabelText }}</span>
             </div>
-            <div v-for="item in mergeDisplayFiles()" :key="`conflict-${item.path}`" class="git-conflict-row" :class="{ active: focusedMergePath === item.path }">
-              <div><FileDiff :size="15" /><code>{{ item.path }}</code><span class="git-conflict-type">{{ mergeConflictLabel[item.conflictType] }}</span><small class="git-conflict-sides">当前 {{ mergeFileState(item, 'ours') }} · 传入 {{ mergeFileState(item, 'theirs') }}</small></div>
-              <div class="git-conflict-actions">
-                <el-button text size="small" :icon="FilePenLine" :disabled="Boolean(busy) || item.binary" @click="editMergeFile(item)">手动编辑</el-button>
-                <el-button text size="small" :icon="Sparkles" :disabled="Boolean(busy) || !status?.aiConfigured" @click="analyzeConflict(mergeFileChange(item))">AI 分析</el-button>
-                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'ours')">使用当前</el-button>
-                <el-button text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'theirs')">使用传入</el-button>
-                <el-button v-if="!item.stages.ours || !item.stages.theirs" text size="small" :disabled="Boolean(busy)" @click="resolveMergeFile(item, 'delete')">接受删除</el-button>
-              </div>
+            <div class="git-conflict-summary-actions">
+              <el-button size="small" @click="abortMerge" :loading="busy === `${operationState}-abort`" :disabled="Boolean(busy)">中止</el-button>
+              <el-button v-if="operationState !== 'merge'" size="small" @click="skipOperationStep" :loading="busy === `${operationState}-skip`" :disabled="Boolean(busy)">跳过</el-button>
+              <el-button v-if="mergeDisplayFiles().length" size="small" type="primary" @click="openConflictCenter">处理冲突</el-button>
+              <el-button v-else size="small" type="primary" :loading="mergeCompleting || busy === `${operationState}-continue`" :disabled="Boolean(busy) || mergeCompleting" @click="completeMergeSession">继续{{ operationLabelText }}</el-button>
             </div>
           </section>
           <div class="git-status-layout">
@@ -1453,7 +1448,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
             <section class="git-history-detail" aria-label="提交详情预览">
               <template v-if="commitDetailHash">
                 <header class="git-history-detail-heading"><div><strong>{{ commitMeta?.message || '提交详情' }}</strong><code>{{ commitDetailHash }}</code></div><div><el-button text size="small" :icon="Check" @click="copyCommitHash">复制哈希</el-button><el-button text size="small" :icon="Maximize2" aria-label="放大查看提交详情" title="放大查看完整提交信息" @click="showCommit(commits.find(item => item.hash === commitDetailHash) || commits[0])">放大查看</el-button><el-button text size="small" :icon="RotateCcw" :disabled="Boolean(busy) || !commitParent" :loading="busy === 'revert'" @click="createFixupOrCherryPick('revert')">回退</el-button><el-button text size="small" :icon="Cherry" :disabled="Boolean(busy) || !commitParent" :loading="busy === 'cherry-pick'" @click="createFixupOrCherryPick('cherry-pick')">拣选</el-button></div></header>
-                <div class="git-history-detail-scroll" v-loading="commitDetailLoading"><div v-if="commitMeta" class="git-history-author"><span>{{ commitMeta.author }} &lt;{{ commitMeta.authorEmail }}&gt;</span><time>{{ commitMeta.authoredAt }}</time><small v-if="commitMeta.parents.length">父提交 {{ commitMeta.parents[0]?.slice(0, 10) }}</small></div><div v-if="commitMeta" class="git-history-message">{{ commitMeta.message }}</div><section v-if="commitMeta" class="git-commit-files"><header><strong>更改文件</strong><span>{{ commitFiles.length }}</span></header><div v-for="file in commitFiles" :key="`${file.status}:${file.path}`"><code>{{ file.status }}</code><button :title="'查看此次提交对该文件的差异'" @click="compareCommitFile(file)">{{ file.originalPath ? `${file.originalPath} → ${file.path}` : file.path }}</button></div></section></div>
+                <div class="git-history-detail-scroll" v-loading="commitDetailLoading"><div v-if="commitMeta" class="git-history-author"><span>{{ commitMeta.author }} &lt;{{ commitMeta.authorEmail }}&gt;</span><time>{{ commitMeta.authoredAt }}</time><small v-if="commitMeta.parents.length">父提交 {{ commitMeta.parents[0]?.slice(0, 10) }}</small></div><div v-if="commitMeta" class="git-history-message">{{ commitMeta.message }}</div><section v-if="commitMeta" class="git-commit-files"><header><strong>更改文件</strong><span>{{ commitFiles.length }}</span></header><div v-for="file in commitFiles" :key="`${file.status}:${file.path}`"><code>{{ file.status }}</code><FileTypeIcon :path="file.path" :size="14" /><button :title="'查看此次提交对该文件的差异'" @click="compareCommitFile(file)">{{ file.originalPath ? `${file.originalPath} → ${file.path}` : file.path }}</button></div></section></div>
               </template>
               <div v-else class="git-empty"><GitCommitHorizontal :size="28" /><strong>选择一个提交查看详情</strong><span>使用上下方向键或点击左侧提交，直接在这里查看作者、说明和文件差异。</span></div>
             </section>
@@ -1522,6 +1517,25 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 
   </GitSurface>
 
+  <GitConflictCenter
+    v-model="conflictCenterOpen"
+    :embedded="embedded"
+    :session="mergeSession"
+    :loading="mergeSessionLoading"
+    :busy="Boolean(busy) || mergeCompleting"
+    :initial-path="focusedMergePath"
+    :operation-label="operationLabelText"
+    :progress="mergeProgress"
+    :ai-configured="status?.aiConfigured"
+    @resolve="resolveMergeFile"
+    @resolve-all="resolveAllMergeFiles"
+    @manual="editMergeFile"
+    @analyze="file => analyzeConflict(mergeFileChange(file))"
+    @continue="completeMergeSession"
+    @abort="abortMerge"
+    @refresh="loadMergeSession"
+  />
+
   <GitCompareDialog
     ref="compareRef"
     v-model="changePreviewOpen"
@@ -1533,6 +1547,8 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
     :repository="repoRoot || repoPath"
     :change="previewChange"
     :merge="previewMerge"
+    :left-label="mergeSession?.branch || branch || '当前分支'"
+    :right-label="mergeSession?.incoming || '传入版本'"
     :ai-configured="status?.aiConfigured"
     @saved="() => { refresh(); loadMergeSession(); emit('changed'); }"
   />
@@ -1543,7 +1559,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
     <div class="git-commit-detail-heading"><div class="git-commit-hash">{{ commitDetailHash }}</div><el-button text size="small" :icon="Check" @click="copyCommitHash">复制哈希</el-button></div>
     <pre v-loading="commitDetailLoading">{{ commitDetail }}</pre>
     <section v-if="commitMeta" class="git-commit-metadata"><div><span>作者</span><strong>{{ commitMeta.author }} &lt;{{ commitMeta.authorEmail }}&gt;</strong><small>{{ commitMeta.authoredAt }}</small></div><div><span>父提交</span><strong>{{ commitMeta.parents.join(' ') || '根提交' }}</strong><small>{{ commitMeta.committedAt }}</small></div></section>
-    <section class="git-commit-files"><header><strong>更改文件</strong><span>{{ commitFiles.length }}</span></header><div v-for="file in commitFiles" :key="`${file.status}:${file.path}`"><code>{{ file.status }}</code><button :title="'查看此次提交对该文件的差异'" @click="compareCommitFile(file)">{{ file.originalPath ? `${file.originalPath} → ${file.path}` : file.path }}</button></div></section>
+    <section class="git-commit-files"><header><strong>更改文件</strong><span>{{ commitFiles.length }}</span></header><div v-for="file in commitFiles" :key="`${file.status}:${file.path}`"><code>{{ file.status }}</code><FileTypeIcon :path="file.path" :size="14" /><button :title="'查看此次提交对该文件的差异'" @click="compareCommitFile(file)">{{ file.originalPath ? `${file.originalPath} → ${file.path}` : file.path }}</button></div></section>
     <template #footer><el-button :icon="RotateCcw" :disabled="Boolean(busy) || !commitParent" :loading="busy === 'revert'" @click="createFixupOrCherryPick('revert')">回退此提交</el-button><el-button :icon="Cherry" :disabled="Boolean(busy) || !commitParent" :loading="busy === 'cherry-pick'" @click="createFixupOrCherryPick('cherry-pick')">拣选到当前分支</el-button><el-button @click="commitDetailOpen = false">关闭</el-button></template>
   </GitSurface>
 
@@ -1580,8 +1596,6 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 .git-workspace { height: 100%; min-height: 0; overflow: hidden; position: relative; }
 .git-workspace .git-heading { align-items: flex-start; flex-wrap: wrap; }
 .git-workspace .git-heading-actions { flex-wrap: wrap; }
-.git-workspace .git-conflict-row { flex-wrap: wrap; }
-.git-workspace .git-conflict-actions { flex-wrap: wrap; }
 .git-workspace .git-commit-detail pre, .git-workspace .git-conflict-analysis pre { max-height: none; }
 .git-workspace .git-commit-row:hover { background: var(--surface-2); }
 .git-task-state { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-strong)) !important; color: var(--accent-strong); }
@@ -1591,7 +1605,7 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 .git-dialog { color: var(--text); font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; letter-spacing: 0; }
 .git-dialog :deep(.el-button), .git-dialog :deep(.el-input__inner), .git-dialog :deep(.el-textarea__inner) { font-family: inherit; }
 .git-dialog :deep(.el-button) { font-size: 12px; }
-.git-heading, .git-repo-identity, .git-heading-actions, .git-repo-meta, .git-status-summary, .git-change-row, .git-tree-node, .git-commit-row, .git-branch-create, .git-section-heading, .git-branch-row, .git-remote-row, .git-remote-form, .git-conflict-heading, .git-conflict-row, .git-conflict-row > div, .git-conflict-actions, .git-commit-actions { display: flex; align-items: center; }
+.git-heading, .git-repo-identity, .git-heading-actions, .git-repo-meta, .git-status-summary, .git-change-row, .git-tree-node, .git-commit-row, .git-branch-create, .git-section-heading, .git-branch-row, .git-remote-row, .git-remote-form, .git-commit-actions { display: flex; align-items: center; }
 .git-heading { justify-content: space-between; gap: 16px; margin-bottom: 12px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-2); }
 .git-repo-identity { min-width: 0; flex: 1; gap: 11px; }
 .git-repo-mark { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); color: var(--accent-strong); }
@@ -1651,17 +1665,14 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
 .git-change-group > header strong { font-size: 13px; }
 .git-change-group > header span { color: var(--muted); font-size: 12px; }
 .git-change-group > header .el-button { margin-left: auto; }
+.git-conflict-summary { display: flex; align-items: center; gap: 11px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--warning) 38%, var(--line)); background: color-mix(in srgb, var(--warning) 7%, var(--surface)); }
+.git-conflict-summary-icon { display: grid; width: 31px; height: 31px; flex: 0 0 31px; place-items: center; border: 1px solid color-mix(in srgb, var(--warning) 34%, var(--line)); border-radius: 6px; color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--surface-2)); }
+.git-conflict-summary-copy { display: grid; min-width: 0; flex: 1; gap: 2px; }
+.git-conflict-summary-copy strong { color: var(--text); font-size: 12px; }
+.git-conflict-summary-copy span { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.git-conflict-summary-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.git-conflict-summary-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .git-conflicts { margin: 0 0 12px; border: 1px solid #7a5940; background: #2c241d; }
-.git-conflict-focus-panel { box-shadow: inset 3px 0 #d0a060; }
-.git-conflict-heading { gap: 9px; padding: 10px; color: #e2bd8c; }
-.git-conflict-heading > div { min-width: 0; flex: 1; display: grid; gap: 2px; }
-.git-conflict-heading strong { color: #f0d1a8; font-size: 13px; }
-.git-conflict-navigation { display: inline-flex; gap: 1px; }
-.git-conflict-heading span { color: #c3a783; font-size: 11px; }
-.git-conflict-row { justify-content: space-between; gap: 12px; min-height: 42px; padding: 5px 10px; border-top: 1px solid #624a37; }
-.git-conflict-row > div:first-child { min-width: 0; flex: 1; gap: 7px; color: #e0b77f; }
-.git-conflict-row code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 12px var(--font-mono, monospace); }
-.git-conflict-actions { flex: 0 0 auto; gap: 2px; }
 .git-view-switch { flex: 0 0 auto; }
 .git-view-switch :deep(.el-radio-button__inner) { display: inline-flex; align-items: center; gap: 5px; }
 .git-changes, .git-change-tree { min-height: 100%; }
@@ -1823,8 +1834,9 @@ onBeforeUnmount(() => window.clearInterval(remoteRefreshTimer));
   .git-branch-workspace { grid-template-columns: minmax(0, 1fr); }
   .git-remote-column { min-height: 250px; }
   .git-task-history-filters, .git-task-verification dl { grid-template-columns: 1fr; }
-  .git-conflict-heading, .git-conflict-row { align-items: stretch; flex-direction: column; }
-  .git-conflict-actions { flex-wrap: wrap; }
+  .git-conflict-summary { align-items: flex-start; flex-wrap: wrap; }
+  .git-conflict-summary-copy { flex-basis: calc(100% - 46px); }
+  .git-conflict-summary-actions { width: 100%; justify-content: flex-end; }
   .git-remote-form { flex-wrap: wrap; }
   .git-remote-form .el-input:first-child, .git-remote-form .el-input:nth-child(2) { flex: 1 1 100%; }
   .git-change-row .git-change-state, .git-tree-node .git-change-state { display: none; }

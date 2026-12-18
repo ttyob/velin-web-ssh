@@ -277,6 +277,10 @@ func (a *API) sftpDownload(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, file)
 }
 
+func imagePreviewETag(info os.FileInfo) string {
+	return fmt.Sprintf(`"sftp-%x-%x"`, info.Size(), info.ModTime().UnixNano())
+}
+
 func imagePreviewContentType(file *sftp.File, remotePath string) (string, error) {
 	header := make([]byte, 512)
 	read, err := file.Read(header)
@@ -334,7 +338,9 @@ func (a *API) sftpPreviewImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", stringInt(info.Size()))
 	w.Header().Set("Content-Disposition", "inline")
-	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("Cache-Control", "private, no-cache, must-revalidate")
+	w.Header().Set("ETag", imagePreviewETag(info))
+	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
 	_, _ = io.CopyN(w, file, info.Size())
 }
 

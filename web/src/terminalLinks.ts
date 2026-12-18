@@ -4,6 +4,10 @@ const imageExtension = /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i;
 const htmlExtension = /\.html?$/i;
 const urlPrefix = /^https?:\/\//i;
 const tokenPattern = /[^\s"'`<>]+/g;
+// Codex and other TUIs sometimes place a prose prefix in the same terminal
+// token as the path. Match a complete path suffix while keeping ordinary
+// Markdown punctuation outside the clickable range.
+const embeddedPathPattern = /(?:file:\/\/)?(?:~\/|\/|\.{1,2}\/|(?:[\p{L}\p{N}_.@%+,-]+\/)+)[^\s"'`<>]*\.[a-z\d]{1,12}(?:[?#][^\s"'`<>]*)?/iu;
 const visualLinkSearchRows = 32;
 const marginToken = /^[│┃║┆┊]+$/;
 
@@ -13,9 +17,7 @@ type TerminalLinkHandler = (event: MouseEvent, value: string, kind: LinkKind) =>
 
 // OSC 8 carries its destination separately from the visible label. Only route
 // web URLs and files on the connected host; never navigate arbitrary schemes.
-export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
-  const value = raw.trim();
-  if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return;
+function directTerminalHyperlinkTarget(value: string): { value: string; kind: LinkKind } | undefined {
   if (urlPrefix.test(value)) {
     try {
       const url = new URL(value);
@@ -34,6 +36,25 @@ export function terminalHyperlinkTarget(raw: string): { value: string; kind: Lin
   else if (!/^(?:\/|~\/|\.{1,2}\/)/.test(value) && !/^[^/\\:]+\.[a-z\d]{1,12}$/i.test(value)) return;
   if (/[\x00-\x1f\x7f]/.test(path)) return;
   return { value: path, kind: imageExtension.test(path) ? "image" : "file" };
+}
+
+export function terminalHyperlinkTarget(raw: string): { value: string; kind: LinkKind } | undefined {
+  const value = raw.trim();
+  if (!value || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) return;
+  const direct = directTerminalHyperlinkTarget(value);
+  if (direct) return direct;
+  // Never turn another application's URI into a host path. Only plain prose or
+  // the two explicitly supported file schemes may use the suffix fallback.
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:file|sandbox):/i.test(value)) return;
+
+  // Some TUIs put the visible row text in OSC 8 instead of a hidden URI. Only
+  // accept the path suffix and continue routing it as a file on this host.
+  const embedded = value.match(embeddedPathPattern)?.[0];
+  if (!embedded) return;
+  return directTerminalHyperlinkTarget(embedded) ?? {
+    value: embedded,
+    kind: imageExtension.test(embedded.split(/[?#]/, 1)[0] || "") ? "image" : "file",
+  };
 }
 
 export function createTerminalHyperlinkHandler(
@@ -125,6 +146,17 @@ function trimToken(raw: string, offset: number) {
     if (/[.,!?;:>]/.test(last) || (opening &&
       value.split(last).length > value.split(opening).length)) value = value.slice(0, -1);
     else break;
+  }
+  return pathToken(value, start);
+}
+
+function pathToken(value: string, start: number) {
+  if (!urlPrefix.test(value)) {
+    const embedded = value.match(embeddedPathPattern);
+    if (embedded?.index !== undefined) {
+      value = embedded[0];
+      start += embedded.index;
+    }
   }
   return { value, start, end: start + value.length };
 }

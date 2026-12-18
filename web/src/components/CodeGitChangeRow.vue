@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { fileName } from "../remoteFiles";
 import { bindLongPress } from "../contextMenu";
 import type { GitChange } from "../git";
+import FileTypeIcon from "./FileTypeIcon.vue";
 const props = defineProps<{ change: GitChange; group: "staged" | "worktree" | "changes"; busy: boolean; tree?: boolean; ignored?: boolean }>();
 const emit = defineEmits<{ compare: [GitChange]; actions: [change: GitChange, position: { x: number; y: number }, event?: MouseEvent | KeyboardEvent] }>();
 const row = ref<HTMLElement>();
@@ -28,7 +29,7 @@ onBeforeUnmount(() => unbindLongPress?.());
 <template>
   <div ref="row" class="code-change-row" :title="title" @contextmenu.prevent.stop="$emit('actions', change, { x: $event.clientX, y: $event.clientY }, $event)" @keydown="openWithKeyboard">
     <button class="code-change-file" aria-keyshortcuts="Shift+F10" :aria-label="`${group === 'staged' ? '查看已暂存' : group === 'changes' ? '查看更改' : '查看未暂存'} ${change.path}`" @click.stop="$emit('compare', change)">
-      <span class="code-change-label"><span class="code-change-name">{{ fileName(change.path) }}</span><small v-if="detail">{{ detail }}</small></span>
+      <span class="code-change-label"><FileTypeIcon :path="change.path" :size="14" /><span class="code-change-name">{{ fileName(change.path) }}</span><small v-if="detail">{{ detail }}</small></span>
       <b class="code-git-badge code-change-status" :data-status="status" :title="statusLabel" :aria-label="statusLabel">{{ status }}</b>
     </button>
   </div>

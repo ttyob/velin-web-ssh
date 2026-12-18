@@ -13,7 +13,7 @@ import { baseSegments, conflictLayout, lineCount, locateBlock, locateBlocks, map
 import { conflictContentLabel, mapMergeConflictBackups, takeMergeConflictBackup, type MergeConflictBackup } from "../gitMergeState";
 import FileTypeIcon from "./FileTypeIcon.vue";
 
-const props = defineProps<{ left: string; right: string; base?: string; result?: string; merge?: boolean; path?: string }>();
+const props = defineProps<{ left: string; right: string; base?: string; result?: string; merge?: boolean; path?: string; leftLabel?: string; rightLabel?: string }>();
 const emit = defineEmits<{ change: [content: string]; conflicts: [count: number] }>();
 const leftElement = ref<HTMLElement>();
 const resultElement = ref<HTMLElement>();
@@ -30,9 +30,7 @@ const changeCount = ref(0);
 const activeIndex = ref(0);
 const manualEditing = ref(false);
 const navEntries = ref<NavEntry[]>([]);
-const navFilter = ref<"all" | "conflict" | "change">("all");
 const activeEntry = ref("");
-const sidebarOpen = ref(true);
 const resolvedConflictCount = ref(0);
 const fileName = computed(() => (props.path || "").split("/").filter(Boolean).pop() || "");
 const dirPath = computed(() => {
@@ -41,26 +39,13 @@ const dirPath = computed(() => {
   const value = parts.join("/");
   return value ? value + "/" : "";
 });
-const navGroups = computed(() => {
-  const groups: { key: string; label: string; count: number; entries: NavEntry[] }[] = [];
-  if (navFilter.value !== "change") {
-    groups.push({ key: "conflict", label: "待处理冲突", count: conflictCount.value, entries: navEntries.value.filter(entry => entry.kind === "conflict") });
-  }
-  if (navFilter.value !== "conflict") {
-    groups.push({ key: "change", label: "自动合并变更", count: changeCount.value, entries: navEntries.value.filter(entry => entry.kind === "change") });
-  }
-  if (navFilter.value === "all" && resolvedConflictCount.value) {
-    groups.push({ key: "resolved", label: "已解决", count: resolvedConflictCount.value, entries: navEntries.value.filter(entry => entry.kind === "resolved") });
-  }
-  return groups.filter(group => group.entries.length);
-});
 let leftView: EditorView | undefined, centerView: EditorView | undefined, rightView: EditorView | undefined;
 let observer: ResizeObserver | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let frame = 0;
 let syncing = false;
 let disposed = false;
-const LINE_HEIGHT = 21;
+const LINE_HEIGHT = 22;
 
 type NavItem = { center?: TextRange; base?: TextRange; left?: TextRange; right?: TextRange };
 type NavEntryKind = "conflict" | "resolved" | "change";
@@ -234,8 +219,8 @@ function createEditor(parent: HTMLElement, text: string, editable: boolean, side
         markers: v => v.state.field(side === "left" ? arrowsLeft : arrowsRight),
       })] : []),
       EditorView.theme({
-        "&": { height: "100%", fontSize: "12px" },
-        ".cm-scroller": { overflow: "scroll", fontFamily: "var(--font-mono, monospace)", lineHeight: "21px", scrollbarGutter: "stable" },
+        "&": { height: "100%", fontSize: "13px" },
+        ".cm-scroller": { overflow: "scroll", fontFamily: "var(--font-mono, monospace)", lineHeight: "22px", scrollbarGutter: "stable" },
         ".cm-content": { padding: "6px 0 40px" },
         ".cm-line": { padding: "0 8px" },
         ".cm-gutters": { backgroundColor: "var(--surface-2)", color: "var(--muted)", borderRight: "1px solid var(--line-strong)" },
@@ -870,13 +855,17 @@ async function mountEditors() {
   for (const view of views()) { observer.observe(view.dom); observer.observe(view.scrollDOM); }
   paint();
 }
+function acceptLeft() { if (selectedConflict.value && !manualEditing.value) choose("left"); }
+function acceptRight() { if (selectedConflict.value && !manualEditing.value) choose("right"); }
+defineExpose({ acceptLeft, acceptRight });
+
 watch(() => [props.left, props.base, props.right, props.result, props.merge], mountEditors);
 onMounted(mountEditors);
 onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFrame(frame); observer?.disconnect(); views().forEach(v => v.destroy()); });
 </script>
 
 <template>
-  <div class="git-compare-editor" :class="{ 'is-merge': merge, 'is-manual': manualEditing, 'has-sidebar': merge && sidebarOpen }">
+  <div class="git-compare-editor" :class="{ 'is-merge': merge, 'is-manual': manualEditing }">
     <div v-if="merge" class="git-merge-filebar">
       <FileTypeIcon :path="path || ''" :size="18" />
       <div class="git-merge-file-title">
@@ -884,49 +873,46 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
         <span v-if="dirPath" class="git-merge-file-dir" :title="path">{{ dirPath }}</span>
       </div>
       <div v-if="conflictCount || changeCount || resolvedConflictCount" class="git-merge-file-stats">
-        <span v-if="conflictCount" class="is-conflict" title="仍需手动处理的冲突块">{{ conflictCount }} 冲突</span>
-        <span v-if="changeCount" class="is-change" title="两侧未重叠、可自动合入的变更">{{ changeCount }} 变更</span>
-        <span v-if="resolvedConflictCount" class="is-resolved">{{ resolvedConflictCount }} 已解决</span>
+        <span v-if="conflictCount" class="is-conflict" title="仍需手动处理的冲突块">{{ conflictCount }} 个冲突</span>
+        <span v-if="changeCount" class="is-change" title="两侧未重叠、可自动合入的变更">{{ changeCount }} 处更改</span>
+        <span v-if="resolvedConflictCount" class="is-resolved">{{ resolvedConflictCount }} 个已解决</span>
       </div>
       <button type="button" class="git-merge-link" :disabled="!path" title="复制完整文件路径" @click="copyPath">复制路径</button>
-      <button type="button" class="git-merge-link" :aria-pressed="sidebarOpen" @click="sidebarOpen = !sidebarOpen">{{ sidebarOpen ? '隐藏导航' : '合并导航' }}</button>
     </div>
 
     <div v-if="merge" class="git-merge-toolbar" role="toolbar" aria-label="合并工具">
-      <div class="git-merge-tool-group">
-        <button type="button" class="git-tool" :disabled="!navEntries.length" title="跳到上一处冲突或变更" @click="jump(-1)">
-          <ChevronUp :size="14" /> 上一处
+      <div class="git-merge-tool-group git-merge-nav-group">
+        <button type="button" class="git-tool git-tool-icon" :disabled="!navEntries.length" title="上一处" aria-label="上一处" @click="jump(-1)">
+          <ChevronUp :size="15" />
         </button>
-        <button type="button" class="git-tool" :disabled="!navEntries.length" title="跳到下一处冲突或变更" @click="jump(1)">
-          <ChevronDown :size="14" /> 下一处
+        <button type="button" class="git-tool git-tool-icon" :disabled="!navEntries.length" title="下一处" aria-label="下一处" @click="jump(1)">
+          <ChevronDown :size="15" />
         </button>
-        <span class="git-tool-status" :class="{ 'is-clear': !conflictCount }">{{ conflictCount }} 冲突<template v-if="changeCount"> · {{ changeCount }} 变更</template></span>
+        <span class="git-tool-status" :class="{ 'is-clear': !conflictCount }">{{ activeIndex + 1 }} / {{ Math.max(1, navEntries.length) }} · {{ conflictCount }} 冲突</span>
       </div>
       <span class="git-tool-sep" aria-hidden="true" />
-      <div class="git-merge-tool-group">
+      <div class="git-merge-tool-group git-merge-apply-group">
+        <span class="git-tool-group-label">应用无冲突更改</span>
+        <button type="button" class="git-tool" :disabled="!conflictCount || manualEditing" title="把两侧未冲突的改动合入结果" @click="applyNonConflicting">
+          <GitMerge :size="14" /> 应用到结果
+        </button>
+        <button type="button" class="git-tool" :class="{ 'is-active': manualEditing }" :aria-pressed="manualEditing" @click="toggleManualEditing">
+          <FilePenLine :size="14" /> {{ manualEditing ? '返回三栏' : '直接编辑' }}
+        </button>
+      </div>
+      <span class="git-tool-sep" aria-hidden="true" />
+      <div class="git-merge-tool-group git-merge-choice-group">
         <button type="button" class="git-tool is-ours" :disabled="!selectedConflict || manualEditing" title="用当前分支内容替换选中的冲突块" @click="choose('left')">
-          <ArrowRight :size="14" /> 采用当前
+          <ArrowRight :size="14" /> 接受当前
         </button>
         <button type="button" class="git-tool" :disabled="!selectedConflict || manualEditing" title="先放当前分支、再放传入分支" @click="choose('both')">两侧内容</button>
         <button type="button" class="git-tool is-theirs" :disabled="!selectedConflict || manualEditing" title="用传入分支内容替换选中的冲突块" @click="choose('right')">
-          采用传入 <ArrowLeft :size="14" />
+          接受传入 <ArrowLeft :size="14" />
         </button>
-        <button type="button" class="git-tool" :disabled="!canResetConflict" title="恢复选中冲突的原始标记" @click="resetConflict">
-          <RotateCcw :size="14" /> 重置
-        </button>
-      </div>
-      <span class="git-tool-sep" aria-hidden="true" />
-      <div class="git-merge-tool-group">
-        <button type="button" class="git-tool" :disabled="!conflictCount || manualEditing" title="把两侧未冲突的改动合入结果" @click="applyNonConflicting">
-          <GitMerge :size="14" /> 应用非冲突
-        </button>
-        <button type="button" class="git-tool" :class="{ 'is-active': manualEditing }" :aria-pressed="manualEditing" @click="toggleManualEditing">
-          <FilePenLine :size="14" /> {{ manualEditing ? '返回对照' : '手动编辑' }}
+        <button type="button" class="git-tool git-tool-icon" :disabled="!canResetConflict" title="重置" aria-label="重置" @click="resetConflict">
+          <RotateCcw :size="14" />
         </button>
       </div>
-      <span class="git-merge-legend">
-        <i class="ours" />当前 <i class="theirs" />传入 <i class="result" />结果 <i class="conflict" />冲突
-      </span>
     </div>
 
     <div class="git-compare-workspace">
@@ -941,31 +927,31 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
             <b class="git-merge-badge is-edit">可编辑</b>
           </div>
           <template v-else>
-            <div class="git-merge-head is-ours" :title="path">
-              <i class="ours" />
+            <div class="git-merge-head is-ours" :title="leftLabel">
               <div class="git-merge-head-text">
-                <strong>当前分支 <em>ours</em></strong>
-                <span>{{ path || '当前版本' }}</span>
+                <strong>来自 {{ leftLabel || '当前分支' }}</strong>
+                <span>当前分支版本</span>
               </div>
               <b class="git-merge-badge">只读</b>
             </div>
+            <span class="git-merge-map-head" aria-hidden="true" />
             <div class="git-merge-head is-result">
-              <i class="result" />
               <div class="git-merge-head-text">
-                <strong>合并结果 <em>result</em></strong>
-                <span>直接编辑，或用两侧箭头整块采用</span>
+                <strong>结果</strong>
+                <span :title="path">{{ path || '合并结果' }}</span>
               </div>
               <b class="git-merge-badge is-edit">可编辑</b>
             </div>
-            <div class="git-merge-head is-theirs" :title="path">
-              <i class="theirs" />
+            <span class="git-merge-map-head" aria-hidden="true" />
+            <div class="git-merge-head is-theirs" :title="rightLabel">
               <div class="git-merge-head-text">
-                <strong>传入分支 <em>theirs</em></strong>
-                <span>{{ path || '传入版本' }}</span>
+                <strong>来自 {{ rightLabel || '传入分支' }}</strong>
+                <span>传入分支版本</span>
               </div>
               <b class="git-merge-badge">只读</b>
             </div>
           </template>
+          <span class="git-merge-scroll-head" aria-hidden="true" />
         </div>
         <div v-else class="git-compare-headings">
           <span>原始版本 · 只读</span>
@@ -973,20 +959,21 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
         </div>
         <div class="git-compare-body" :class="{ 'is-manual': manualEditing }">
           <div v-show="!manualEditing" ref="leftElement" class="git-code-pane left" />
-          <div ref="resultElement" class="git-code-pane result" />
-          <div v-show="!manualEditing" ref="rightElement" class="git-code-pane right" />
-          <div v-if="merge" class="git-merge-rail" role="navigation" aria-label="合并变更概览">
+          <div v-if="merge && !manualEditing" class="git-merge-map-column is-left" aria-hidden="true" />
+          <div v-if="merge" ref="resultElement" class="git-code-pane result" />
+          <div v-if="merge && !manualEditing" class="git-merge-map-column is-right" role="navigation" aria-label="合并更改概览">
             <button
               v-for="entry in navEntries"
               :key="entry.key"
               type="button"
               class="git-rail-tick"
-              :class="[entry.kind, 'side-' + entry.side]"
+              :class="[entry.kind, 'side-' + entry.side, { active: activeEntry === entry.key }]"
               :style="{ top: entry.top + '%', height: entry.height + '%' }"
               :title="entry.title + ' · 第 ' + entry.line + ' 行' + (entry.preview ? '：' + entry.preview : '')"
               @click="jumpToEntry(entry)"
             />
           </div>
+          <div v-show="!manualEditing" ref="rightElement" class="git-code-pane right" />
           <div ref="vertical" class="git-global-vertical" role="scrollbar" tabindex="0" aria-label="全局纵向滚动条" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(yRatio * 100)" @pointerdown="dragScrollbar($event, 'y')" @keydown="scrollbarKey($event, 'y')">
             <div class="git-global-thumb" :style="{ height: `${verticalThumb}%`, top: `${yRatio * (100 - verticalThumb)}%` }" />
           </div>
@@ -995,37 +982,6 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
           <div class="git-global-thumb" :style="{ width: `${horizontalThumb}%`, left: `${xRatio * (100 - horizontalThumb)}%` }" />
         </div>
       </div>
-      <aside v-if="merge && sidebarOpen" class="git-merge-sidebar" aria-label="合并导航">
-        <header>
-          <div class="git-merge-sidebar-title"><strong>合并导航</strong><span>{{ conflictCount ? conflictCount + " 处待处理" : "冲突已处理完" }}</span></div>
-          <div class="git-merge-filters" role="group" aria-label="筛选合并条目">
-            <button type="button" :class="{ active: navFilter === 'all' }" @click="navFilter = 'all'">全部</button>
-            <button type="button" :class="{ active: navFilter === 'conflict' }" @click="navFilter = 'conflict'">冲突</button>
-            <button type="button" :class="{ active: navFilter === 'change' }" @click="navFilter = 'change'">变更</button>
-          </div>
-        </header>
-        <div class="git-merge-nav">
-          <section v-for="group in navGroups" :key="group.key" class="git-merge-nav-group">
-            <h4><span>{{ group.label }}</span><b>{{ group.count }}</b></h4>
-            <button
-              v-for="entry in group.entries"
-              :key="entry.key"
-              type="button"
-              class="git-merge-nav-row"
-              :class="[entry.kind, { active: activeEntry === entry.key }]"
-              @click="jumpToEntry(entry)"
-            >
-              <span class="git-merge-dot" :class="[entry.kind, 'side-' + entry.side]" />
-              <span class="git-merge-nav-body">
-                <span class="git-merge-nav-title">{{ entry.title }}</span>
-                <span class="git-merge-nav-preview">{{ entry.preview }}</span>
-              </span>
-              <span class="git-merge-nav-line">L{{ entry.line }}<template v-if="entry.lines > 1">–{{ entry.endLine }}</template></span>
-            </button>
-          </section>
-          <p v-if="!navGroups.length" class="git-merge-empty">{{ changeCount ? "没有冲突，检查自动合并结果后保存即可" : "没有需要处理的条目" }}</p>
-        </div>
-      </aside>
     </div>
   </div>
 </template>
@@ -1039,7 +995,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
   --merge-conflict: #e5675f;
   --merge-change: #7d9fc4;
   --merge-result: #4fb286;
-  --merge-columns: minmax(0, 1fr) minmax(0, 1.16fr) minmax(0, 1fr);
+  --merge-columns: minmax(0, 1fr) 14px minmax(0, 1.16fr) 14px minmax(0, 1fr);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1063,15 +1019,17 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-merge-link:disabled { opacity: .45; cursor: default; }
 
 /* Compact toolbar: navigation, resolution, editing tools. */
-.git-merge-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 36px; padding: 4px 8px; border-bottom: 1px solid var(--line-strong); background: #151d26; }
+.git-merge-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-height: 42px; padding: 5px 9px; border-bottom: 1px solid var(--line-strong); background: var(--surface-2); }
 .git-merge-tool-group { display: flex; align-items: center; gap: 4px; }
-.git-tool { display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 5px; background: #1c2530; color: var(--text-soft); font: 11px/1 var(--font-ui, system-ui, sans-serif); white-space: nowrap; cursor: pointer; }
+.git-tool { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 9px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--text-soft); font: 11.5px/1 var(--font-ui, system-ui, sans-serif); white-space: nowrap; cursor: pointer; }
+.git-tool-icon { width: 29px; justify-content: center; padding: 0; }
+.git-tool-group-label { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
 .git-tool:hover:not(:disabled) { border-color: #54677d; background: #24303d; color: var(--text); }
 .git-tool:disabled { opacity: .4; cursor: default; }
 .git-tool.is-ours { color: #a9d5f7; border-color: #5aa9e64d; background: #5aa9e614; }
 .git-tool.is-theirs { color: #f0c78e; border-color: #d9a05b4d; background: #d9a05b14; }
 .git-tool.is-active { color: #b7e6cf; border-color: #4fb28666; background: #4fb2861a; }
-.git-tool-status { margin: 0 4px; color: var(--muted); font-size: 10.5px; white-space: nowrap; }
+.git-tool-status { margin: 0 5px; color: var(--text-soft); font-size: 11px; white-space: nowrap; }
 .git-tool-status.is-clear { color: var(--merge-result); }
 .git-tool-sep { width: 1px; height: 18px; background: var(--line-strong); }
 .git-merge-legend { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 10px; white-space: nowrap; }
@@ -1085,9 +1043,9 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-compare-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 
 /* Column headers carry the side name, the path and the edit mode. */
-.git-merge-headings { display: grid; grid-template-columns: var(--merge-columns) 28px; border-bottom: 1px solid var(--line-strong); background: var(--surface-2); }
-.git-merge-headings.is-manual { grid-template-columns: minmax(0, 1fr) 28px; }
-.git-merge-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 10px 6px; border-right: 1px solid var(--line-strong); }
+.git-merge-headings { display: grid; grid-template-columns: var(--merge-columns) 14px; border-bottom: 1px solid var(--line-strong); background: var(--surface-2); }
+.git-merge-headings.is-manual { grid-template-columns: minmax(0, 1fr) 14px; }
+.git-merge-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 42px; padding: 6px 12px; border-right: 1px solid var(--line-strong); }
 .git-merge-head.is-ours { box-shadow: inset 0 2px var(--merge-ours); }
 .git-merge-head.is-result { box-shadow: inset 0 2px var(--merge-result); background: #4fb28608; }
 .git-merge-head.is-theirs { box-shadow: inset 0 2px var(--merge-theirs); }
@@ -1096,9 +1054,9 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-merge-head > i.theirs { background: var(--merge-theirs); }
 .git-merge-head > i.result { background: var(--merge-result); }
 .git-merge-head-text { min-width: 0; flex: 1; }
-.git-merge-head-text strong { display: block; color: var(--text); font-size: 11px; font-weight: 600; }
+.git-merge-head-text strong { display: block; overflow: hidden; color: var(--text); font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .git-merge-head-text strong em { margin-left: 4px; color: var(--muted); font-size: 9.5px; font-style: normal; font-weight: 400; letter-spacing: .03em; }
-.git-merge-head-text span { display: block; overflow: hidden; color: var(--muted); font: 10px/1.5 var(--font-mono, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.git-merge-head-text span { display: block; overflow: hidden; color: var(--muted); font: 10.5px/1.5 var(--font-mono, monospace); text-overflow: ellipsis; white-space: nowrap; }
 .git-merge-badge { flex-shrink: 0; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 9px; font-weight: 500; }
 .git-merge-badge.is-edit { border-color: #4fb2864d; color: #8ed7b6; background: #4fb28612; }
 
@@ -1106,8 +1064,8 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-compare-headings > * { padding: 8px 12px; border-right: 1px solid var(--line-strong); }
 
 .git-compare-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) 16px; height: min(65vh, 760px); min-height: 280px; overflow: hidden; }
-.git-compare-editor.is-merge .git-compare-body { grid-template-columns: var(--merge-columns) 12px 16px; }
-.git-compare-editor.is-manual .git-compare-body { grid-template-columns: minmax(0, 1fr) 12px 16px; }
+.git-compare-editor.is-merge .git-compare-body { grid-template-columns: var(--merge-columns) 14px; }
+.git-compare-editor.is-manual .git-compare-body { grid-template-columns: minmax(0, 1fr) 14px; }
 .git-code-pane { min-width: 0; min-height: 0; overflow: hidden; border-right: 1px solid var(--line-strong); background: var(--bg); }
 .git-code-pane.left { background: #5aa9e608; }
 .git-code-pane.right { background: #d9a05b08; }
@@ -1153,41 +1111,16 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-code-pane :deep(.git-conflict-choose:hover) { background: #ffffff1f; }
 .git-code-pane :deep(.git-conflict-gap) { height: 5px; border-bottom: 1px solid #e5675f55; background: repeating-linear-gradient(135deg, #e5675f2e 0 6px, transparent 6px 12px); }
 
-/* Overview rail on the far right of the panes. */
-.git-merge-rail { position: relative; background: #121820; border-left: 1px solid var(--line-strong); }
-.git-rail-tick { position: absolute; left: 2px; right: 2px; padding: 0; border: 0; border-radius: 2px; background: var(--merge-change); opacity: .55; cursor: pointer; }
+/* Narrow line-mapping columns mirror PhpStorm's conflict bridge layout. */
+.git-merge-map-head, .git-merge-scroll-head, .git-merge-map-column { background: #171a1f; border-left: 1px solid var(--line-strong); border-right: 1px solid var(--line-strong); }
+.git-merge-scroll-head { grid-column: 6; }
+.git-merge-map-column { position: relative; }
+.git-rail-tick { position: absolute; left: 3px; right: 3px; min-height: 3px; padding: 0; border: 0; border-radius: 2px; background: var(--merge-change); opacity: .55; cursor: pointer; }
 .git-rail-tick.conflict { left: 0; right: 0; background: var(--merge-conflict); opacity: .92; }
 .git-rail-tick.resolved { background: var(--merge-result); opacity: .8; }
 .git-rail-tick.side-left { background: var(--merge-ours); }
 .git-rail-tick.side-right { background: var(--merge-theirs); }
-.git-rail-tick:hover, .git-rail-tick:focus-visible { opacity: 1; outline: 1px solid #ffffffaa; outline-offset: 0; }
-
-/* Merge navigation sidebar. */
-.git-merge-sidebar { display: flex; flex-direction: column; width: 228px; min-width: 190px; min-height: 0; border-left: 1px solid var(--line-strong); background: var(--surface-2); }
-.git-merge-sidebar header { padding: 8px 10px 7px; border-bottom: 1px solid var(--line-strong); }
-.git-merge-sidebar-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.git-merge-sidebar-title strong { color: var(--text); font-size: 11.5px; }
-.git-merge-sidebar-title span { color: var(--muted); font-size: 10.5px; }
-.git-merge-filters { display: flex; gap: 4px; margin-top: 7px; }
-.git-merge-filters button { padding: 2px 8px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 10.5px; cursor: pointer; }
-.git-merge-filters button:hover { color: var(--text); background: #ffffff0a; }
-.git-merge-filters button.active { color: var(--text); background: var(--surface); border-color: var(--line-strong); }
-.git-merge-nav { flex: 1; min-height: 0; overflow: auto; padding: 5px; }
-.git-merge-nav-group h4 { display: flex; justify-content: space-between; margin: 8px 4px 3px; color: var(--muted); font-size: 9.5px; font-weight: 600; letter-spacing: .04em; }
-.git-merge-nav-row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: start; gap: 7px; width: 100%; padding: 5px 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.git-merge-nav-row:hover { background: #ffffff08; }
-.git-merge-nav-row.active { background: var(--surface); border-color: var(--line-strong); }
-.git-merge-nav-row:focus-visible { outline: 1px solid var(--accent-strong); }
-.git-merge-dot { width: 7px; height: 7px; margin-top: 4px; border-radius: 50%; }
-.git-merge-dot.conflict { background: var(--merge-conflict); box-shadow: 0 0 0 3px #e5675f1f; }
-.git-merge-dot.resolved { background: var(--merge-result); }
-.git-merge-dot.change.side-left { background: var(--merge-ours); }
-.git-merge-dot.change.side-right { background: var(--merge-theirs); }
-.git-merge-nav-body { min-width: 0; }
-.git-merge-nav-title { display: block; color: var(--text-soft); font-size: 10.5px; }
-.git-merge-nav-preview { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 9.5px/1.4 var(--font-mono, monospace); }
-.git-merge-nav-line { color: var(--muted); font: 9.5px/1.4 var(--font-mono, monospace); }
-.git-merge-empty { margin: 20px 8px; color: var(--muted); font-size: 11px; text-align: center; }
+.git-rail-tick:hover, .git-rail-tick:focus-visible, .git-rail-tick.active { opacity: 1; outline: 1px solid #ffffffaa; outline-offset: 0; }
 
 .git-global-vertical, .git-global-horizontal { position: relative; overflow: hidden; background: #18202b; touch-action: none; cursor: pointer; }
 .git-global-horizontal { height: 16px; }
@@ -1198,7 +1131,6 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); cancelAnimationFra
 .git-global-vertical:focus-visible, .git-global-horizontal:focus-visible { outline: 1px solid #a9c3dd; outline-offset: -1px; }
 
 @media (max-width: 1180px) {
-  .git-merge-sidebar { width: 200px; min-width: 175px; }
   .git-merge-legend { display: none; }
 }
 @media (max-width: 900px) {

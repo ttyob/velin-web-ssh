@@ -17,6 +17,7 @@ import QrcodeVue from "qrcode.vue";
 import {
   ArrowDown,
   Copy,
+  Download,
   ExternalLink,
   Eye,
   X,
@@ -24,7 +25,7 @@ import {
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ApiError, api, json } from "../api";
 import { nativeTerminalText, terminalFontFamily } from "../terminalRendering";
-import type { Preferences, TerminalSession } from "../types";
+import type { FileShareOwnerView, Preferences, TerminalSession } from "../types";
 import { terminalXtermTheme } from "../themePresets";
 import { reconnectDelay } from "../reconnect";
 import { type TerminalAttentionEvent } from "../terminalAttention";
@@ -79,6 +80,11 @@ const remoteHistorySize = ref(0);
 const remoteHistoryPosition = ref(0);
 const linkPreviewOpen = ref(false);
 const linkPreviewURL = ref("");
+const linkPreviewFileName = ref("");
+const linkPreviewDownloadURL = ref("");
+const linkPreviewExpiresAt = ref("");
+const linkPreviewLoading = ref(false);
+let linkPreviewTask = 0;
 const imagePreviewOpen = ref(false);
 const imagePreviewSource = ref("");
 const imagePreviewDownloadSource = ref<string>();
@@ -2114,16 +2120,56 @@ function restoreTerminalFocus() {
     });
   });
 }
+function resetLinkPreview() {
+  linkPreviewTask++;
+  linkPreviewURL.value = "";
+  linkPreviewFileName.value = "";
+  linkPreviewDownloadURL.value = "";
+  linkPreviewExpiresAt.value = "";
+  linkPreviewLoading.value = false;
+}
+function closeLinkPreview() {
+  resetLinkPreview();
+  restoreTerminalFocus();
+}
 function previewTerminalLink(event: MouseEvent, value: string) {
   event.preventDefault();
   try {
     const parsed = new URL(value);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
       throw new Error();
+    resetLinkPreview();
     linkPreviewURL.value = parsed.href;
     linkPreviewOpen.value = true;
   } catch {
     ElMessage.warning("无法识别此链接");
+  }
+}
+
+async function resolveTerminalFilePath(value: string) {
+  if (!currentDirectory && !value.startsWith("/") && !value.startsWith("~/")) {
+    try {
+      const result = await api<{ path: string }>(`/api/sessions/${encodeURIComponent(props.session.id)}/directory`);
+      currentDirectory = result.path;
+    } catch {
+      ElMessage.warning("无法确认当前目录");
+      return "";
+    }
+  }
+  return remoteImagePath(value);
+}
+
+function directDownloadPath(path: string) {
+  const link = document.createElement("a");
+  link.href = `/api/sftp/${encodeURIComponent(props.session.hostID)}/download?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
+  link.click();
+}
+
+function downloadLinkPreview() {
+  if (linkPreviewDownloadURL.value) {
+    const link = document.createElement("a");
+    link.href = linkPreviewDownloadURL.value;
+    link.click();
   }
 }
 function remoteImagePath(value: string) {
@@ -2230,19 +2276,42 @@ async function previewTerminalImage(event: MouseEvent, value: string) {
 }
 async function downloadTerminalLink(event: MouseEvent, value: string) {
   event.preventDefault();
-  if (!currentDirectory && !value.startsWith("/") && !value.startsWith("~/")) {
-    try {
-      const result = await api<{ path: string }>(`/api/sessions/${encodeURIComponent(props.session.id)}/directory`);
-      currentDirectory = result.path;
-    } catch { return ElMessage.warning("无法确认当前目录"); }
+  const path = await resolveTerminalFilePath(value);
+  if (!path) return;
+  const downloadURL = `/api/sftp/${encodeURIComponent(props.session.hostID)}/download?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
+
+  resetLinkPreview();
+  const task = linkPreviewTask;
+  linkPreviewFileName.value = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "远程文件";
+  linkPreviewDownloadURL.value = downloadURL;
+  linkPreviewLoading.value = true;
+  linkPreviewOpen.value = true;
+
+  try {
+    const share = await api<FileShareOwnerView>(
+      `/api/sftp/${encodeURIComponent(props.session.hostID)}/share?session=${encodeURIComponent(props.session.id)}`,
+      {
+        method: "POST",
+        body: json({ path, expiresInMinutes: 15 }),
+      },
+    );
+    if (task !== linkPreviewTask || !linkPreviewOpen.value) return;
+    if (!share.url) throw new Error("服务端没有返回分享链接");
+    linkPreviewFileName.value = share.fileName || linkPreviewFileName.value;
+    linkPreviewExpiresAt.value = share.expiresAt;
+    linkPreviewURL.value = new URL(share.url, location.origin).href;
+  } catch (error) {
+    if (task !== linkPreviewTask || !linkPreviewOpen.value) return;
+    linkPreviewLoading.value = false;
+    linkPreviewOpen.value = false;
+    const message = error instanceof Error ? error.message : "无法创建扫码下载";
+    ElMessage.warning(`${message}，已改为直接下载`);
+    directDownloadPath(path);
+    return;
   }
-  const path = remoteImagePath(value);
-  if (path) {
-    const link = document.createElement("a");
-    link.href = `/api/sftp/${encodeURIComponent(props.session.hostID)}/download?path=${encodeURIComponent(path)}&session=${encodeURIComponent(props.session.id)}`;
-    link.click();
-  }
+  linkPreviewLoading.value = false;
 }
+
 async function openTerminalFileName(event: MouseEvent, name: string) {
   event.preventDefault();
   try {
@@ -2264,6 +2333,7 @@ function fallbackTerminalImageLink() {
   const url = imagePreviewDownloadSource.value;
   if (!url) return;
   imagePreviewOpen.value = false;
+  resetLinkPreview();
   linkPreviewURL.value = url;
   linkPreviewOpen.value = true;
 }
@@ -3174,16 +3244,20 @@ defineExpose({
     <el-dialog
       v-model="linkPreviewOpen"
       class="terminal-link-dialog"
-      title="扫描二维码"
+      :title="linkPreviewFileName ? '扫码下载文件' : '扫描二维码'"
       width="min(420px, calc(100vw - 28px))"
       append-to-body
       destroy-on-close
-      @closed="restoreTerminalFocus"
+      @closed="closeLinkPreview"
     >
-      <div class="terminal-link-preview">
+      <div class="terminal-link-preview" aria-live="polite">
         <div class="terminal-link-qr">
+          <div v-if="linkPreviewLoading" class="terminal-link-loading" role="status">
+            <span class="terminal-link-loading-spinner" aria-hidden="true"></span>
+            <small>正在生成临时下载链接…</small>
+          </div>
           <QrcodeVue
-            v-if="linkPreviewURL"
+            v-else-if="linkPreviewURL"
             :value="linkPreviewURL"
             :size="232"
             level="L"
@@ -3192,12 +3266,16 @@ defineExpose({
             foreground="#111318"
           />
         </div>
-        <strong>{{ linkPreviewHost }}</strong>
-        <code :title="linkPreviewURL">{{ linkPreviewURL }}</code>
+        <strong>{{ linkPreviewFileName || linkPreviewHost }}</strong>
+        <code v-if="linkPreviewURL" :title="linkPreviewURL">{{ linkPreviewURL }}</code>
+        <small v-if="linkPreviewFileName && linkPreviewExpiresAt">
+          扫码后直接下载 · 有效至 {{ new Date(linkPreviewExpiresAt).toLocaleString('zh-CN', { hour12: false }) }}
+        </small>
       </div>
       <template #footer>
-        <el-button :icon="Copy" @click="copyTerminalLink">复制链接</el-button>
-        <el-button :icon="ExternalLink" @click="openTerminalLink"
+        <el-button :icon="Copy" :disabled="!linkPreviewURL" @click="copyTerminalLink">复制链接</el-button>
+        <el-button v-if="linkPreviewDownloadURL" :icon="Download" @click="downloadLinkPreview">直接下载</el-button>
+        <el-button :icon="ExternalLink" :disabled="!linkPreviewURL" @click="openTerminalLink"
           >浏览器打开</el-button
         >
       </template>

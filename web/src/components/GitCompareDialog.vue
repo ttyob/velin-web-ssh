@@ -18,8 +18,10 @@ import { canLoadDiff, emptyDiffFile, needsDiffPreview, type DiffFilePreview as F
 const props = defineProps<{
   modelValue: boolean; host?: Host; sessionId?: string; repository: string;
   change?: GitChange; merge?: boolean; aiConfigured?: boolean; embedded?: boolean;
+  leftLabel?: string; rightLabel?: string;
 }>();
 const emit = defineEmits<{ "update:modelValue": [boolean]; saved: []; dirty: [boolean]; busy: [boolean] }>();
+const editorRef = ref<{ acceptLeft: () => void; acceptRight: () => void }>();
 const savedSnapshot = ref<string>();
 const loading = ref(false), saving = ref(false), analyzing = ref(false);
 const error = ref("");
@@ -28,6 +30,7 @@ const version = ref("");
 const ready = ref(false);
 const preview = ref<FilePreview>();
 const diffStateKey = computed(() => `git-compare:${props.host?.id}:${props.repository}:${props.change?.path}`);
+const mergeTitle = computed(() => `合并修订 · ${props.change?.path || '完整文件'}`);
 const conflicts = ref(0);
 const analysis = ref("");
 const analysisOpen = ref(false);
@@ -254,16 +257,20 @@ watch(saving, value => emit("busy", value));
     @load="load(true)"
   />
   <div v-else :class="{ 'git-compare-embedded': embedded }" v-show="modelValue">
-  <GitSurface v-show="!embedded || !analysisOpen" :embedded="embedded" :model-value="modelValue" :class="['git-full-compare-dialog', { 'is-merge': merge }]" title="手动合并 · 完整文件" width="calc(100vw - 40px)" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
+  <GitSurface v-show="!embedded || !analysisOpen" :embedded="embedded" :model-value="modelValue" :class="['git-full-compare-dialog', { 'is-merge': merge }]" :title="mergeTitle" width="calc(100vw - 40px)" top="3vh" append-to-body :close-on-click-modal="false" :before-close="beforeClose" @update:model-value="emit('update:modelValue', $event)">
     <div v-loading="loading" class="git-full-compare-content">
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-      <GitCompareEditor v-if="ready" :left="left" :right="right" :base="base" :result="initialResult" :merge="merge" :path="change?.path" @change="result = $event" @conflicts="conflicts = $event" />
+      <GitCompareEditor v-if="ready" ref="editorRef" :left="left" :right="right" :base="base" :result="initialResult" :merge="merge" :path="change?.path" :left-label="leftLabel" :right-label="rightLabel" @change="result = $event" @conflicts="conflicts = $event" />
     </div>
     <template #footer>
+      <div v-if="merge" class="git-merge-footer-leading">
+        <el-button :disabled="!ready || saving || conflicts === 0" @click="editorRef?.acceptLeft()">接受左侧</el-button>
+        <el-button :disabled="!ready || saving || conflicts === 0" @click="editorRef?.acceptRight()">接受右侧</el-button>
+      </div>
       <el-button v-if="merge" :icon="Sparkles" :disabled="!ready || !aiConfigured || saving" :loading="analyzing" @click="analyze">AI 分析</el-button>
       <el-button :disabled="saving" @click="beforeClose(() => emit('update:modelValue', false))">关闭</el-button>
       <template v-if="merge">
-        <span class="git-merge-side-note">{{ mergeStagesState?.theirs === undefined ? '传入版本已删除' : mergeStagesState?.ours === undefined ? '当前版本已删除' : `${conflicts} 处冲突标记待处理` }}</span>
+        <span class="git-merge-side-note">{{ mergeStagesState?.theirs === undefined ? '传入版本已删除' : mergeStagesState?.ours === undefined ? '当前版本已删除' : conflicts > 0 ? `${conflicts} 处冲突待处理` : '冲突已全部处理' }}</span>
         <el-button :icon="Save" :disabled="!ready || saving || worktreeMissing" :loading="saving" @click="save(false)">保存完整文件</el-button>
         <el-button type="primary" :disabled="!ready || saving || conflicts > 0" :loading="saving" @click="save(true)">保存并标记已解决</el-button>
       </template>
@@ -309,4 +316,7 @@ watch(saving, value => emit("busy", value));
 .el-dialog.git-full-compare-dialog.is-merge .git-compare-main { min-height: 0; }
 .el-dialog.git-full-compare-dialog.is-merge .git-compare-body { flex: 1; height: auto; min-height: 240px; }
 .el-dialog.git-full-compare-dialog.is-merge .git-global-horizontal { flex-shrink: 0; }
+.el-dialog.git-full-compare-dialog.is-merge > .el-dialog__footer { display: flex; align-items: center; gap: 7px; }
+.el-dialog.git-full-compare-dialog.is-merge > .el-dialog__footer .el-button + .el-button { margin-left: 0; }
+.git-merge-footer-leading { display: flex; align-items: center; gap: 7px; margin-right: auto; }
 </style>

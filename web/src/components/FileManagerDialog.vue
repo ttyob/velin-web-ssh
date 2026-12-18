@@ -117,6 +117,12 @@ async function listFiles(next = currentPath.value, index?: number) {
     if (controller.signal.aborted) return;
     currentPath.value = result.path; pathInput.value = result.path; entries.value = result.entries;
     directoryCache.set(result.path, result.entries);
+    // Keep an open image preview bound to the refreshed stat data. This changes
+    // its versioned URL immediately after an external same-name replacement.
+    if (previewingImage.value) {
+      const refreshed = result.entries.find(entry => entry.path === previewingImage.value!.path);
+      if (refreshed) previewingImage.value = refreshed;
+    }
     if (index !== undefined) historyIndex.value = index;
     else if (history.value[historyIndex.value] !== result.path) { history.value.splice(historyIndex.value + 1); history.value.push(result.path); historyIndex.value = history.value.length - 1; }
     selected.value = selected.value.filter(path => result.entries.some(entry => entry.path === path));

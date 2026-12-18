@@ -382,6 +382,7 @@ private fun JeexApp(
                     auth = container.authStore,
                     visible = homeVisible,
                     onOpenSession = { session -> stack.add(Route.Terminal(session)) },
+                    downloads = container.downloads,
                     onOpenFiles = { hostId, hostName, sessionId, initialPath ->
                         stack.add(
                             Route.Files(

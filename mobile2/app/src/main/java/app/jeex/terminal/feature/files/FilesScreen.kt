@@ -1,9 +1,6 @@
 package app.jeex.terminal.feature.files
 
-import android.content.Intent
 import android.net.Uri
-import android.provider.DocumentsContract
-import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,6 +90,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.jeex.terminal.core.model.RemoteEntry
 import app.jeex.terminal.core.net.JeexApi
+import app.jeex.terminal.feature.downloads.DownloadRequest
+import app.jeex.terminal.feature.downloads.StoredDownload
+import app.jeex.terminal.feature.downloads.openDownloadedFile
+import app.jeex.terminal.feature.downloads.rememberRemoteDownloadLauncher
+import app.jeex.terminal.feature.downloads.showOpenDownloadMessage
 import app.jeex.terminal.ui.ErrorBlock
 import app.jeex.terminal.ui.LoadingBlock
 import app.jeex.terminal.ui.theme.LocalAppBackground
@@ -111,22 +113,6 @@ private data class UploadFile(
     val size: Long = -1,
 ) {
     val remotePath: String get() = directory.trimEnd('/') + "/" + name
-}
-
-private data class DownloadedFile(
-    val name: String,
-    val size: Long,
-    val uri: Uri,
-)
-
-private fun guessMimeType(context: android.content.Context, uri: Uri, name: String): String {
-    val ext = name.substringAfterLast('.', "").lowercase()
-    if (ext == "apk") return "application/vnd.android.package-archive"
-    val fromExt = if (ext.isNotEmpty()) MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) else null
-    if (!fromExt.isNullOrBlank()) return fromExt
-    val fromResolver = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-    if (!fromResolver.isNullOrBlank() && fromResolver != "application/octet-stream") return fromResolver
-    return "*/*"
 }
 
 private enum class FileSort(val label: String) {
@@ -171,6 +157,7 @@ fun FilesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val remoteDownloader = rememberRemoteDownloadLauncher(api)
 
     var path by remember { mutableStateOf("") }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
@@ -332,38 +319,34 @@ fun FilesScreen(
         uploadLauncher.launch(arrayOf("*/*"))
     }
 
-    // The picker returns after the sheet has closed, so the entry has to be
-    // remembered here: reading actionsFor in the callback always came back
-    // null and left an empty document behind. Stream straight into the SAF
-    // target as well, so a failure cannot fake a finished 0 KB download.
-    var pendingDownload by remember { mutableStateOf<RemoteEntry?>(null) }
-    var downloadedFile by remember { mutableStateOf<DownloadedFile?>(null) }
-    val downloadLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("*/*"),
-    ) { uri: Uri? ->
-        val entry = pendingDownload
-        pendingDownload = null
-        if (uri == null || entry == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            busyLabel = "正在下载 " + entry.name
-            val resolver = context.contentResolver
-            try {
-                val remote = entry.path.ifEmpty { join(entry.name) }
-                val sink = resolver.openOutputStream(uri)
-                    ?: throw IOException("无法写入所选位置")
-                val saved = sink.use { output -> api.sftpDownload(hostId, remote, sessionId, output) }
-                downloadedFile = DownloadedFile(entry.name, saved, uri)
-            } catch (failure: Exception) {
-                // Drop the shell the picker just created; otherwise a failed
-                // transfer leaves a 0 KB file that looks like a real download.
-                runCatching { DocumentsContract.deleteDocument(resolver, uri) }
-                    .onFailure { runCatching { resolver.delete(uri, null, null) } }
-                snackbar.showSnackbar(failure.message ?: "下载失败")
-            }
-            busy = false
-            busyLabel = ""
-        }
+    var downloadedFile by remember { mutableStateOf<StoredDownload?>(null) }
+
+    fun startDownload(entry: RemoteEntry) {
+        if (busy) return
+        val remote = entry.path.ifEmpty { join(entry.name) }
+        remoteDownloader.download(
+            DownloadRequest(
+                hostId = hostId,
+                remotePath = remote,
+                sessionId = sessionId,
+                suggestedName = entry.name,
+                hostName = hostName,
+            ),
+            onStarted = {
+                busy = true
+                busyLabel = "正在下载 " + entry.name
+            },
+            onSuccess = { record ->
+                busy = false
+                busyLabel = ""
+                downloadedFile = record
+            },
+            onError = { failure ->
+                busy = false
+                busyLabel = ""
+                scope.launch { snackbar.showSnackbar(failure.message ?: "下载失败") }
+            },
+        )
     }
 
     BackHandler { if (path.isEmpty() || path == "/") onBack() else scope.launch { load(parent) } }
@@ -765,26 +748,15 @@ fun FilesScreen(
             onDismissRequest = { downloadedFile = null },
             title = { Text("下载完成") },
             text = {
-                Text("已保存「" + file.name + "」（" + formatSize(file.size) + "），是否立即打开？")
+                Text("「${file.displayName}」已保存到手机 Downloads 目录（${formatSize(file.size)}），可在下载中心查看历史记录。")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         downloadedFile = null
-                        val mime = guessMimeType(context, file.uri, file.name)
-                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(file.uri, mime)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        runCatching {
-                            context.startActivity(Intent.createChooser(intent, "打开 " + file.name))
-                        }.onFailure {
-                            scope.launch { snackbar.showSnackbar("没有找到可打开此文件的应用") }
-                        }
+                        showOpenDownloadMessage(context, openDownloadedFile(context, file))
                     },
-                ) {
-                    Text("打开")
-                }
+                ) { Text("打开") }
             },
             dismissButton = {
                 TextButton(onClick = { downloadedFile = null }) { Text("关闭") }
@@ -836,10 +808,9 @@ fun FilesScreen(
                         sharingEntry = entry
                         actionsFor = null
                     }
-                    SheetAction(Icons.Rounded.Download, "下载") {
-                        pendingDownload = entry
+                    SheetAction(Icons.Rounded.Download, "下载到手机") {
                         actionsFor = null
-                        downloadLauncher.launch(entry.name)
+                        startDownload(entry)
                     }
                 }
                 SheetAction(Icons.Rounded.DriveFileRenameOutline, "重命名") {
